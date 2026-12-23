@@ -1,0 +1,13 @@
+# Contratos entre equipes
+A [especificação](fonte/DESTILADOR_ESPECIFICACAO_TECNICA.md) §§5, 7–11 contém campos, rotas, erros e controles completos. Congelar OpenAPI e exemplos antes de dividir produtor e consumidor. Mapa de responsabilidades futuro conforme §4.4.
+
+1. **API e armazenamento.** services/api autentica cada rota em loopback. Preflight antes de upload ou criação. packages/storage mantém UUID, UTC, blobs por hash e referências. Limitar stream e verificar conteúdo, não confiar em nome, caminho ou URL. Revalidar DNS e cada redirect. Chaves no cofre do sistema.
+2. **Worker.** POST /v1/sources/{id}/distill devolve 202 e job_id. Mesma chave com parâmetros diferentes gera 409. services/worker persiste queued → ingesting → transcribing → segmenting → extracting → indexing → succeeded. Usar heartbeat, lease e commits idempotentes. SSE reconecta ou consulta GET. Cancelar libera recursos. Falha de lente com texto salvo gera partial. Só repetir falhas transitórias.
+3. **Prova.** packages/providers retorna IDs fornecidos. packages/domain verifica run → transcript → segmento e mesma fonte. Exemplo da §8, 3433000–3441000 ms vira 57:13–57:21. Uma citação de outra transcrição falha mesmo com tempos idênticos. Preservar offsets e texto original, sobreposição reconciliada, versões anteriores e nota separada. Uma correção de estrutura, depois rejeição sem indexação.
+4. **Leitura.** Filtrar escopo antes de BM25. Vetores opcionais separados por modelo, fusão e limites da §9. Validar cada referência. Sem suporte, insufficient_evidence. apps/client abre trecho com precisão declarada. Exportação autenticada conserva fonte e tempo sem transcrição integral por padrão.
+5. **Ciclo de vida.** Ocultar excluídos imediatamente e purgar índices e derivados sem destruir blobs compartilhados. Informar limites dos backups. Restaurar em staging com hash e integrity_check. Logs com request_id sem tokens, consultas sensíveis ou texto privado.
+
+## Lacunas a fechar antes dos consumidores
+Em PR-02 especificar emissão e revogação de sessão, pareamento, backup, notas e entrega autenticada de mídia para seek, ausentes ou incompletos na tabela da §8. Definir como o cliente salva downloads sem expor caminho do servidor. Em PR-05 unificar type/kind e contrato de precisão temporal. Em PR-06 definir referências exportáveis após exclusão e distinguir SRT fornecido de gerado. Registrar decisões em ADR e testes de contrato antes da UI.
+
+Integrações permanecem desligadas. A §11 propõe eventos mínimos versionados e consentimento por envio. Confirmar APIs reais apenas na fase posterior. Sem execução de comandos da fonte, acesso público ao motor ou envio automático.

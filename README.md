@@ -1,0 +1,14 @@
+# Destilador
+**Menos conteúdo. Mais conhecimento.** • Planejamento v1 • PT-BR
+
+Uma pessoa assiste a uma palestra de duas horas. Dias depois lembra da técnica, mas esqueceu o título. O Destilador deve permitir buscar a técnica, abrir a fala que a sustenta e exportar a ação com a origem. A mesma transcrição serve a novas perguntas e lentes.
+
+![Estudo Windows](visual/windows.png)
+
+## Percurso de leitura
+1. [Especificação integral v1.0](fonte/DESTILADOR_ESPECIFICACAO_TECNICA.md) e [dez originais](fonte/assets). O Markdown enviado separadamente é idêntico ao do ZIP. SHA-256 de ambos `C0C46F2F9B17D13023011700883ED4861C92FCD8D96247AD193FFB8DA04FDEDC`.
+2. [Escopo e decisões](DECISOES.md) · [Roadmap](ROADMAP.md) · [Contratos e riscos](CONTRATOS.md)
+3. [Design e estudos modernos](design.md) · [Validação e piloto](VALIDACAO.md)
+4. [Regras de trabalho](AGENTS.md) · [Prompt para Claude Code](CLAUDE-SWARM.md)
+
+A pasta fonte preserva os anexos descompactados. O restante é planejamento derivado. Nenhum executável, teste de produto ou instalação disponível. Os comandos da seção 15 são uma interface futura. Conteúdo público não define licença de redistribuição.
