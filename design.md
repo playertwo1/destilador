@@ -26,3 +26,7 @@ A intenção é conseguir verificar uma afirmação enquanto se lê. A lista dá
 |[10 Ajustes](fonte/assets/10-configuracoes.png)|Agrupar motor, privacidade e dados. Testar conexão, revogar pareamento e restaurar backup. Ocultar segredos.|
 
 Em PR-07/08 comparar capturas nos estados normal, vazio, falha e parcial aplicáveis. Revisar hierarquia, acabamento, layout, tipografia e movimento com teclado, leitor de tela e redução de movimento.
+
+## Referências por tela
+
+[Galeria de imagens e animações](visual/README.md) · [Android em 40 segundos](visual/android.mp4) · [Windows em 40 segundos](visual/windows.mp4)

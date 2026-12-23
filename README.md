@@ -12,3 +12,7 @@ Uma pessoa assiste a uma palestra de duas horas. Dias depois lembra da técnica,
 4. [Regras de trabalho](AGENTS.md) · [Prompt para Claude Code](CLAUDE-SWARM.md)
 
 A pasta fonte preserva os anexos descompactados. O restante é planejamento derivado. Nenhum executável, teste de produto ou instalação disponível. Os comandos da seção 15 são uma interface futura. Conteúdo público não define licença de redistribuição.
+
+## Referências por tela
+
+[Galeria de imagens e animações](visual/README.md) · [Android em 40 segundos](visual/android.mp4) · [Windows em 40 segundos](visual/windows.mp4)
