@@ -418,7 +418,12 @@ def create_app(
     application.state.config = config
     application.state.runtime = _build_runtime(config) if data_dir is not None else None
     pairing_limiter = _PairingRateLimiter()
-    upload_path = f"/{API_VERSION}/sources/upload"
+    upload_paths = frozenset(
+        {
+            f"/{API_VERSION}/sources/upload",
+            f"/{API_VERSION}/sources/upload/batch",
+        }
+    )
 
     def get_runtime() -> ApiRuntime:
         runtime: ApiRuntime | None = application.state.runtime
@@ -472,7 +477,7 @@ def create_app(
         start = time.perf_counter()
         safe_path = redact_text(request.url.path)
 
-        if request.method == "POST" and request.url.path == upload_path:
+        if request.method == "POST" and request.url.path in upload_paths:
             try:
                 require_auth(request)
             except DestiladorError as exc:

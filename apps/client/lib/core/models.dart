@@ -279,3 +279,298 @@ class JobStatus {
     );
   }
 }
+
+/// Referência resumida de uma fonte recém-importada (individual ou em lote).
+class ImportedSourceRef {
+  const ImportedSourceRef({
+    required this.sourceId,
+    required this.title,
+  });
+
+  final String sourceId;
+  final String title;
+}
+
+/// Resultado individual de preflight dentro de um lote (Tela 02).
+class BatchPreflightItemResult {
+  const BatchPreflightItemResult({
+    required this.index,
+    required this.supported,
+    required this.kind,
+    required this.requiresAsr,
+    this.filename,
+    this.url,
+    this.extension,
+    this.language = 'pt-BR',
+    this.warnings = const <String>[],
+    this.alternatives = const <String>[],
+    this.estimatedCost = 0.0,
+    this.duplicate = false,
+    this.existingSourceId,
+  });
+
+  final int index;
+  final bool supported;
+  final String kind;
+  final bool requiresAsr;
+  final String? filename;
+  final String? url;
+  final String? extension;
+  final String language;
+  final List<String> warnings;
+  final List<String> alternatives;
+  final double estimatedCost;
+  final bool duplicate;
+  final String? existingSourceId;
+
+  String get displayLabel => filename ?? url ?? 'Item ${index + 1}';
+
+  factory BatchPreflightItemResult.fromJson(Map<String, dynamic> json) {
+    return BatchPreflightItemResult(
+      index: _asInt(json['index']) ?? 0,
+      supported: _asBool(json['supported'], fallback: true),
+      kind: (json['kind'] ?? 'media').toString(),
+      requiresAsr: _asBool(
+        json['requires_asr'] ?? json['requiresAsr'] ?? json['asr_required'],
+      ),
+      filename: json['filename']?.toString(),
+      url: json['url']?.toString(),
+      extension: json['extension']?.toString(),
+      language: (json['language'] ?? 'pt-BR').toString(),
+      warnings: _asStringList(json['warnings']),
+      alternatives: _asStringList(json['alternatives']),
+      estimatedCost:
+          _asDouble(json['estimated_cost'] ?? json['estimatedCost']) ?? 0.0,
+      duplicate: _asBool(json['duplicate']),
+      existingSourceId:
+          (json['existing_source_id'] ?? json['existingSourceId'])?.toString(),
+    );
+  }
+}
+
+/// Resposta agregada de `POST /v1/sources/preflight/batch`.
+class BatchPreflightResult {
+  const BatchPreflightResult({
+    required this.total,
+    required this.supportedCount,
+    required this.unsupportedCount,
+    required this.duplicateCount,
+    required this.items,
+  });
+
+  final int total;
+  final int supportedCount;
+  final int unsupportedCount;
+  final int duplicateCount;
+  final List<BatchPreflightItemResult> items;
+
+  factory BatchPreflightResult.fromJson(Map<String, dynamic> json) {
+    final rawItems = json['items'];
+    final parsedItems = rawItems is List
+        ? rawItems
+            .whereType<Map<String, dynamic>>()
+            .map(BatchPreflightItemResult.fromJson)
+            .toList(growable: false)
+        : const <BatchPreflightItemResult>[];
+    return BatchPreflightResult(
+      total: _asInt(json['total']) ?? parsedItems.length,
+      supportedCount: _asInt(json['supported_count']) ?? 0,
+      unsupportedCount: _asInt(json['unsupported_count']) ?? 0,
+      duplicateCount: _asInt(json['duplicate_count']) ?? 0,
+      items: parsedItems,
+    );
+  }
+}
+
+/// Item de resultado de `POST /v1/sources/upload/batch` ou `POST /v1/sources/batch`.
+class BatchImportItemResult {
+  const BatchImportItemResult({
+    required this.index,
+    required this.status,
+    this.sourceId,
+    this.existingSourceId,
+    this.title,
+    this.filename,
+    this.url,
+    this.canonicalUrl,
+    this.kind,
+    this.errorCode,
+    this.errorMessage,
+    this.asrRequired = false,
+  });
+
+  final int index;
+  final String status; // created | duplicate | error
+  final String? sourceId;
+  final String? existingSourceId;
+  final String? title;
+  final String? filename;
+  final String? url;
+  final String? canonicalUrl;
+  final String? kind;
+  final String? errorCode;
+  final String? errorMessage;
+  final bool asrRequired;
+
+  bool get isCreated => status == 'created';
+  bool get isDuplicate => status == 'duplicate';
+  bool get isError => status == 'error';
+
+  String get displayLabel =>
+      title ?? filename ?? canonicalUrl ?? url ?? 'Item ${index + 1}';
+
+  factory BatchImportItemResult.fromJson(Map<String, dynamic> json) {
+    final errObj = json['error'];
+    String? errCode;
+    String? errMsg;
+    if (errObj is Map<String, dynamic>) {
+      errCode = errObj['code']?.toString();
+      errMsg = errObj['message']?.toString();
+    } else if (json['message'] != null) {
+      errMsg = json['message']?.toString();
+    }
+    return BatchImportItemResult(
+      index: _asInt(json['index']) ?? 0,
+      status: (json['status'] ?? 'error').toString(),
+      sourceId: (json['source_id'] ?? json['sourceId'])?.toString(),
+      existingSourceId:
+          (json['existing_source_id'] ?? json['existingSourceId'])?.toString(),
+      title: json['title']?.toString(),
+      filename: json['filename']?.toString(),
+      url: json['url']?.toString(),
+      canonicalUrl: json['canonical_url']?.toString(),
+      kind: json['kind']?.toString(),
+      errorCode: errCode,
+      errorMessage: errMsg,
+      asrRequired: _asBool(json['asr_required'] ?? json['asrRequired']),
+    );
+  }
+}
+
+/// Resposta agregada de criação/upload em lote.
+class BatchImportResult {
+  const BatchImportResult({
+    required this.total,
+    required this.createdCount,
+    required this.duplicateCount,
+    required this.errorCount,
+    required this.sourceIds,
+    required this.items,
+  });
+
+  final int total;
+  final int createdCount;
+  final int duplicateCount;
+  final int errorCount;
+  final List<String> sourceIds;
+  final List<BatchImportItemResult> items;
+
+  List<ImportedSourceRef> get createdSources {
+    final refs = <ImportedSourceRef>[];
+    for (final item in items) {
+      if (item.isCreated &&
+          item.sourceId != null &&
+          item.sourceId!.isNotEmpty) {
+        refs.add(
+          ImportedSourceRef(
+            sourceId: item.sourceId!,
+            title: item.displayLabel,
+          ),
+        );
+      }
+    }
+    return List<ImportedSourceRef>.unmodifiable(refs);
+  }
+
+  factory BatchImportResult.fromJson(Map<String, dynamic> json) {
+    final rawItems = json['items'];
+    final parsedItems = rawItems is List
+        ? rawItems
+            .whereType<Map<String, dynamic>>()
+            .map(BatchImportItemResult.fromJson)
+            .toList(growable: false)
+        : const <BatchImportItemResult>[];
+    return BatchImportResult(
+      total: _asInt(json['total']) ?? parsedItems.length,
+      createdCount: _asInt(json['created_count']) ?? 0,
+      duplicateCount: _asInt(json['duplicate_count']) ?? 0,
+      errorCount: _asInt(json['error_count']) ?? 0,
+      sourceIds: _asStringList(json['source_ids']),
+      items: parsedItems,
+    );
+  }
+}
+
+/// Item individual de resposta de `POST /v1/sources/distill/batch`.
+class BatchDistillItemResult {
+  const BatchDistillItemResult({
+    required this.sourceId,
+    required this.status,
+    this.jobId,
+    this.state,
+    this.stage,
+    this.errorCode,
+    this.errorMessage,
+  });
+
+  final String sourceId;
+  final String status; // queued | error
+  final String? jobId;
+  final String? state;
+  final String? stage;
+  final String? errorCode;
+  final String? errorMessage;
+
+  factory BatchDistillItemResult.fromJson(Map<String, dynamic> json) {
+    final errObj = json['error'];
+    String? errCode;
+    String? errMsg;
+    if (errObj is Map<String, dynamic>) {
+      errCode = errObj['code']?.toString();
+      errMsg = errObj['message']?.toString();
+    }
+    return BatchDistillItemResult(
+      sourceId: (json['source_id'] ?? json['sourceId'] ?? '').toString(),
+      status: (json['status'] ?? 'error').toString(),
+      jobId: (json['job_id'] ?? json['jobId'])?.toString(),
+      state: json['state']?.toString(),
+      stage: json['stage']?.toString(),
+      errorCode: errCode,
+      errorMessage: errMsg,
+    );
+  }
+}
+
+/// Resposta agregada de `POST /v1/sources/distill/batch`.
+class BatchDistillResult {
+  const BatchDistillResult({
+    required this.total,
+    required this.queuedCount,
+    required this.errorCount,
+    required this.jobIds,
+    required this.items,
+  });
+
+  final int total;
+  final int queuedCount;
+  final int errorCount;
+  final List<String> jobIds;
+  final List<BatchDistillItemResult> items;
+
+  factory BatchDistillResult.fromJson(Map<String, dynamic> json) {
+    final rawItems = json['items'];
+    final parsedItems = rawItems is List
+        ? rawItems
+            .whereType<Map<String, dynamic>>()
+            .map(BatchDistillItemResult.fromJson)
+            .toList(growable: false)
+        : const <BatchDistillItemResult>[];
+    return BatchDistillResult(
+      total: _asInt(json['total']) ?? parsedItems.length,
+      queuedCount: _asInt(json['queued_count']) ?? 0,
+      errorCount: _asInt(json['error_count']) ?? 0,
+      jobIds: _asStringList(json['job_ids']),
+      items: parsedItems,
+    );
+  }
+}

@@ -776,6 +776,46 @@
         }
       }
     },
+    "/v1/sources/preflight/batch": {
+      "post": {
+        "summary": "Post Preflight Batch",
+        "operationId": "post_preflight_batch_v1_sources_preflight_batch_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchPreflightRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Post Preflight Batch V1 Sources Preflight Batch Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/sources/upload": {
       "post": {
         "summary": "Post Upload",
@@ -797,6 +837,46 @@
               "application/json": {
                 "schema": {
                   "title": "Response Post Upload V1 Sources Upload Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/sources/upload/batch": {
+      "post": {
+        "summary": "Post Upload Batch",
+        "operationId": "post_upload_batch_v1_sources_upload_batch_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_post_upload_batch_v1_sources_upload_batch_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Post Upload Batch V1 Sources Upload Batch Post"
                 }
               }
             }
@@ -957,6 +1037,67 @@
                   "type": "object",
                   "additionalProperties": true,
                   "title": "Response Get Transcript Segments V1 Transcripts  Transcript Id  Segments Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/sources/distill/batch": {
+      "post": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Distill Sources Batch",
+        "operationId": "distill_sources_batch_v1_sources_distill_batch_post",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchDistillRequestIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Distill Sources Batch V1 Sources Distill Batch Post"
                 }
               }
             }
@@ -1232,6 +1373,46 @@
                   "type": "object",
                   "additionalProperties": true,
                   "title": "Response Retry Job V1 Jobs  Job Id  Retry Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/sources/batch": {
+      "post": {
+        "summary": "Post Source Url Batch",
+        "operationId": "post_source_url_batch_v1_sources_batch_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SourceUrlBatchCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Post Source Url Batch V1 Sources Batch Post"
                 }
               }
             }
@@ -1866,6 +2047,241 @@
         ],
         "title": "BackupRestoreOut",
         "description": "Resumo público de restauração sem caminhos absolutos."
+      },
+      "BatchDistillRequestIn": {
+        "properties": {
+          "source_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Source Ids"
+          },
+          "kind": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Kind",
+            "default": "distill"
+          },
+          "params": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Params"
+          },
+          "lens_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lens Ids"
+          },
+          "lenses": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lenses"
+          },
+          "model_profile": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Model Profile",
+            "default": "local_default"
+          },
+          "reuse_transcript": {
+            "type": "boolean",
+            "title": "Reuse Transcript",
+            "default": true
+          },
+          "objective": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Objective"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_ids"
+        ],
+        "title": "BatchDistillRequestIn",
+        "description": "Payload para disparar destilação em lote com lentes e perfil compartilhados."
+      },
+      "BatchPreflightItemRequest": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Kind"
+          },
+          "filename": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filename"
+          },
+          "size_bytes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size Bytes"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 16,
+                "minLength": 2
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2048
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          },
+          "max_duration_ms": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Max Duration Ms",
+            "default": 10800000
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "BatchPreflightItemRequest",
+        "description": "Item individual de verificação prévia em lote."
+      },
+      "BatchPreflightRequest": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BatchPreflightItemRequest"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Items"
+          },
+          "language": {
+            "type": "string",
+            "maxLength": 16,
+            "minLength": 2,
+            "title": "Language",
+            "default": "pt-BR"
+          },
+          "permission_confirmed": {
+            "type": "boolean",
+            "title": "Permission Confirmed",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "BatchPreflightRequest",
+        "description": "Payload de verificação prévia em lote para até 50 fontes."
+      },
+      "Body_post_upload_batch_v1_sources_upload_batch_post": {
+        "properties": {
+          "files": {
+            "items": {
+              "type": "string",
+              "format": "binary",
+              "contentMediaType": "application/octet-stream"
+            },
+            "type": "array",
+            "title": "Files"
+          },
+          "titles": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Titles"
+          },
+          "language": {
+            "type": "string",
+            "title": "Language",
+            "default": "pt"
+          },
+          "permission_basis": {
+            "type": "string",
+            "title": "Permission Basis",
+            "default": "user_confirmed"
+          },
+          "permission_confirmed": {
+            "type": "boolean",
+            "title": "Permission Confirmed",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "files"
+        ],
+        "title": "Body_post_upload_batch_v1_sources_upload_batch_post"
       },
       "Body_post_upload_v1_sources_upload_post": {
         "properties": {
@@ -3055,6 +3471,133 @@
         ],
         "title": "SourceOut",
         "description": "Representação pública de uma fonte."
+      },
+      "SourceUrlBatchCreateRequest": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SourceUrlBatchItemRequest"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Items"
+          },
+          "language": {
+            "type": "string",
+            "maxLength": 16,
+            "minLength": 2,
+            "title": "Language",
+            "default": "pt"
+          },
+          "permission_basis": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Permission Basis",
+            "default": "user_confirmed"
+          },
+          "permission_confirmed": {
+            "type": "boolean",
+            "title": "Permission Confirmed",
+            "default": false
+          },
+          "max_episodes": {
+            "type": "integer",
+            "maximum": 50.0,
+            "minimum": 1.0,
+            "title": "Max Episodes",
+            "default": 10
+          },
+          "expand_rss": {
+            "type": "boolean",
+            "title": "Expand Rss",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "SourceUrlBatchCreateRequest",
+        "description": "Payload de criação em lote de até 50 URLs ou feeds RSS autorizados."
+      },
+      "SourceUrlBatchItemRequest": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "url",
+              "rss"
+            ],
+            "title": "Kind"
+          },
+          "url": {
+            "type": "string",
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Url"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 16,
+                "minLength": 2
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
+          },
+          "external_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "External Id"
+          },
+          "max_episodes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 50.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Episodes"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "url"
+        ],
+        "title": "SourceUrlBatchItemRequest",
+        "description": "Entrada individual de criação em lote via URL direta ou feed RSS."
       },
       "SourceUrlCreateRequest": {
         "properties": {
