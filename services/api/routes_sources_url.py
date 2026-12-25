@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -39,7 +39,7 @@ def create_sources_url_router(
     adapter = SupportedUrlAdapter(allowed_hosts=allowed_hosts, resolver=resolver)
 
     @router.post("/v1/sources", status_code=201)
-    def post_source_url(payload: SourceUrlCreateRequest) -> Any:
+    def post_source_url(payload: SourceUrlCreateRequest, request: Request) -> Any:
         if not payload.permission_confirmed:
             raise DestiladorError(
                 ErrorCode.VALIDATION_ERROR,
@@ -85,6 +85,7 @@ def create_sources_url_router(
                 ).fetchone()
 
         if dup_row is not None:
+            req_id = getattr(request.state, "request_id", "req_unknown")
             return JSONResponse(
                 status_code=409,
                 content={
@@ -92,9 +93,11 @@ def create_sources_url_router(
                         "code": ErrorCode.CONFLICT,
                         "message": "Fonte duplicada já cadastrada.",
                         "retryable": False,
+                        "request_id": req_id,
                     },
                     "existing_source_id": dup_row["id"],
                 },
+                headers={"X-Request-Id": req_id},
             )
 
         source_id = new_uuid()

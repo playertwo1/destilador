@@ -87,7 +87,18 @@ def test_validate_safe_public_url_blocks_ssrf_schemes_and_ips(bad_url: str) -> N
     assert exc_info.value.status_code == 403
 
 
-@pytest.mark.parametrize("private_ip", ["10.0.0.5", "172.16.0.10", "192.168.1.1", "fe80::1"])
+@pytest.mark.parametrize(
+    "private_ip",
+    [
+        "10.0.0.5",
+        "100.64.0.1",
+        "100.100.100.200",
+        "172.16.0.10",
+        "192.168.1.1",
+        "fe80::1",
+        "fec0::1",
+    ],
+)
 def test_validate_safe_public_url_blocks_private_dns_resolution(private_ip: str) -> None:
     with pytest.raises(DestiladorError) as exc_info:
         validate_safe_public_url(
@@ -249,6 +260,7 @@ def test_post_sources_url_create_dedup_unsupported_and_ssrf(tmp_path: Path) -> N
     )
     assert resp_dup.status_code == 409
     assert resp_dup.json()["error"]["code"] == ErrorCode.CONFLICT
+    assert "request_id" in resp_dup.json()["error"]
     assert resp_dup.json()["existing_source_id"] == source_id
 
     # 3. Criação válida de fonte RSS
@@ -310,3 +322,69 @@ def test_post_sources_url_create_dedup_unsupported_and_ssrf(tmp_path: Path) -> N
     with db.connect() as conn:
         count = conn.execute("SELECT COUNT(*) FROM sources").fetchone()[0]
     assert count == 2
+
+
+def test_safe_fetch_rejects_http_404_and_uses_trust_env_false_m13(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import packages.providers.url_rss as url_rss
+
+    # Rejeita HTTP 404 com DestiladorError explícito
+    def not_found_fetcher(_url: str, _timeout_s: float, _max_bytes: int):
+        return 404, {"Content-Type": "text/plain"}, b"not found"
+
+    with pytest.raises(DestiladorError) as exc_info:
+        safe_fetch_with_redirects(
+            "https://cdn.example.com/missing.mp3",
+            fetcher=not_found_fetcher,
+            resolver=_public_resolver,
+        )
+    assert exc_info.value.code == ErrorCode.NOT_FOUND
+    assert exc_info.value.status_code == 404
+
+    # Verifica trust_env=False, IP pinado, Host header e sni_hostname no _default_fetcher
+    captured: dict[str, object] = {}
+
+    class _FakeResponse:
+        status_code = 200
+        headers = {"Content-Type": "audio/mpeg"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def iter_bytes(self):
+            yield b"ok"
+
+    class _FakeClient:
+        def __init__(self, **kwargs):
+            captured["client_kwargs"] = kwargs
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def stream(self, method: str, url: str, headers=None, extensions=None):
+            captured["method"] = method
+            captured["url"] = url
+            captured["headers"] = headers
+            captured["extensions"] = extensions
+            return _FakeResponse()
+
+    monkeypatch.setattr(url_rss.httpx, "Client", _FakeClient)
+
+    final_url, body, _headers = safe_fetch_with_redirects(
+        "https://cdn.example.com/ep1.mp3",
+        resolver=lambda _host: ["93.184.216.34"],
+    )
+    assert final_url == "https://cdn.example.com/ep1.mp3"
+    assert body == b"ok"
+    assert captured["client_kwargs"]["trust_env"] is False
+    assert captured["client_kwargs"]["follow_redirects"] is False
+    assert captured["url"] == "https://93.184.216.34/ep1.mp3"
+    assert captured["headers"] == {"Host": "cdn.example.com"}
+    assert captured["extensions"] == {"sni_hostname": "cdn.example.com"}

@@ -4,13 +4,558 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import threading
 from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
 
+from packages.domain.errors import DestiladorError, ErrorCode
+from packages.domain.models import new_uuid, utc_now_iso
 from packages.domain.version import API_VERSION, APP_VERSION
+from packages.providers.asr import (
+    AsrBackend,
+    AsrSegment,
+    FasterWhisperBackend,
+    MockAsrBackend,
+    transcribe_media_windowed,
+)
+from packages.providers.chunking import chunk_segments, persist_chunks
+from packages.providers.llm import (
+    DEFAULT_OLLAMA_BASE_URL,
+    DEFAULT_OLLAMA_MODEL,
+    LlmAdapter,
+    MockLlmAdapter,
+    OllamaLlmAdapter,
+)
+from packages.providers.media_validator import SUBTITLE_EXTENSIONS, validate_magic_bytes
+from packages.providers.subtitles import parse_subtitles, persist_subtitle_transcript
+from packages.providers.url_rss import parse_rss_enclosures, safe_fetch_with_redirects
+from packages.storage.blobs import BlobStore
 from packages.storage.db import Database
-from services.worker.engine import WorkerEngine
+from packages.storage.jobs import PIPELINE_STAGES
+from services.api.config import ApiConfig
+from services.worker.engine import StageContext, StageHandler, WorkerEngine
+from services.worker.extractor import extract_lenses_for_transcript
+
+MAX_RSS_FEED_BYTES = 5 * 1024 * 1024
+MAX_MEDIA_DOWNLOAD_BYTES = 2 * 1024 * 1024 * 1024
+
+
+def _build_asr_backend() -> AsrBackend:
+    """Instancia backend ASR conforme `DESTILADOR_ASR_BACKEND` (`faster_whisper` ou `mock`)."""
+    backend_name = os.environ.get("DESTILADOR_ASR_BACKEND", "faster_whisper").strip().lower()
+    if backend_name == "mock":
+        return MockAsrBackend(
+            default_segments=[
+                AsrSegment(
+                    start_ms=0,
+                    end_ms=5_000,
+                    text="Transcrição mock determinística para validação do pipeline local.",
+                )
+            ]
+        )
+    if backend_name in ("faster_whisper", "faster-whisper", "whisper", ""):
+        return FasterWhisperBackend(
+            model_size=os.environ.get("DESTILADOR_ASR_MODEL", "small"),
+        )
+    raise DestiladorError(
+        ErrorCode.VALIDATION_ERROR,
+        f"Backend ASR não suportado: {backend_name}.",
+        status_code=400,
+    )
+
+
+def _build_llm_adapter() -> LlmAdapter:
+    """Instancia adaptador LLM conforme `DESTILADOR_LLM_PROVIDER` (`ollama` ou `mock`)."""
+    provider = os.environ.get("DESTILADOR_LLM_PROVIDER", "ollama").strip().lower()
+    if provider == "mock":
+        return MockLlmAdapter(
+            mode="valid",
+            model_name=os.environ.get("DESTILADOR_LLM_MODEL", "mock-lenses-v1"),
+        )
+    if provider == "ollama":
+        return OllamaLlmAdapter(
+            base_url=os.environ.get("DESTILADOR_OLLAMA_BASE_URL", DEFAULT_OLLAMA_BASE_URL),
+            model_name=os.environ.get("DESTILADOR_OLLAMA_MODEL", DEFAULT_OLLAMA_MODEL),
+        )
+    raise DestiladorError(
+        ErrorCode.VALIDATION_ERROR,
+        f"Provedor LLM não suportado: {provider}.",
+        status_code=400,
+    )
+
+
+def _resolve_lens_keys(db: Database, params: dict[str, Any]) -> list[str]:
+    raw_keys = params.get("lens_keys") or params.get("lens_ids") or params.get("lenses")
+    if isinstance(raw_keys, list) and raw_keys:
+        resolved: list[str] = []
+        with db.connect() as conn:
+            for item in raw_keys:
+                candidate = str(item).strip()
+                if not candidate:
+                    continue
+                row = conn.execute(
+                    "SELECT key FROM lenses WHERE id = ? LIMIT 1",
+                    (candidate,),
+                ).fetchone()
+                resolved.append(str(row["key"]) if row is not None else candidate)
+        if resolved:
+            return resolved
+    single_key = params.get("lens_key") or params.get("lens_id")
+    if isinstance(single_key, str) and single_key.strip():
+        candidate = single_key.strip()
+        with db.connect() as conn:
+            row = conn.execute(
+                "SELECT key FROM lenses WHERE id = ? LIMIT 1",
+                (candidate,),
+            ).fetchone()
+        return [str(row["key"]) if row is not None else candidate]
+    with db.connect() as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT key FROM lenses WHERE enabled = 1 ORDER BY key ASC"
+        ).fetchall()
+    if rows:
+        return [str(r["key"]) for r in rows]
+    return ["technical"]
+
+
+def _resolve_latest_transcript_id(db: Database, source_id: str) -> str | None:
+    with db.connect() as conn:
+        row = conn.execute(
+            """
+            SELECT id
+            FROM transcripts
+            WHERE source_id = ?
+            ORDER BY created_at DESC
+            LIMIT 1
+            """,
+            (source_id,),
+        ).fetchone()
+    return str(row["id"]) if row is not None else None
+
+
+def _infer_extension_from_url_or_mime(url: str, mime_type: str | None = None) -> str:
+    ext = Path(urlsplit(url).path).suffix.lower()
+    if ext:
+        return ext
+    mime = (mime_type or "").split(";", 1)[0].strip().lower()
+    mime_to_ext = {
+        "audio/mpeg": ".mp3",
+        "audio/mp3": ".mp3",
+        "video/mp4": ".mp4",
+        "audio/mp4": ".m4a",
+        "audio/wav": ".wav",
+        "audio/x-wav": ".wav",
+        "audio/ogg": ".ogg",
+        "video/webm": ".webm",
+        "text/vtt": ".vtt",
+        "application/x-subrip": ".srt",
+    }
+    return mime_to_ext.get(mime, "")
+
+
+def _build_ingesting_handler(db: Database, data_dir: Path) -> StageHandler:
+    """Valida fonte ativa, baixa URL/RSS autorizada se preciso e verifica mídia/transcrição."""
+
+    def handle_ingesting(ctx: StageContext) -> dict[str, Any]:
+        with db.connect() as conn:
+            source_row = conn.execute(
+                """
+                SELECT id, kind, canonical_url, language
+                FROM sources
+                WHERE id = ? AND deleted_at IS NULL
+                """,
+                (ctx.source_id,),
+            ).fetchone()
+            if source_row is None:
+                raise DestiladorError(
+                    ErrorCode.NOT_FOUND,
+                    f"Fonte não encontrada ou excluída: {ctx.source_id}.",
+                    status_code=404,
+                )
+            tr_row = conn.execute(
+                "SELECT id FROM transcripts WHERE source_id = ? LIMIT 1",
+                (ctx.source_id,),
+            ).fetchone()
+            asset_row = conn.execute(
+                """
+                SELECT safe_relative_path
+                FROM media_assets
+                WHERE source_id = ?
+                ORDER BY created_at DESC
+                LIMIT 1
+                """,
+                (ctx.source_id,),
+            ).fetchone()
+
+        has_transcript = tr_row is not None
+        has_media = False
+        blob_store = BlobStore(Path(data_dir) / "blobs")
+        if asset_row is not None:
+            blob_path = blob_store.get_path(str(asset_row["safe_relative_path"]))
+            has_media = blob_path.is_file()
+
+        source_kind = str(source_row["kind"] or "").strip().lower()
+        language = str(source_row["language"] or "pt-BR")
+
+        if not has_transcript and not has_media and source_kind in ("url", "rss"):
+            canonical_url = str(source_row["canonical_url"] or "").strip()
+            if not canonical_url:
+                raise DestiladorError(
+                    ErrorCode.VALIDATION_ERROR,
+                    "Fonte URL/RSS sem canonical_url para ingestão.",
+                    status_code=422,
+                )
+            enclosure_mime: str | None = None
+            if source_kind == "rss":
+                _, rss_body, _ = safe_fetch_with_redirects(
+                    canonical_url,
+                    max_bytes=MAX_RSS_FEED_BYTES,
+                )
+                episodes = parse_rss_enclosures(rss_body)
+                if not episodes:
+                    raise DestiladorError(
+                        ErrorCode.NOT_FOUND,
+                        "Feed RSS não contém enclosures de mídia válidos.",
+                        status_code=422,
+                    )
+                enclosure_url = str(episodes[0]["enclosure_url"])
+                enclosure_mime = episodes[0].get("mime_type")
+                final_url, body, headers = safe_fetch_with_redirects(
+                    enclosure_url,
+                    max_bytes=MAX_MEDIA_DOWNLOAD_BYTES,
+                )
+            else:
+                final_url, body, headers = safe_fetch_with_redirects(
+                    canonical_url,
+                    max_bytes=MAX_MEDIA_DOWNLOAD_BYTES,
+                )
+
+            ext = _infer_extension_from_url_or_mime(
+                final_url,
+                enclosure_mime or headers.get("content-type"),
+            )
+            mime = validate_magic_bytes(body, ext)
+            sha256, safe_rel_path, byte_size = blob_store.put_bytes(body, ext=ext)
+            created_at = utc_now_iso()
+            with db.connect() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO media_assets (
+                        id, source_id, sha256, safe_relative_path, mime, bytes, retained, created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+                    """,
+                    (
+                        new_uuid(),
+                        ctx.source_id,
+                        sha256,
+                        safe_rel_path,
+                        mime,
+                        byte_size,
+                        created_at,
+                    ),
+                )
+            has_media = True
+
+            if ext in SUBTITLE_EXTENSIONS:
+                segments = parse_subtitles(body.decode("utf-8"), ext)
+                persist_subtitle_transcript(
+                    db=db,
+                    source_id=ctx.source_id,
+                    segments=segments,
+                    language=language,
+                )
+                has_transcript = True
+
+        if not has_transcript and not has_media:
+            raise DestiladorError(
+                ErrorCode.NOT_FOUND,
+                "Fonte sem transcrição nem mídia disponível para processamento.",
+                status_code=422,
+            )
+
+        return {
+            "source_verified": True,
+            "has_transcript": has_transcript,
+            "has_media": has_media,
+            "language": language,
+        }
+
+    return handle_ingesting
+
+
+def _build_transcribing_handler(db: Database, data_dir: Path) -> StageHandler:
+    """Executa ASR janelado quando não há transcrição válida persistida."""
+
+    def handle_transcribing(ctx: StageContext) -> dict[str, Any]:
+        reuse_transcript = bool(ctx.job.get("params", {}).get("reuse_transcript", True))
+        if reuse_transcript:
+            existing_tid = _resolve_latest_transcript_id(db, ctx.source_id)
+            if existing_tid is not None:
+                return {
+                    "asr_called": False,
+                    "transcribing_skipped": True,
+                    "transcript_id": existing_tid,
+                }
+
+        with db.connect() as conn:
+            asset_row = conn.execute(
+                """
+                SELECT safe_relative_path
+                FROM media_assets
+                WHERE source_id = ?
+                ORDER BY created_at DESC
+                LIMIT 1
+                """,
+                (ctx.source_id,),
+            ).fetchone()
+            source_row = conn.execute(
+                "SELECT language FROM sources WHERE id = ? AND deleted_at IS NULL",
+                (ctx.source_id,),
+            ).fetchone()
+
+        if asset_row is None:
+            raise DestiladorError(
+                ErrorCode.NOT_FOUND,
+                "Nenhum arquivo de mídia encontrado para transcrição.",
+                status_code=422,
+            )
+
+        blob_store = BlobStore(Path(data_dir) / "blobs")
+        blob_path = blob_store.get_path(str(asset_row["safe_relative_path"]))
+        if not blob_path.is_file():
+            raise DestiladorError(
+                ErrorCode.NOT_FOUND,
+                "Arquivo de mídia ausente no armazenamento de blobs.",
+                status_code=404,
+            )
+
+        language = str(
+            ctx.params.get("language")
+            or ctx.checkpoint.get("language")
+            or (source_row["language"] if source_row is not None else None)
+            or "pt-BR"
+        )
+        raw_prior = list(ctx.checkpoint.get("asr_window_results") or [])
+        prior_window_results: list[tuple[int, list[AsrSegment]]] = []
+        for item in raw_prior:
+            segs = [
+                AsrSegment(
+                    start_ms=int(s["start_ms"]),
+                    end_ms=int(s["end_ms"]),
+                    text=str(s["text"]),
+                    speaker=s.get("speaker"),
+                    word_times=s.get("word_times"),
+                )
+                for s in (item.get("segments") or [])
+            ]
+            prior_window_results.append((int(item["offset_ms"]), segs))
+        start_window_index = int(ctx.checkpoint.get("asr_next_window_index") or 0)
+        transcribing_idx = PIPELINE_STAGES.index("transcribing")
+
+        def _on_window_done(idx: int, offset_ms: int, segs: list[AsrSegment]) -> None:
+            raw_prior.append(
+                {
+                    "offset_ms": offset_ms,
+                    "segments": [
+                        {
+                            "start_ms": s.start_ms,
+                            "end_ms": s.end_ms,
+                            "text": s.text,
+                            "speaker": s.speaker,
+                            "word_times": s.word_times,
+                        }
+                        for s in segs
+                    ],
+                }
+            )
+            ctx.save_checkpoint(
+                "transcribing",
+                transcribing_idx,
+                len(PIPELINE_STAGES),
+                {
+                    "asr_next_window_index": idx + 1,
+                    "asr_window_results": list(raw_prior),
+                },
+            )
+
+        backend = _build_asr_backend()
+        result = transcribe_media_windowed(
+            db=db,
+            source_id=ctx.source_id,
+            audio_path=blob_path,
+            backend=backend,
+            language=language,
+            start_window_index=start_window_index,
+            prior_window_results=prior_window_results or None,
+            on_window_done=_on_window_done,
+            reuse_existing=reuse_transcript,
+            work_dir=ctx.temp_dir / "asr",
+            heartbeat_cb=ctx.heartbeat,
+            is_canceled_cb=ctx.is_canceled,
+        )
+        if result.get("canceled"):
+            return {
+                "asr_called": False,
+                "transcribing_status": "canceled",
+                "windows_completed": int(result.get("windows_completed", 0)),
+            }
+        return {
+            "asr_called": not bool(result.get("reused")),
+            "transcript_id": str(result["transcript_id"]),
+            "segment_count": int(result.get("segment_count", 0)),
+        }
+
+    return handle_transcribing
+
+
+def _build_segmenting_handler(db: Database) -> StageHandler:
+    """Agrupa os segmentos da transcrição ativa em chunks semânticos persistidos."""
+
+    def handle_segmenting(ctx: StageContext) -> dict[str, Any]:
+        transcript_id = (
+            ctx.params.get("transcript_id")
+            or ctx.checkpoint.get("transcript_id")
+            or _resolve_latest_transcript_id(db, ctx.source_id)
+        )
+        if not transcript_id:
+            raise DestiladorError(
+                ErrorCode.NOT_FOUND,
+                "Transcrição obrigatória não encontrada para segmentação.",
+                status_code=422,
+            )
+
+        with db.connect() as conn:
+            seg_rows = conn.execute(
+                """
+                SELECT id, transcript_id, ordinal, start_ms, end_ms, text, speaker, word_times_json
+                FROM segments
+                WHERE transcript_id = ?
+                ORDER BY ordinal ASC
+                """,
+                (str(transcript_id),),
+            ).fetchall()
+
+        segments = [dict(r) for r in seg_rows]
+        chunks = chunk_segments(segments)
+        persisted = persist_chunks(db, str(transcript_id), chunks)
+        return {
+            "transcript_id": str(transcript_id),
+            "chunks_count": len(persisted),
+        }
+
+    return handle_segmenting
+
+
+def _build_extracting_handler(db: Database) -> StageHandler:
+    """Handler de `extracting` para jobs `distill` com checkpoint por lente."""
+
+    def handle_extracting(ctx: StageContext) -> dict[str, Any]:
+        transcript_id = (
+            ctx.params.get("transcript_id")
+            or ctx.checkpoint.get("transcript_id")
+            or _resolve_latest_transcript_id(db, ctx.source_id)
+        )
+        if not transcript_id:
+            raise DestiladorError(
+                ErrorCode.NOT_FOUND,
+                "Transcrição obrigatória não encontrada para extração.",
+                status_code=422,
+            )
+
+        lens_keys = _resolve_lens_keys(db, ctx.params)
+        objective = ctx.params.get("objective")
+        custom_instructions = ctx.params.get("custom_instructions")
+        llm = _build_llm_adapter()
+        completed_lenses: list[str] = list(ctx.checkpoint.get("completed_lenses") or [])
+        extracting_idx = PIPELINE_STAGES.index("extracting")
+
+        def _on_lens_done(lens_key: str) -> None:
+            if lens_key not in completed_lenses:
+                completed_lenses.append(lens_key)
+            ctx.save_checkpoint(
+                "extracting",
+                extracting_idx,
+                len(PIPELINE_STAGES),
+                {
+                    "transcript_id": str(transcript_id),
+                    "completed_lenses": list(completed_lenses),
+                },
+            )
+
+        resume_checkpoint = bool(int(ctx.job.get("attempts") or 1) > 1 or completed_lenses)
+        result = extract_lenses_for_transcript(
+            db=db,
+            source_id=ctx.source_id,
+            transcript_id=str(transcript_id),
+            lens_keys=lens_keys,
+            llm=llm,
+            objective=str(objective) if objective is not None else None,
+            custom_instructions=(
+                str(custom_instructions) if custom_instructions is not None else None
+            ),
+            heartbeat_cb=ctx.heartbeat,
+            is_canceled_cb=ctx.is_canceled,
+            completed_lenses=completed_lenses,
+            on_lens_done=_on_lens_done,
+            resume_checkpoint=resume_checkpoint,
+        )
+        if result["status"] == "canceled":
+            return {
+                "extracting_status": "canceled",
+                "valid_insights": result["valid_insights"],
+                "rejected_insights": result["rejected_insights"],
+                "runs_count": len(result["runs"]),
+                "completed_lenses": list(completed_lenses),
+            }
+        # CONTRATOS.md §2: falha de lente com transcrição salva gera estado final partial.
+        if result["status"] in ("partial", "failed"):
+            return {
+                "final_state": "partial",
+                "extracting_status": result["status"],
+                "valid_insights": result["valid_insights"],
+                "rejected_insights": result["rejected_insights"],
+                "runs_count": len(result["runs"]),
+                "completed_lenses": list(completed_lenses),
+            }
+        return {
+            "extracting_status": result["status"],
+            "valid_insights": result["valid_insights"],
+            "rejected_insights": result["rejected_insights"],
+            "runs_count": len(result["runs"]),
+            "completed_lenses": list(completed_lenses),
+        }
+
+    return handle_extracting
+
+
+def _build_indexing_handler(db: Database) -> StageHandler:
+    """Confirma que os registros da fonte estão indexados no FTS5."""
+
+    def handle_indexing(ctx: StageContext) -> dict[str, Any]:
+        with db.connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM search_fts WHERE source_id = ?",
+                (ctx.source_id,),
+            ).fetchone()
+        return {"indexed_entries": int(row["cnt"]) if row is not None else 0}
+
+    return handle_indexing
+
+
+def build_stage_handlers(db: Database, data_dir: Path) -> dict[str, StageHandler]:
+    """Monta todos os handlers reais do pipeline do worker."""
+    resolved_data_dir = Path(data_dir)
+    return {
+        "ingesting": _build_ingesting_handler(db, resolved_data_dir),
+        "transcribing": _build_transcribing_handler(db, resolved_data_dir),
+        "segmenting": _build_segmenting_handler(db),
+        "extracting": _build_extracting_handler(db),
+        "indexing": _build_indexing_handler(db),
+    }
 
 
 def run_check() -> int:
@@ -42,7 +587,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--data-dir",
         type=Path,
-        default=Path("data"),
+        default=ApiConfig.from_env().data_dir,
         help="Diretório de dados contendo o banco SQLite (destilador.db).",
     )
     parser.add_argument(
@@ -72,10 +617,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.check:
         return run_check()
 
-    db_path = Path(args.data_dir) / "destilador.db"
+    data_dir = Path(args.data_dir)
+    db_path = data_dir / "destilador.db"
     db = Database(db_path)
     db.migrate()
-    engine = WorkerEngine(db=db, lease_seconds=args.lease_seconds)
+    engine = WorkerEngine(
+        db=db,
+        stage_handlers=build_stage_handlers(db, data_dir),
+        lease_seconds=args.lease_seconds,
+    )
 
     if args.once:
         job = engine.run_once(worker_id=args.worker_id)

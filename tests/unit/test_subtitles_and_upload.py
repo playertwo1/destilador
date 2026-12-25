@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from packages.domain.errors import DestiladorError, ErrorCode
 from packages.providers.media_validator import (
     preflight_check,
+    stream_upload_to_tempfile,
     validate_filename_and_extension,
     validate_magic_bytes,
 )
@@ -131,6 +132,51 @@ def test_parse_subtitles_strips_bom_and_html_tags_and_supports_short_vtt() -> No
     assert vtt_segments[0].text == "Curto & direto"
 
 
+def test_parse_subtitles_preserves_literal_angle_brackets_and_checks_order_m12() -> None:
+    srt_literal = (
+        "1\n"
+        "00:00:01,000 --> 00:00:03,000\n"
+        "<i>Execute</i> git clone <url> e use Vec<String> com a<b and c>d\n"
+    )
+    segments = parse_srt(srt_literal)
+    assert len(segments) == 1
+    assert segments[0].text == "Execute git clone <url> e use Vec<String> com a<b and c>d"
+
+    vtt_inline_ts = (
+        "WEBVTT\n\n"
+        "00:00:01.000 --> 00:00:04.000\n"
+        "hello<00:00:01.500> world com a<b and c>d e git clone <url>\n"
+    )
+    vtt_segments = parse_vtt(vtt_inline_ts)
+    assert len(vtt_segments) == 1
+    assert vtt_segments[0].text == "hello world com a<b and c>d e git clone <url>"
+
+    srt_out_of_order = (
+        "1\n"
+        "00:00:05,000 --> 00:00:08,000\n"
+        "Primeiro\n\n"
+        "2\n"
+        "00:00:02,000 --> 00:00:04,000\n"
+        "Regressivo\n"
+    )
+    with pytest.raises(DestiladorError) as exc_info:
+        parse_srt(srt_out_of_order)
+    assert exc_info.value.code == ErrorCode.VALIDATION_ERROR
+    assert exc_info.value.status_code == 422
+
+    vtt_out_of_order = (
+        "WEBVTT\n\n"
+        "00:10.000 --> 00:12.000\n"
+        "Primeiro\n\n"
+        "00:05.000 --> 00:08.000\n"
+        "Regressivo\n"
+    )
+    with pytest.raises(DestiladorError) as exc_vtt:
+        parse_vtt(vtt_out_of_order)
+    assert exc_vtt.value.code == ErrorCode.VALIDATION_ERROR
+    assert exc_vtt.value.status_code == 422
+
+
 @pytest.mark.parametrize(
     ("fmt", "bad_text"),
     [
@@ -223,9 +269,38 @@ def test_preflight_check_rules() -> None:
         url="https://example.com/video.mp4",
         language="pt",
         permission_confirmed=True,
+        resolver=lambda _host: ["93.184.216.34"],
     )
-    assert https_url["supported"] is False
-    assert "upload_subtitle" in https_url["alternatives"]
+    assert https_url["supported"] is True
+    assert https_url["requires_asr"] is True
+
+    unsupported_url = preflight_check(
+        kind="url",
+        url="https://example.com/members/page",
+        language="pt",
+        permission_confirmed=True,
+        resolver=lambda _host: ["93.184.216.34"],
+    )
+    assert unsupported_url["supported"] is False
+    assert "upload_subtitle" in unsupported_url["alternatives"]
+
+    ssrf_url = preflight_check(
+        kind="url",
+        url="https://127.0.0.1/video.mp4",
+        language="pt",
+        permission_confirmed=True,
+        resolver=lambda _host: ["127.0.0.1"],
+    )
+    assert ssrf_url["supported"] is False
+
+    rss_url = preflight_check(
+        kind="rss",
+        url="https://podcasts.example.com/feed.xml",
+        language="pt",
+        permission_confirmed=True,
+        resolver=lambda _host: ["93.184.216.34"],
+    )
+    assert rss_url["supported"] is True
 
     srt_ok = preflight_check(
         kind="file",
@@ -371,6 +446,15 @@ def test_ingest_routes_auth_preflight_subtitle_and_media_upload(tmp_path: Path) 
 def test_upload_rejections_permission_exe_fake_mp3_and_size_limit(tmp_path: Path) -> None:
     client, _db, _blobs = _build_test_app(tmp_path, max_upload_bytes=100)
 
+    # Upload sem campo permission_confirmed (default False - M9) -> 422
+    omitted_perm = client.post(
+        "/v1/sources/upload",
+        headers=_auth_headers(),
+        files={"file": ("ok.srt", b"1\n00:00:00,000 --> 00:00:01,000\nOi\n", "text/plain")},
+        data={"title": "Sem campo permissão"},
+    )
+    assert omitted_perm.status_code == 422
+
     # Sem permission_confirmed -> 422
     no_perm = client.post(
         "/v1/sources/upload",
@@ -407,3 +491,40 @@ def test_upload_rejections_permission_exe_fake_mp3_and_size_limit(tmp_path: Path
     )
     assert too_big.status_code == 413
     assert too_big.json()["error"]["code"] == ErrorCode.PAYLOAD_TOO_LARGE
+
+
+@pytest.mark.anyio
+async def test_stream_upload_to_tempfile_streams_and_cleans_up_m8(tmp_path: Path) -> None:
+    import hashlib
+
+    payload = b"ID3" + b"x" * 2048
+
+    class _FakeUpload:
+        def __init__(self, data: bytes) -> None:
+            self._data = data
+            self._pos = 0
+
+        async def read(self, size: int = -1) -> bytes:
+            if self._pos >= len(self._data):
+                return b""
+            chunk = self._data[self._pos : self._pos + size]
+            self._pos += len(chunk)
+            return chunk
+
+    tmp_file, sha256, total, head = await stream_upload_to_tempfile(
+        _FakeUpload(payload), max_bytes=4096, chunk_size=256, head_bytes=64, temp_dir=tmp_path
+    )
+    try:
+        assert tmp_file.exists()
+        assert total == len(payload)
+        assert sha256 == hashlib.sha256(payload).hexdigest()
+        assert head == payload[:64]
+    finally:
+        tmp_file.unlink(missing_ok=True)
+
+    with pytest.raises(DestiladorError) as exc_info:
+        await stream_upload_to_tempfile(
+            _FakeUpload(payload), max_bytes=512, chunk_size=256, temp_dir=tmp_path
+        )
+    assert exc_info.value.status_code == 413
+    assert list(tmp_path.iterdir()) == []

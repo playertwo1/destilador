@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-import hashlib
+import os
+import tempfile
+from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -16,13 +18,44 @@ from packages.providers.media_validator import (
     DEFAULT_MAX_UPLOAD_BYTES,
     SUBTITLE_EXTENSIONS,
     preflight_check,
-    read_upload_limited,
+    stream_upload_to_tempfile,
     validate_filename_and_extension,
     validate_magic_bytes,
 )
 from packages.providers.subtitles import parse_subtitles, persist_subtitle_transcript
 from packages.storage.blobs import BlobStore
 from packages.storage.db import Database
+
+
+def _store_tempfile_in_blobs(
+    blobs: BlobStore, src_path: Path, sha256: str, ext: str
+) -> tuple[str, str]:
+    """Armazena arquivo temporário no BlobStore em chunks com escrita atômica (O(1) RAM)."""
+    safe_ext = blobs._normalize_ext(ext)
+    rel_path = f"{sha256[:2]}/{sha256[2:4]}/{sha256}{safe_ext}"
+    dest = blobs.get_path(rel_path)
+    if dest.exists():
+        return sha256, rel_path
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp_dest: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as out_fh:
+            tmp_dest = Path(out_fh.name)
+            with src_path.open("rb") as in_fh:
+                while True:
+                    chunk = in_fh.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    out_fh.write(chunk)
+            out_fh.flush()
+            os.fsync(out_fh.fileno())
+        os.replace(tmp_dest, dest)
+        tmp_dest = None
+    finally:
+        if tmp_dest is not None and tmp_dest.exists():
+            tmp_dest.unlink(missing_ok=True)
+    return sha256, rel_path
 
 
 class PreflightRequest(BaseModel):
@@ -63,11 +96,12 @@ def create_ingest_router(
 
     @router.post("/v1/sources/upload", status_code=201)
     async def post_upload(
+        request: Request,
         file: Annotated[UploadFile, File(...)],
         title: str = Form(...),
         language: str = Form("pt"),
         permission_basis: str = Form("user_confirmed"),
-        permission_confirmed: bool = Form(True),
+        permission_confirmed: bool = Form(False),
     ) -> Any:
         if not permission_confirmed:
             raise DestiladorError(
@@ -85,55 +119,66 @@ def create_ingest_router(
             )
 
         _, ext = validate_filename_and_extension(file.filename)
-        data = await read_upload_limited(file, max_bytes=max_upload_bytes)
-        if not data:
-            raise DestiladorError(
-                ErrorCode.VALIDATION_ERROR,
-                "Arquivo enviado está vazio.",
-                status_code=422,
-            )
-
-        mime = validate_magic_bytes(data, ext)
-        sha256 = hashlib.sha256(data).hexdigest()
-
-        with db.connect() as conn:
-            dup_row = conn.execute(
-                """
-                SELECT ma.source_id
-                FROM media_assets ma
-                JOIN sources s ON s.id = ma.source_id
-                WHERE ma.sha256 = ? AND s.deleted_at IS NULL
-                LIMIT 1
-                """,
-                (sha256,),
-            ).fetchone()
-        if dup_row is not None:
-            return JSONResponse(
-                status_code=409,
-                content={
-                    "error": {
-                        "code": ErrorCode.CONFLICT,
-                        "message": "Arquivo duplicado já cadastrado para outra fonte ativa.",
-                        "retryable": False,
-                    },
-                    "existing_source_id": dup_row["source_id"],
-                },
-            )
-
-        is_subtitle = ext in SUBTITLE_EXTENSIONS
-        parsed_segments = None
-        if is_subtitle:
-            try:
-                text = data.decode("utf-8")
-            except UnicodeDecodeError as exc:
+        tmp_path, sha256, byte_size, head = await stream_upload_to_tempfile(
+            file, max_bytes=max_upload_bytes
+        )
+        try:
+            if byte_size == 0:
                 raise DestiladorError(
                     ErrorCode.VALIDATION_ERROR,
-                    "Legenda deve estar codificada em UTF-8 válido.",
+                    "Arquivo enviado está vazio.",
                     status_code=422,
-                ) from exc
-            parsed_segments = parse_subtitles(text, ext)
+                )
 
-        stored_sha, safe_rel_path, byte_size = blobs.put_bytes(data, ext)
+            is_subtitle = ext in SUBTITLE_EXTENSIONS
+            parsed_segments = None
+            if is_subtitle:
+                data = tmp_path.read_bytes()
+                mime = validate_magic_bytes(data, ext)
+            else:
+                mime = validate_magic_bytes(head, ext)
+
+            with db.connect() as conn:
+                dup_row = conn.execute(
+                    """
+                    SELECT ma.source_id
+                    FROM media_assets ma
+                    JOIN sources s ON s.id = ma.source_id
+                    WHERE ma.sha256 = ? AND s.deleted_at IS NULL
+                    LIMIT 1
+                    """,
+                    (sha256,),
+                ).fetchone()
+            if dup_row is not None:
+                req_id = getattr(request.state, "request_id", "req_unknown")
+                return JSONResponse(
+                    status_code=409,
+                    content={
+                        "error": {
+                            "code": ErrorCode.CONFLICT,
+                            "message": "Arquivo duplicado já cadastrado para outra fonte ativa.",
+                            "retryable": False,
+                            "request_id": req_id,
+                        },
+                        "existing_source_id": dup_row["source_id"],
+                    },
+                    headers={"X-Request-Id": req_id},
+                )
+
+            if is_subtitle:
+                try:
+                    text = data.decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    raise DestiladorError(
+                        ErrorCode.VALIDATION_ERROR,
+                        "Legenda deve estar codificada em UTF-8 válido.",
+                        status_code=422,
+                    ) from exc
+                parsed_segments = parse_subtitles(text, ext)
+
+            stored_sha, safe_rel_path = _store_tempfile_in_blobs(blobs, tmp_path, sha256, ext)
+        finally:
+            tmp_path.unlink(missing_ok=True)
         source_id = new_uuid()
         media_asset_id = new_uuid()
         created_at = utc_now_iso()

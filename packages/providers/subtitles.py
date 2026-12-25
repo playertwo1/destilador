@@ -13,7 +13,17 @@ from packages.domain.errors import DestiladorError, ErrorCode
 from packages.domain.models import new_uuid, utc_now_iso
 from packages.storage.db import Database
 
-_TAG_RE = re.compile(r"<[^>]+>")
+_TAG_RE = re.compile(
+    r"(?:"
+    r"</(?:i|b|u|s|font|c|v|lang|ruby|rt)\s*>"
+    r"|<\d{2}:\d{2}(?::\d{2})?\.\d{3}>"
+    r"|<font(?:\s+[a-zA-Z_:][\w:.-]*\s*=\s*[^>]*|\s*)>"
+    r"|<lang(?:\s+[^>]*)?>"
+    r"|<(?:c|v)(?:\.[A-Za-z0-9_-]+)*(?:\s+[^>]*)?>"
+    r"|<(?:i|b|u|s|ruby|rt)(?:>|(?:\.[A-Za-z0-9_-]+)+(?:\s+[^>]*)?>|\s+[a-zA-Z_:][\w:.-]*\s*=\s*[^>]*>)"
+    r")",
+    re.IGNORECASE,
+)
 _MULTI_SPACE_RE = re.compile(r"[ \t]+")
 _SRT_TIME_RE = re.compile(r"^(\d{2,}):([0-5]\d):([0-5]\d),(\d{3})$")
 _VTT_TIME_FULL_RE = re.compile(r"^(\d{2,}):([0-5]\d):([0-5]\d)\.(\d{3})$")
@@ -84,6 +94,7 @@ def parse_srt(text: str) -> list[SubtitleSegment]:
 
     blocks = re.split(r"\n{2,}", normalized)
     segments: list[SubtitleSegment] = []
+    prev_start_ms: int | None = None
 
     for block_idx, block in enumerate(blocks):
         lines = [line.strip() for line in block.split("\n") if line.strip()]
@@ -109,11 +120,16 @@ def parse_srt(text: str) -> list[SubtitleSegment]:
             raise _validation_error(
                 f"Intervalo de tempo SRT inválido: {start_ms} -> {end_ms}."
             )
+        if prev_start_ms is not None and start_ms < prev_start_ms:
+            raise _validation_error(
+                f"Cues SRT fora de ordem: {start_ms} < {prev_start_ms}."
+            )
 
         cue_text = _clean_cue_text(lines[cursor + 1 :])
         if not cue_text:
             raise _validation_error(f"Bloco SRT {block_idx + 1} sem texto válido.")
 
+        prev_start_ms = start_ms
         segments.append(
             SubtitleSegment(
                 ordinal=len(segments),
@@ -143,6 +159,7 @@ def parse_vtt(text: str) -> list[SubtitleSegment]:
         raise _validation_error("Cabeçalho WEBVTT ausente ou inválido.")
 
     segments: list[SubtitleSegment] = []
+    prev_start_ms: int | None = None
 
     for block_idx, block in enumerate(blocks[1:], start=1):
         lines = [line.strip() for line in block.split("\n") if line.strip()]
@@ -176,11 +193,16 @@ def parse_vtt(text: str) -> list[SubtitleSegment]:
             raise _validation_error(
                 f"Intervalo de tempo VTT inválido: {start_ms} -> {end_ms}."
             )
+        if prev_start_ms is not None and start_ms < prev_start_ms:
+            raise _validation_error(
+                f"Cues VTT fora de ordem: {start_ms} < {prev_start_ms}."
+            )
 
         cue_text = _clean_cue_text(lines[cursor + 1 :])
         if not cue_text:
             raise _validation_error(f"Cue VTT {block_idx} sem texto válido.")
 
+        prev_start_ms = start_ms
         segments.append(
             SubtitleSegment(
                 ordinal=len(segments),

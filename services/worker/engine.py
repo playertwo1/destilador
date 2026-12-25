@@ -12,7 +12,7 @@ from typing import Any
 
 from packages.domain.errors import DestiladorError, ErrorCode
 from packages.storage.db import Database
-from packages.storage.jobs import PIPELINE_STAGES, JobRepository
+from packages.storage.jobs import PIPELINE_STAGES, TERMINAL_STATES, JobRepository
 
 
 @dataclass
@@ -28,6 +28,7 @@ class StageContext:
     save_checkpoint: Callable[[str, int, int | None, dict[str, Any] | None], dict[str, Any]]
     heartbeat: Callable[[], bool]
     is_canceled: Callable[[], bool]
+    worker_id: str = "worker-1"
 
 
 StageHandler = Callable[[StageContext], dict[str, Any] | None]
@@ -42,6 +43,7 @@ class WorkerEngine:
         stage_handlers: dict[str, StageHandler] | None = None,
         lease_seconds: int = 30,
         max_retries: int = 2,
+        max_attempts: int = 3,
         work_dir: Path | None = None,
         sleep_fn: Callable[[float], None] = time.sleep,
     ) -> None:
@@ -50,6 +52,7 @@ class WorkerEngine:
         self.stage_handlers: dict[str, StageHandler] = dict(stage_handlers or {})
         self.lease_seconds = lease_seconds
         self.max_retries = max_retries
+        self.max_attempts = max_attempts
         self.work_dir = Path(work_dir) if work_dir else (db.db_path.parent / "tmp" / "jobs")
         self._sleep = sleep_fn
 
@@ -86,10 +89,13 @@ class WorkerEngine:
         stage: str,
         handler: StageHandler,
         ctx: StageContext,
+        worker_id: str,
     ) -> tuple[bool, dict[str, Any] | None, str | None]:
         """Executa um estágio com retry exponencial + jitter apenas para erros transitórios."""
         for attempt in range(self.max_retries + 1):
-            if self._is_canceled(job_id) or not self.jobs.heartbeat(job_id, self.lease_seconds):
+            if self._is_canceled(job_id) or not self.jobs.heartbeat(
+                job_id, self.lease_seconds, worker_id=worker_id
+            ):
                 return False, None, None
             try:
                 result = handler(ctx)
@@ -108,7 +114,11 @@ class WorkerEngine:
 
     def run_once(self, worker_id: str = "worker-1") -> dict[str, Any] | None:
         """Adquire e processa um único job elegível da fila."""
-        job = self.jobs.acquire_next_job(worker_id=worker_id, lease_seconds=self.lease_seconds)
+        job = self.jobs.acquire_next_job(
+            worker_id=worker_id,
+            lease_seconds=self.lease_seconds,
+            max_attempts=self.max_attempts,
+        )
         if job is None:
             return None
 
@@ -118,31 +128,62 @@ class WorkerEngine:
         completed: list[str] = list(job.get("completed_stages") or [])
         completed_set = set(completed)
         checkpoint_data: dict[str, Any] = dict(job.get("checkpoint") or {})
+        final_state = "partial" if checkpoint_data.get("final_state") == "partial" else "succeeded"
         total_stages = len(PIPELINE_STAGES)
+
+        def _ctx_save_checkpoint(
+            st: str,
+            done: int,
+            total: int | None = None,
+            data: dict[str, Any] | None = None,
+        ) -> dict[str, Any]:
+            if data:
+                checkpoint_data.update(data)
+            return self.jobs.save_checkpoint(
+                job_id=job_id,
+                stage=st,
+                work_done=done,
+                work_total=total,
+                checkpoint_data=data,
+                worker_id=worker_id,
+            )
 
         for idx, stage in enumerate(PIPELINE_STAGES):
             if stage in completed_set:
                 continue
 
-            if self._is_canceled(job_id) or not self.jobs.heartbeat(job_id, self.lease_seconds):
+            if self._is_canceled(job_id) or not self.jobs.heartbeat(
+                job_id, self.lease_seconds, worker_id=worker_id
+            ):
                 self._cleanup_job_temp_dir(job_id)
                 return self.jobs.get_job(job_id)
 
-            # AC-02: legenda já presente evita chamada a ASR.
-            if stage == "transcribing" and self._has_valid_transcript(job["source_id"]):
+            # AC-02: legenda já presente evita chamada a ASR quando reuse_transcript=True.
+            reuse_transcript = bool((job.get("params") or {}).get("reuse_transcript", True))
+            if (
+                stage == "transcribing"
+                and reuse_transcript is True
+                and self._has_valid_transcript(job["source_id"])
+            ):
                 completed_set.add(stage)
                 checkpoint_data["asr_called"] = False
                 checkpoint_data["transcribing_skipped"] = True
                 checkpoint_data["completed_stages"] = [
                     s for s in PIPELINE_STAGES if s in completed_set
                 ]
-                self.jobs.save_checkpoint(
+                saved = self.jobs.save_checkpoint(
                     job_id=job_id,
                     stage=stage,
                     work_done=idx + 1,
                     work_total=total_stages,
                     checkpoint_data=checkpoint_data,
+                    worker_id=worker_id,
                 )
+                if saved["state"] in TERMINAL_STATES or (
+                    saved.get("lease_owner") and saved.get("lease_owner") != worker_id
+                ):
+                    self._cleanup_job_temp_dir(job_id)
+                    return saved
                 continue
 
             checkpoint_data["completed_stages"] = [
@@ -154,8 +195,11 @@ class WorkerEngine:
                 work_done=idx,
                 work_total=total_stages,
                 checkpoint_data=checkpoint_data,
+                worker_id=worker_id,
             )
-            if job["state"] == "canceled":
+            if job["state"] in TERMINAL_STATES or (
+                job.get("lease_owner") and job.get("lease_owner") != worker_id
+            ):
                 self._cleanup_job_temp_dir(job_id)
                 return job
 
@@ -168,17 +212,19 @@ class WorkerEngine:
                     params=job["params"],
                     checkpoint=dict(checkpoint_data),
                     temp_dir=temp_dir,
-                    save_checkpoint=lambda st, done, total=None, data=None: (
-                        self.jobs.save_checkpoint(job_id, st, done, total, data)
+                    save_checkpoint=_ctx_save_checkpoint,
+                    heartbeat=lambda: self.jobs.heartbeat(
+                        job_id, self.lease_seconds, worker_id=worker_id
                     ),
-                    heartbeat=lambda: self.jobs.heartbeat(job_id, self.lease_seconds),
                     is_canceled=lambda: self._is_canceled(job_id),
+                    worker_id=worker_id,
                 )
                 ok, extra, error_code = self._execute_stage_with_retry(
                     job_id=job_id,
                     stage=stage,
                     handler=handler,
                     ctx=ctx,
+                    worker_id=worker_id,
                 )
                 if not ok:
                     if error_code is not None:
@@ -186,13 +232,19 @@ class WorkerEngine:
                             job_id=job_id,
                             final_state="failed",
                             error_code=error_code,
+                            worker_id=worker_id,
                         )
                     self._cleanup_job_temp_dir(job_id)
                     return self.jobs.get_job(job_id)
                 if extra:
                     checkpoint_data.update(extra)
+                    if extra.get("final_state") == "partial" or extra.get("status") == "partial":
+                        final_state = "partial"
+                        checkpoint_data["final_state"] = "partial"
 
-            if self._is_canceled(job_id) or not self.jobs.heartbeat(job_id, self.lease_seconds):
+            if self._is_canceled(job_id) or not self.jobs.heartbeat(
+                job_id, self.lease_seconds, worker_id=worker_id
+            ):
                 self._cleanup_job_temp_dir(job_id)
                 return self.jobs.get_job(job_id)
 
@@ -206,9 +258,10 @@ class WorkerEngine:
                 work_done=idx + 1,
                 work_total=total_stages,
                 checkpoint_data=checkpoint_data,
+                worker_id=worker_id,
             )
 
-        self.jobs.complete_job(job_id=job_id, final_state="succeeded")
+        self.jobs.complete_job(job_id=job_id, final_state=final_state, worker_id=worker_id)
         self._cleanup_job_temp_dir(job_id)
         return self.jobs.get_job(job_id)
 

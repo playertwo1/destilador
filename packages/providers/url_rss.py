@@ -25,6 +25,8 @@ ALLOWED_MEDIA_SUFFIXES: frozenset[str] = frozenset(
 ALLOWED_RSS_SUFFIXES: frozenset[str] = frozenset({".rss", ".xml", ".atom"})
 
 _BLOCKED_HOSTNAME_SUFFIXES: tuple[str, ...] = (".localhost", ".local", ".internal")
+_CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
+_IPV6_SITE_LOCAL_NETWORK = ipaddress.ip_network("fec0::/10")
 _REDIRECT_STATUS_CODES: frozenset[int] = frozenset({301, 302, 303, 307, 308})
 _TRACKING_PARAM_NAMES: frozenset[str] = frozenset({"fbclid", "gclid"})
 _XXE_PATTERN = re.compile(rb"<!\s*(?:doctype|entity)\b", re.IGNORECASE)
@@ -61,8 +63,14 @@ def _is_forbidden_ip(raw_ip: str) -> bool:
     except ValueError:
         return True
 
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        return _is_forbidden_ip(str(ip.ipv4_mapped))
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return _is_forbidden_ip(str(ip.ipv4_mapped))
+        if ip in _IPV6_SITE_LOCAL_NETWORK or ip.is_site_local:
+            return True
+
+    if isinstance(ip, ipaddress.IPv4Address) and ip in _CGNAT_NETWORK:
+        return True
 
     return (
         ip.is_private
@@ -95,21 +103,12 @@ def _normalize_host_for_url(hostname: str, port: int | None) -> str:
     return formatted
 
 
-def validate_safe_public_url(
+def _resolve_and_validate_url(
     url: str,
     resolver: ResolverFn | None = None,
     allowed_hosts: set[str] | None = None,
-) -> str:
-    """Valida URL contra SSRF (§10, AC-14) e retorna a URL normalizada.
-
-    Regras obrigatórias:
-    - Apenas esquema `https`.
-    - Proíbe credenciais embutidas (`user:pass@host`).
-    - Proíbe `localhost`, `.local`, `.internal`.
-    - Resolve DNS e bloqueia IPs privados, loopback, link-local/metadata,
-      multicast, reservado e unspecified.
-    - Quando `allowed_hosts` é fornecido, restringe ao conjunto informado.
-    """
+) -> tuple[str, list[str]]:
+    """Valida URL contra SSRF (§10, AC-14) e retorna `(url_normalizada, ips_validados)`."""
     if not isinstance(url, str):
         raise DestiladorError(
             ErrorCode.FORBIDDEN,
@@ -203,15 +202,60 @@ def validate_safe_public_url(
     netloc = _normalize_host_for_url(hostname, port)
     path = parsed.path or "/"
     query = _normalize_query(parsed.query)
-    return urlunsplit(("https", netloc, path, query, ""))
+    return urlunsplit(("https", netloc, path, query, "")), resolved_ips
+
+
+def validate_safe_public_url(
+    url: str,
+    resolver: ResolverFn | None = None,
+    allowed_hosts: set[str] | None = None,
+) -> str:
+    """Valida URL contra SSRF (§10, AC-14) e retorna a URL normalizada.
+
+    Regras obrigatórias:
+    - Apenas esquema `https`.
+    - Proíbe credenciais embutidas (`user:pass@host`).
+    - Proíbe `localhost`, `.local`, `.internal`.
+    - Resolve DNS e bloqueia IPs privados, loopback, link-local/metadata,
+      site-local IPv6, multicast, reservado e unspecified.
+    - Quando `allowed_hosts` é fornecido, restringe ao conjunto informado.
+    """
+    normalized_url, _ = _resolve_and_validate_url(
+        url,
+        resolver=resolver,
+        allowed_hosts=allowed_hosts,
+    )
+    return normalized_url
 
 
 def _default_fetcher(
-    url: str, timeout_s: float, max_bytes: int
+    url: str,
+    timeout_s: float,
+    max_bytes: int,
+    pinned_ip: str | None = None,
 ) -> tuple[int, dict[str, str], bytes]:
-    """Busca URL via httpx sem seguir redirects automaticamente e com limite streaming."""
-    with httpx.Client(follow_redirects=False, timeout=timeout_s) as client:
-        with client.stream("GET", url) as response:
+    """Busca URL via httpx sem seguir redirects, sem proxy de env e com IP fixado."""
+    parsed = urlsplit(url)
+    hostname = (parsed.hostname or "").lower().rstrip(".")
+    port = parsed.port
+
+    request_url = url
+    headers_out: dict[str, str] = {}
+    extensions: dict[str, Any] = {}
+
+    if pinned_ip:
+        pinned_netloc = _normalize_host_for_url(pinned_ip, port)
+        request_url = urlunsplit(
+            (parsed.scheme, pinned_netloc, parsed.path or "/", parsed.query, "")
+        )
+        headers_out["Host"] = parsed.netloc
+        if hostname:
+            extensions["sni_hostname"] = hostname
+
+    with httpx.Client(follow_redirects=False, timeout=timeout_s, trust_env=False) as client:
+        with client.stream(
+            "GET", request_url, headers=headers_out, extensions=extensions
+        ) as response:
             headers = {k.lower(): v for k, v in response.headers.items()}
             if response.status_code in _REDIRECT_STATUS_CODES:
                 return response.status_code, headers, b""
@@ -230,6 +274,42 @@ def _default_fetcher(
             return response.status_code, headers, bytes(buffer)
 
 
+def _raise_for_http_error(status_code: int) -> None:
+    if status_code < 400:
+        return
+    if status_code == 404:
+        raise DestiladorError(
+            ErrorCode.NOT_FOUND,
+            "Recurso remoto não encontrado (HTTP 404).",
+            status_code=404,
+        )
+    if status_code in (401, 403):
+        raise DestiladorError(
+            ErrorCode.FORBIDDEN,
+            f"Acesso negado pelo servidor remoto (HTTP {status_code}).",
+            status_code=status_code,
+        )
+    if status_code == 429:
+        raise DestiladorError(
+            ErrorCode.RATE_LIMITED,
+            "Limite de requisições atingido no servidor remoto (HTTP 429).",
+            status_code=429,
+            retryable=True,
+        )
+    if status_code >= 500:
+        raise DestiladorError(
+            ErrorCode.SERVICE_UNAVAILABLE,
+            f"Erro no servidor remoto (HTTP {status_code}).",
+            status_code=status_code,
+            retryable=True,
+        )
+    raise DestiladorError(
+        ErrorCode.VALIDATION_ERROR,
+        f"Falha ao buscar recurso remoto (HTTP {status_code}).",
+        status_code=status_code,
+    )
+
+
 def safe_fetch_with_redirects(
     url: str,
     fetcher: FetcherFn | None = None,
@@ -243,12 +323,19 @@ def safe_fetch_with_redirects(
     `fetcher`, quando fornecido, recebe `(url, timeout_s, max_bytes)` e deve retornar
     `(status_code, headers, body_bytes)`.
     """
-    current_url = validate_safe_public_url(url, resolver=resolver)
-    fetch_fn = fetcher or _default_fetcher
+    current_url, resolved_ips = _resolve_and_validate_url(url, resolver=resolver)
     redirects = 0
 
     while True:
-        status_code, raw_headers, body = fetch_fn(current_url, timeout_s, max_bytes)
+        if fetcher is not None:
+            status_code, raw_headers, body = fetcher(current_url, timeout_s, max_bytes)
+        else:
+            status_code, raw_headers, body = _default_fetcher(
+                current_url,
+                timeout_s,
+                max_bytes,
+                pinned_ip=resolved_ips[0] if resolved_ips else None,
+            )
         headers = {str(k).lower(): str(v) for k, v in (raw_headers or {}).items()}
 
         if status_code in _REDIRECT_STATUS_CODES:
@@ -266,9 +353,11 @@ def safe_fetch_with_redirects(
                     status_code=422,
                 )
             next_url = urljoin(current_url, location.strip())
-            current_url = validate_safe_public_url(next_url, resolver=resolver)
+            current_url, resolved_ips = _resolve_and_validate_url(next_url, resolver=resolver)
             redirects += 1
             continue
+
+        _raise_for_http_error(status_code)
 
         if len(body) > max_bytes:
             raise DestiladorError(

@@ -3,6 +3,9 @@
 import hashlib
 import shutil
 import sqlite3
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -287,3 +290,139 @@ def test_settings_reject_secret_keys_and_notes_crud(tmp_path: Path) -> None:
             "SELECT COUNT(*) FROM search_fts WHERE source_id = ?", (src["id"],)
         ).fetchone()[0]
     assert fts_count == 0
+
+
+def test_concurrent_migrate_threads_and_processes(tmp_path: Path) -> None:
+    """M7: 4 threads/processos rodando migrate() simultaneamente no mesmo banco novo."""
+    # 4 threads simultâneas
+    thread_db_path = tmp_path / "threads" / "destilador.sqlite"
+
+    def _run_migrate() -> list[str]:
+        return Database(thread_db_path).migrate()
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        thread_results = list(executor.map(lambda _: _run_migrate(), range(4)))
+
+    applied_flat = [v for res in thread_results for v in res]
+    assert applied_flat == ["0001_initial.sql", "0002_indexes_and_triggers.sql"]
+    tdb = Database(thread_db_path)
+    assert tdb.integrity_check() is True
+    assert len(LensRepository(tdb).list_lenses()) == 5
+
+    # 4 processos OS simultâneos
+    proc_db_path = tmp_path / "procs" / "destilador.sqlite"
+    script = (
+        "from pathlib import Path; "
+        "from packages.storage.db import Database; "
+        f"Database(Path({str(proc_db_path)!r})).migrate()"
+    )
+    procs = [
+        subprocess.Popen(
+            [sys.executable, "-c", script],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for _ in range(4)
+    ]
+    for proc in procs:
+        _out, err = proc.communicate(timeout=30)
+        assert proc.returncode == 0, f"migrate() em processo paralelo falhou: {err}"
+
+    pdb = Database(proc_db_path)
+    assert pdb.integrity_check() is True
+    versions = [m["version"] for m in pdb.applied_migrations()]
+    assert versions == ["0001_initial.sql", "0002_indexes_and_triggers.sql"]
+
+
+def test_migrate_creates_pre_upgrade_backup_when_pending_migration_exists(tmp_path: Path) -> None:
+    """M7: cria backup pré-upgrade em pre_upgrade_backups quando há nova migração pendente."""
+    mig_dir = tmp_path / "migrations"
+    src_mig_dir = Path("packages/storage/migrations").resolve()
+    shutil.copytree(src_mig_dir, mig_dir)
+
+    db_path = tmp_path / "data" / "destilador.sqlite"
+    db = Database(db_path, migrations_dir=mig_dir)
+    db.migrate()
+    SourceRepository(db).create_source(
+        kind="upload", title="Antes do Upgrade", permission_basis="owner"
+    )
+
+    pre_upgrade_dir = db_path.parent / "pre_upgrade_backups"
+    assert not pre_upgrade_dir.exists()
+
+    (mig_dir / "0003_add_extra_table.sql").write_text(
+        "CREATE TABLE IF NOT EXISTS extra_upgrade_check (id TEXT PRIMARY KEY);\n",
+        encoding="utf-8",
+    )
+    applied = db.migrate()
+    assert applied == ["0003_add_extra_table.sql"]
+
+    backups = list(pre_upgrade_dir.glob("*.sqlite"))
+    assert len(backups) == 1
+    assert len(list(pre_upgrade_dir.glob("*.manifest.json"))) == 1
+
+    # Confirma que o backup pré-upgrade preserva o estado anterior à migração 0003
+    conn = sqlite3.connect(str(backups[0]))
+    try:
+        has_extra = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='extra_upgrade_check'"
+        ).fetchone()
+        assert has_extra is None
+        titles = [r[0] for r in conn.execute("SELECT title FROM sources").fetchall()]
+        assert titles == ["Antes do Upgrade"]
+    finally:
+        conn.close()
+
+
+def test_create_custom_lens_rejects_reserved_native_keys(tmp_path: Path) -> None:
+    """L3: lente customizada não pode sobrescrever chaves das 5 lentes nativas."""
+    db = _make_db(tmp_path)
+    repo = LensRepository(db)
+
+    for reserved in ("technical", "practical", "knowledge", "critical", "opportunity", "Technical"):
+        with pytest.raises(DestiladorError) as exc_info:
+            repo.create_custom_lens(
+                key=reserved,
+                title="Tentativa Sobrescrita",
+                description="Não deveria ser permitida",
+                prompt="Prompt malicioso",
+            )
+        assert exc_info.value.code == ErrorCode.CONFLICT
+        assert exc_info.value.status_code == 409
+
+    lenses = repo.list_lenses()
+    assert len(lenses) == 5
+    assert all(lens["version"] == 1 for lens in lenses)
+
+
+def test_list_sources_composite_cursor_preserves_ties(tmp_path: Path) -> None:
+    """L8: paginação por cursor composto não pula itens com mesmo created_at."""
+    db = _make_db(tmp_path)
+    repo = SourceRepository(db)
+
+    same_ts = "2026-12-24T12:00:00.000000Z"
+    created_ids: list[str] = []
+    for idx in range(5):
+        src = repo.create_source(kind="upload", title=f"Fonte {idx}", permission_basis="owner")
+        created_ids.append(src["id"])
+
+    with db.connect() as conn:
+        conn.execute("UPDATE sources SET created_at = ?", (same_ts,))
+
+    collected: list[str] = []
+    cursor: str | None = None
+    pages = 0
+    while True:
+        page = repo.list_sources(limit=2, cursor=cursor)
+        pages += 1
+        collected.extend(item["id"] for item in page["items"])
+        cursor = page["next_cursor"]
+        if cursor is None:
+            break
+        assert "|" in cursor
+
+    assert pages == 3
+    assert len(collected) == 5
+    assert set(collected) == set(created_ids)
+    assert collected == sorted(created_ids, reverse=True)

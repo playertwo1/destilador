@@ -10,6 +10,8 @@ from packages.domain.errors import DestiladorError, ErrorCode
 from packages.domain.models import new_uuid, utc_now_iso
 from packages.storage.db import _DEFAULT_LENSES, Database
 
+_DEFAULT_LENS_KEYS: frozenset[str] = frozenset(lens["key"] for lens in _DEFAULT_LENSES)
+
 _DEFAULT_SETTINGS: dict[str, Any] = {
     "default_language": "pt-BR",
     "provider_profile": "local_ollama",
@@ -281,6 +283,13 @@ class LensRepository:
         prompt: str,
         output_schema_version: str = "1.0",
     ) -> dict[str, Any]:
+        if key.strip().lower() in _DEFAULT_LENS_KEYS:
+            raise DestiladorError(
+                ErrorCode.CONFLICT,
+                f"A chave '{key}' é reservada para uma lente nativa e não pode ser sobrescrita.",
+                status_code=409,
+            )
+
         lens_id = new_uuid()
         with self.db.connect() as conn:
             row = conn.execute(
@@ -405,8 +414,19 @@ class SourceRepository:
             )
             params.append(status)
         if cursor:
-            clauses.append("s.created_at < ?")
-            params.append(cursor)
+            if "|" in cursor:
+                cursor_created_at, cursor_id = cursor.rsplit("|", 1)
+                if not cursor_created_at or not cursor_id:
+                    raise DestiladorError(
+                        ErrorCode.VALIDATION_ERROR,
+                        "Cursor de paginação inválido.",
+                        status_code=400,
+                    )
+                clauses.append("(s.created_at < ? OR (s.created_at = ? AND s.id < ?))")
+                params.extend([cursor_created_at, cursor_created_at, cursor_id])
+            else:
+                clauses.append("s.created_at < ?")
+                params.append(cursor)
 
         where_sql = " AND ".join(clauses)
         sql = (
@@ -421,7 +441,11 @@ class SourceRepository:
             rows = conn.execute(sql, params).fetchall()
 
         items = [dict(row) for row in rows[:safe_limit]]
-        next_cursor = items[-1]["created_at"] if len(rows) > safe_limit and items else None
+        next_cursor = (
+            f"{items[-1]['created_at']}|{items[-1]['id']}"
+            if len(rows) > safe_limit and items
+            else None
+        )
         return {"items": items, "next_cursor": next_cursor}
 
     def soft_delete_source(self, source_id: str) -> bool:

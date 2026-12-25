@@ -64,7 +64,10 @@ def _merge_params_and_meta(user_params: dict[str, Any], meta: dict[str, Any]) ->
     return json.dumps(payload, sort_keys=True, ensure_ascii=False)
 
 
-def _row_to_job(row: sqlite3.Row) -> dict[str, Any]:
+DEFAULT_MAX_ATTEMPTS = 3
+
+
+def _row_to_job(row: sqlite3.Row, max_attempts: int = DEFAULT_MAX_ATTEMPTS) -> dict[str, Any]:
     data = dict(row)
     user_params, meta = _split_params_and_meta(data.get("params_json"))
     params_hash = meta.get("params_hash") or compute_params_hash(user_params)
@@ -74,13 +77,20 @@ def _row_to_job(row: sqlite3.Row) -> dict[str, Any]:
         if isinstance(meta.get("completed_stages"), list)
         else []
     )
+    lease_owner = meta.get("lease_owner") or meta.get("worker_id")
+    attempts = int(data.get("attempts") or 0)
     data["params"] = user_params
     data["params_hash"] = params_hash
     data["checkpoint"] = checkpoint
     data["completed_stages"] = completed_stages
     data["worker_id"] = meta.get("worker_id")
+    data["lease_owner"] = lease_owner
     data["parent_job_id"] = meta.get("parent_job_id")
-    data["can_retry"] = data["state"] in RETRYABLE_STATES
+    data["can_retry"] = (
+        data["state"] in RETRYABLE_STATES
+        and attempts < max_attempts
+        and data.get("error_code") != "MAX_ATTEMPTS_EXCEEDED"
+    )
     return data
 
 
@@ -119,6 +129,7 @@ class JobRepository:
             "completed_stages": [],
             "checkpoint": {},
             "worker_id": None,
+            "lease_owner": None,
             "parent_job_id": parent_job_id,
         }
         params_json = _merge_params_and_meta(clean_params, meta)
@@ -200,33 +211,65 @@ class JobRepository:
             rows = conn.execute(sql, tuple(args)).fetchall()
             return [_row_to_job(row) for row in rows]
 
-    def acquire_next_job(self, worker_id: str, lease_seconds: int = 30) -> dict[str, Any] | None:
-        """Adquire atomicamente o próximo job elegível ou com lease expirado."""
+    def acquire_next_job(
+        self,
+        worker_id: str,
+        lease_seconds: int = 30,
+        max_attempts: int = 3,
+    ) -> dict[str, Any] | None:
+        """Adquire atomicamente o próximo job elegível ou com lease expirado.
+
+        Jobs elegíveis que já atingiram ``max_attempts`` são encerrados como ``failed``
+        com ``error_code='MAX_ATTEMPTS_EXCEEDED'`` e nunca mais são readquiridos.
+        """
         now_dt = datetime.now(UTC)
         now = _iso(now_dt)
         lease_until = _iso(now_dt + timedelta(seconds=lease_seconds))
         active_placeholders = ", ".join("?" for _ in PIPELINE_STAGES)
+        effective_max_attempts = max(1, int(max_attempts))
 
         with self.db.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                f"""
+                UPDATE jobs
+                SET state = 'failed',
+                    lease_until = NULL,
+                    error_code = 'MAX_ATTEMPTS_EXCEEDED',
+                    updated_at = ?
+                WHERE (
+                    state = 'queued'
+                    OR (
+                        state IN ({active_placeholders})
+                        AND (lease_until IS NULL OR lease_until < ?)
+                    )
+                )
+                AND attempts >= ?
+                """,
+                (now, *PIPELINE_STAGES, now, effective_max_attempts),
+            )
             row = conn.execute(
                 f"""
                 SELECT * FROM jobs
-                WHERE state = 'queued'
-                   OR (
+                WHERE (
+                    state = 'queued'
+                    OR (
                         state IN ({active_placeholders})
                         AND (lease_until IS NULL OR lease_until < ?)
-                   )
+                    )
+                )
+                AND attempts < ?
                 ORDER BY created_at ASC
                 LIMIT 1
                 """,
-                (*PIPELINE_STAGES, now),
+                (*PIPELINE_STAGES, now, effective_max_attempts),
             ).fetchone()
             if row is None:
                 return None
 
             user_params, meta = _split_params_and_meta(row["params_json"])
             meta["worker_id"] = worker_id
+            meta["lease_owner"] = worker_id
             meta.setdefault("params_hash", compute_params_hash(user_params))
             meta.setdefault("completed_stages", [])
             meta.setdefault("checkpoint", {})
@@ -248,24 +291,36 @@ class JobRepository:
             assert updated is not None
             return _row_to_job(updated)
 
-    def heartbeat(self, job_id: str, lease_seconds: int = 30) -> bool:
-        """Renova o lease do job; retorna ``False`` se cancelado ou terminal."""
+    def heartbeat(
+        self,
+        job_id: str,
+        lease_seconds: int = 30,
+        worker_id: str | None = None,
+    ) -> bool:
+        """Renova o lease do job; recusa se terminal ou se ``worker_id`` != ``lease_owner``."""
         now_dt = datetime.now(UTC)
         now = _iso(now_dt)
         lease_until = _iso(now_dt + timedelta(seconds=lease_seconds))
-        terminal_placeholders = ", ".join("?" for _ in TERMINAL_STATES)
 
         with self.db.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            if row is None or row["state"] in TERMINAL_STATES:
+                return False
+            if worker_id is not None:
+                _, meta = _split_params_and_meta(row["params_json"])
+                lease_owner = meta.get("lease_owner") or meta.get("worker_id")
+                if lease_owner != worker_id:
+                    return False
             cur = conn.execute(
-                f"""
+                """
                 UPDATE jobs
                 SET lease_until = ?,
                     heartbeat_at = ?,
                     updated_at = ?
                 WHERE id = ?
-                  AND state NOT IN ({terminal_placeholders})
                 """,
-                (lease_until, now, now, job_id, *sorted(TERMINAL_STATES)),
+                (lease_until, now, now, job_id),
             )
             return cur.rowcount == 1
 
@@ -276,8 +331,9 @@ class JobRepository:
         work_done: int,
         work_total: int | None = None,
         checkpoint_data: dict[str, Any] | None = None,
+        worker_id: str | None = None,
     ) -> dict[str, Any]:
-        """Persiste checkpoint e estágio atomicamente sem regredir job cancelado."""
+        """Persiste checkpoint sem regredir job terminal nem permitir escrita sem lease."""
         if stage not in JOB_STATES:
             raise DestiladorError(
                 ErrorCode.VALIDATION_ERROR,
@@ -295,10 +351,15 @@ class JobRepository:
                     f"Job não encontrado: {job_id}.",
                     status_code=404,
                 )
-            if row["state"] == "canceled":
+            if row["state"] in TERMINAL_STATES:
                 return _row_to_job(row)
 
             user_params, meta = _split_params_and_meta(row["params_json"])
+            if worker_id is not None:
+                lease_owner = meta.get("lease_owner") or meta.get("worker_id")
+                if lease_owner != worker_id:
+                    return _row_to_job(row)
+
             existing_checkpoint = (
                 dict(meta.get("checkpoint")) if isinstance(meta.get("checkpoint"), dict) else {}
             )
@@ -372,6 +433,7 @@ class JobRepository:
         job_id: str,
         final_state: str = "succeeded",
         error_code: str | None = None,
+        worker_id: str | None = None,
     ) -> dict[str, Any]:
         """Finaliza job como ``succeeded``, ``partial`` ou ``failed``."""
         if final_state not in ("succeeded", "partial", "failed"):
@@ -391,8 +453,13 @@ class JobRepository:
                     f"Job não encontrado: {job_id}.",
                     status_code=404,
                 )
-            if row["state"] == "canceled":
+            if row["state"] in TERMINAL_STATES:
                 return _row_to_job(row)
+            if worker_id is not None:
+                _, meta = _split_params_and_meta(row["params_json"])
+                lease_owner = meta.get("lease_owner") or meta.get("worker_id")
+                if lease_owner != worker_id:
+                    return _row_to_job(row)
 
             next_stage = row["stage"] if final_state == "failed" else final_state
             conn.execute(
@@ -411,7 +478,7 @@ class JobRepository:
             assert updated is not None
             return _row_to_job(updated)
 
-    def retry_job(self, job_id: str, max_attempts: int = 3) -> dict[str, Any]:
+    def retry_job(self, job_id: str, max_attempts: int = DEFAULT_MAX_ATTEMPTS) -> dict[str, Any]:
         """Cria um novo job ligado ao anterior se estiver em estado retentável."""
         existing = self.get_job(job_id)
         if existing is None:
@@ -426,7 +493,10 @@ class JobRepository:
                 f"Job no estado '{existing['state']}' não pode ser retentado.",
                 status_code=409,
             )
-        if existing["attempts"] >= max_attempts:
+        if (
+            existing["attempts"] >= max_attempts
+            or existing.get("error_code") == "MAX_ATTEMPTS_EXCEEDED"
+        ):
             raise DestiladorError(
                 ErrorCode.CONFLICT,
                 f"Job atingiu o limite máximo de tentativas ({max_attempts}).",

@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from packages.storage.repositories import SourceRepository
 from services.api.app import create_app
+from services.api.logging_utils import redact_text
 
 
 def _make_client(tmp_path: Path, bootstrap_token: str = "boot-secret-token-xyz") -> TestClient:
@@ -278,3 +279,179 @@ def test_openapi_matches_frozen_doc(tmp_path: Path) -> None:
     assert live["info"]["version"] == frozen["info"]["version"]
     assert set(live["paths"].keys()) == set(frozen["paths"].keys())
     assert live == frozen
+
+
+def test_post_lenses_rejects_forbidden_prompt_ac14(tmp_path: Path) -> None:
+    bootstrap = "boot-secret-lens-ac14"
+    client = _make_client(tmp_path, bootstrap_token=bootstrap)
+
+    for bad_prompt in (
+        "Use tool calling para consultar serviços externos.",
+        "Execute comando no shell bash.",
+        "Faça acesso à rede usando curl https://example.com.",
+        "Leia arquivos locais do filesystem.",
+    ):
+        resp = client.post(
+            "/v1/lenses",
+            json={
+                "key": "malicious-lens",
+                "title": "Maliciosa",
+                "description": "Tentativa de abuso.",
+                "prompt": bad_prompt,
+            },
+            headers=_auth_header(bootstrap),
+        )
+        assert resp.status_code == 422
+        assert resp.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+def test_redact_text_masks_json_and_x_api_key() -> None:
+    samples = [
+        ('{"token": "tok-json-secret"}', "tok-json-secret"),
+        ('{"api_key": "sk-json-secret-123"}', "sk-json-secret-123"),
+        ('{"secret": "my super secret"}', "my super secret"),
+        ('{"password": "abc\'123zz"}', "123zz"),
+        ('{"password": "abc\'123zz"}', "abc'123zz"),
+        (r'{\"token\": \"abc123\"}', "abc123"),
+        (r"""{\"password\": \"abc'123zz\"}""", "123zz"),
+        ('{"secret": "a\\"b\'c"}', "a\\\"b'c"),
+        ("x-api-key: hdr-api-key-999", "hdr-api-key-999"),
+        ("{'x-api-key': 'hdr-quoted-888'}", "hdr-quoted-888"),
+    ]
+    for raw, secret in samples:
+        redacted = redact_text(raw)
+        assert secret not in redacted, f"{secret!r} vazou em {redacted!r}"
+        assert "[REDACTED]" in redacted
+        assert redact_text(redacted) == redacted
+
+
+def test_pairing_exchange_rate_limited_after_five_failures_h5(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+
+    for attempt in range(5):
+        resp = client.post(
+            "/v1/auth/pairing/exchange",
+            json={"code": "000000", "device_name": f"Device-{attempt}"},
+        )
+        assert resp.status_code == 401
+        assert resp.json()["error"]["code"] == "UNAUTHORIZED"
+
+    limited = client.post(
+        "/v1/auth/pairing/exchange",
+        json={"code": "000000", "device_name": "Device-6"},
+    )
+    assert limited.status_code == 429
+    body = limited.json()
+    assert body["error"]["code"] == "RATE_LIMITED"
+    assert body["error"]["retryable"] is True
+
+
+def test_logs_do_not_record_search_query_m16(tmp_path: Path, caplog) -> None:
+    bootstrap = "boot-secret-query-log"
+    client = _make_client(tmp_path, bootstrap_token=bootstrap)
+
+    with caplog.at_level(logging.INFO, logger="destilador.api"):
+        resp = client.get(
+            "/v1/sources?q=segredo_busca",
+            headers=_auth_header(bootstrap),
+        )
+    assert resp.status_code == 200
+
+    logged_text = "\n".join(
+        f"{record.getMessage()} {getattr(record, 'path', '')}"
+        for record in caplog.records
+    )
+    assert "segredo_busca" not in logged_text
+    assert "?q=" not in logged_text
+
+
+def test_distill_accepts_contract_section8_fields_m14(tmp_path: Path) -> None:
+    bootstrap = "boot-secret-distill"
+    client = _make_client(tmp_path, bootstrap_token=bootstrap)
+    source = client.app.state.runtime.sources.create_source(
+        kind="local_file",
+        title="Fonte Distill",
+        permission_basis="owned",
+        language="pt-BR",
+    )
+
+    resp = client.post(
+        f"/v1/sources/{source['id']}/distill",
+        headers=_auth_header(bootstrap),
+        json={
+            "lens_ids": ["technical"],
+            "model_profile": "local",
+            "reuse_transcript": True,
+            "objective": "Resumir comandos principais",
+        },
+    )
+    assert resp.status_code == 202
+    body = resp.json()
+    assert body["state"] == "queued"
+    assert body["job_id"]
+
+
+def test_note_nonexistent_insight_returns_404_l1(tmp_path: Path) -> None:
+    bootstrap = "boot-secret-note-l1"
+    client = _make_client(tmp_path, bootstrap_token=bootstrap)
+    source = client.app.state.runtime.sources.create_source(
+        kind="local_file",
+        title="Fonte Nota",
+        permission_basis="owned",
+        language="pt-BR",
+    )
+
+    resp = client.post(
+        f"/v1/sources/{source['id']}/notes",
+        headers=_auth_header(bootstrap),
+        json={"note": "Anotação com insight ausente", "insight_id": "insight-inexistente"},
+    )
+    assert resp.status_code == 404
+    assert resp.json()["error"]["code"] == "NOT_FOUND"
+
+
+def test_non_ascii_bearer_token_returns_401_l2(tmp_path: Path) -> None:
+    client = _make_client(tmp_path, bootstrap_token="boot-ascii-secret")
+    # Envia header raw UTF-8/latin-1 compatível com ASGI contendo caractere não-ASCII
+    resp = client.get(
+        "/v1/settings",
+        headers=[(b"authorization", "Bearer tokén-não-ascii".encode())],
+    )
+    assert resp.status_code == 401
+    assert resp.json()["error"]["code"] == "UNAUTHORIZED"
+
+
+def test_duplicate_source_409_includes_request_id_l4(tmp_path: Path) -> None:
+    bootstrap = "boot-secret-dup-l4"
+    client = _make_client(tmp_path, bootstrap_token=bootstrap)
+
+    mp3_bytes = b"ID3\x04\x00\x00\x00\x00\x00\x00dup-payload-l4"
+    first = client.post(
+        "/v1/sources/upload",
+        headers=_auth_header(bootstrap),
+        files={"file": ("a.mp3", mp3_bytes, "audio/mpeg")},
+        data={"title": "Original", "permission_confirmed": "true"},
+    )
+    assert first.status_code == 201
+
+    dup = client.post(
+        "/v1/sources/upload",
+        headers={**_auth_header(bootstrap), "X-Request-Id": "req_dup_check_1"},
+        files={"file": ("b.mp3", mp3_bytes, "audio/mpeg")},
+        data={"title": "Duplicado", "permission_confirmed": "true"},
+    )
+    assert dup.status_code == 409
+    assert dup.json()["error"]["code"] == "CONFLICT"
+    assert dup.json()["error"]["request_id"] == "req_dup_check_1"
+    assert dup.headers.get("X-Request-Id") == "req_dup_check_1"
+
+
+def test_unauthenticated_upload_rejected_before_reading_body_m8(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    resp = client.post(
+        "/v1/sources/upload",
+        files={"file": ("a.mp3", b"ID3" + b"\x00" * 32, "audio/mpeg")},
+        data={"title": "Sem Auth", "permission_confirmed": "true"},
+    )
+    assert resp.status_code == 401
+    assert resp.json()["error"]["code"] == "UNAUTHORIZED"

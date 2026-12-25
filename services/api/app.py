@@ -7,7 +7,9 @@ import importlib.util
 import re
 import shutil
 import sqlite3
+import threading
 import time
+from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from packages.domain.errors import DestiladorError, ErrorCode
+from packages.domain.lenses import validate_custom_lens_instructions
 from packages.domain.models import (
     BackupOut,
     ErrorDetail,
@@ -40,6 +43,7 @@ from packages.storage.blobs import BlobStore
 from services.api.config import ApiConfig
 from services.api.logging_utils import get_api_logger, is_sensitive_key, redact_text
 from services.api.routes_ingest import create_ingest_router
+from services.api.routes_insights import create_insights_router
 from services.api.routes_jobs import create_jobs_router
 from services.api.routes_sources_url import create_sources_url_router
 
@@ -61,6 +65,62 @@ _PUBLIC_PATHS = frozenset(
 _QUERY_TOKEN_KEYS = frozenset(
     {"token", "access_token", "refresh_token", "api_key", "apikey", "bearer", "authorization"}
 )
+_PAIRING_MAX_FAILURES_PER_IP = 5
+_PAIRING_MAX_FAILURES_GLOBAL = 20
+_PAIRING_WINDOW_SECONDS = 60.0
+
+
+class _PairingRateLimiter:
+    """Rate limiter thread-safe em memória para tentativas falhas de pareamento."""
+
+    def __init__(
+        self,
+        max_per_ip: int = _PAIRING_MAX_FAILURES_PER_IP,
+        max_global: int = _PAIRING_MAX_FAILURES_GLOBAL,
+        window_seconds: float = _PAIRING_WINDOW_SECONDS,
+    ) -> None:
+        self._max_per_ip = max_per_ip
+        self._max_global = max_global
+        self._window_seconds = window_seconds
+        self._lock = threading.Lock()
+        self._by_ip: dict[str, deque[float]] = {}
+        self._global: deque[float] = deque()
+
+    def _prune(self, bucket: deque[float], cutoff: float) -> None:
+        while bucket and bucket[0] <= cutoff:
+            bucket.popleft()
+
+    def check(self, client_ip: str) -> None:
+        now = time.monotonic()
+        cutoff = now - self._window_seconds
+        with self._lock:
+            self._prune(self._global, cutoff)
+            ip_bucket = self._by_ip.get(client_ip)
+            if ip_bucket is not None:
+                self._prune(ip_bucket, cutoff)
+                if not ip_bucket:
+                    self._by_ip.pop(client_ip, None)
+                    ip_bucket = None
+            if (
+                (ip_bucket is not None and len(ip_bucket) >= self._max_per_ip)
+                or len(self._global) >= self._max_global
+            ):
+                raise DestiladorError(
+                    ErrorCode.RATE_LIMITED,
+                    "Muitas tentativas de pareamento. Aguarde antes de tentar novamente.",
+                    status_code=429,
+                    retryable=True,
+                )
+
+    def record_failure(self, client_ip: str) -> None:
+        now = time.monotonic()
+        cutoff = now - self._window_seconds
+        with self._lock:
+            self._prune(self._global, cutoff)
+            self._global.append(now)
+            ip_bucket = self._by_ip.setdefault(client_ip, deque())
+            self._prune(ip_bucket, cutoff)
+            ip_bucket.append(now)
 
 
 class SessionCreateIn(BaseModel):
@@ -354,6 +414,8 @@ def create_app(
     )
     application.state.config = config
     application.state.runtime = _build_runtime(config) if data_dir is not None else None
+    pairing_limiter = _PairingRateLimiter()
+    upload_path = f"/{API_VERSION}/sources/upload"
 
     def get_runtime() -> ApiRuntime:
         runtime: ApiRuntime | None = application.state.runtime
@@ -375,7 +437,9 @@ def create_app(
         runtime = get_runtime()
 
         cfg_bootstrap = runtime.config.bootstrap_token
-        if cfg_bootstrap and hmac.compare_digest(token, cfg_bootstrap):
+        if cfg_bootstrap and hmac.compare_digest(
+            token.encode("utf-8"), cfg_bootstrap.encode("utf-8")
+        ):
             return {"id": "bootstrap", "label": "bootstrap", "bootstrap": True}
 
         session = runtime.sessions.verify_token(token)
@@ -403,9 +467,30 @@ def create_app(
         request.state.request_id = req_id
 
         start = time.perf_counter()
-        raw_path = request.url.path
-        query = request.url.query
-        safe_path = redact_text(f"{raw_path}?{query}" if query else raw_path)
+        safe_path = redact_text(request.url.path)
+
+        if request.method == "POST" and request.url.path == upload_path:
+            try:
+                require_auth(request)
+            except DestiladorError as exc:
+                duration_ms = round((time.perf_counter() - start) * 1000, 2)
+                logger.info(
+                    "HTTP request",
+                    extra={
+                        "request_id": req_id,
+                        "method": request.method,
+                        "path": safe_path,
+                        "status_code": exc.status_code,
+                        "duration_ms": duration_ms,
+                    },
+                )
+                return _error_response(
+                    code=exc.code,
+                    message=exc.message,
+                    status_code=exc.status_code,
+                    retryable=exc.retryable,
+                    request_id=req_id,
+                )
 
         try:
             response = await call_next(request)
@@ -595,13 +680,19 @@ def create_app(
         response_model=SessionCreatedOut,
         status_code=201,
     )
-    def exchange_pairing_code(payload: PairingExchangeIn) -> dict[str, Any]:
+    def exchange_pairing_code(
+        payload: PairingExchangeIn,
+        request: Request,
+    ) -> dict[str, Any]:
+        client_ip = request.client.host if request.client else "unknown"
+        pairing_limiter.check(client_ip)
         runtime = get_runtime()
         created = runtime.sessions.exchange_pairing_code(
             code=payload.code,
             device_name=payload.device_name,
         )
         if not created:
+            pairing_limiter.record_failure(client_ip)
             raise DestiladorError(
                 ErrorCode.UNAUTHORIZED,
                 "Código de pareamento inválido, expirado ou já utilizado.",
@@ -660,12 +751,20 @@ def create_app(
         payload: LensCreateIn,
         _session: dict[str, Any] = auth_dep,
     ) -> dict[str, Any]:
+        try:
+            validated_prompt = validate_custom_lens_instructions(payload.prompt)
+        except DestiladorError as exc:
+            raise DestiladorError(
+                ErrorCode.VALIDATION_ERROR,
+                exc.message,
+                status_code=422,
+            ) from exc
         runtime = get_runtime()
         created = runtime.lenses.create_custom_lens(
             key=payload.key,
             title=payload.title,
             description=payload.description,
-            prompt=payload.prompt,
+            prompt=validated_prompt,
             output_schema_version=payload.output_schema_version,
         )
         return _as_dict(created)
@@ -768,6 +867,23 @@ def create_app(
                 "Fonte não encontrada.",
                 status_code=404,
             )
+        if payload.insight_id is not None:
+            with runtime.db.connect() as conn:
+                insight_row = conn.execute(
+                    """
+                    SELECT i.id
+                    FROM insights i
+                    JOIN runs r ON r.id = i.run_id
+                    WHERE i.id = ? AND r.source_id = ?
+                    """,
+                    (payload.insight_id, source_id),
+                ).fetchone()
+            if insight_row is None:
+                raise DestiladorError(
+                    ErrorCode.NOT_FOUND,
+                    "Insight não encontrado para esta fonte.",
+                    status_code=404,
+                )
         created = runtime.notes.create_note(
             source_id=source_id,
             note=payload.note,
@@ -852,6 +968,7 @@ def create_app(
     application.include_router(create_ingest_router(rt.db, blobs, require_auth))
     application.include_router(create_jobs_router(rt.db, require_auth))
     application.include_router(create_sources_url_router(rt.db, require_auth))
+    application.include_router(create_insights_router(rt.db, require_auth))
 
     return application
 

@@ -35,10 +35,20 @@ _BEARER_PATTERN = re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]+")
 _AUTH_HEADER_PATTERN = re.compile(
     r"(?i)(authorization['\"]?\s*[:=]\s*['\"]?)([^'\",\r\n}]+)"
 )
+_ESCAPED_JSON_SECRET_PATTERN = re.compile(
+    r"(?i)(\\\"|\\')\b(x[-_]api[-_]key|token|access_token|refresh_token|bootstrap_token|"
+    r"consent_token|api_key|apikey|secret|client_secret|password|pairing_code)\b"
+    r"(\1\s*[:=]\s*)(\\\"|\\')((?:\\\\|(?!\4)[^\r\n])*)\4"
+)
+_QUOTED_SECRET_PATTERN = re.compile(
+    r"(?i)(['\"]?)\b(x[-_]api[-_]key|token|access_token|refresh_token|bootstrap_token|"
+    r"consent_token|api_key|apikey|secret|client_secret|password|pairing_code)\b"
+    r"(\1\s*[:=]\s*)(['\"])((?:\\.|(?!\4)[^\r\n])*)\4"
+)
 _KV_SECRET_PATTERN = re.compile(
-    r"(?i)\b(token|access_token|refresh_token|bootstrap_token|consent_token|"
-    r"api_key|apikey|secret|client_secret|password|pairing_code)"
-    r"(\s*[=:]\s*)(['\"]?)([^&'\s\",}\r\n]+)"
+    r"(?i)\b(x[-_]api[-_]key|token|access_token|refresh_token|bootstrap_token|"
+    r"consent_token|api_key|apikey|secret|client_secret|password|pairing_code)"
+    r"((?:\\?['\"])?\s*[=:]\s*)(?!\\?['\"])([^&\s\",}\r\n]+)"
 )
 
 
@@ -53,10 +63,12 @@ def is_sensitive_key(key: str) -> bool:
 
 
 def redact_text(value: str) -> str:
-    """Remove tokens Bearer, headers Authorization e parâmetros sensíveis de texto."""
+    """Remove tokens Bearer, headers Authorization/x-api-key e parâmetros sensíveis de texto."""
     sanitized = _BEARER_PATTERN.sub(rf"\1 {REDACTED}", value)
     sanitized = _AUTH_HEADER_PATTERN.sub(rf"\1{REDACTED}", sanitized)
-    sanitized = _KV_SECRET_PATTERN.sub(rf"\1\2\3{REDACTED}", sanitized)
+    sanitized = _ESCAPED_JSON_SECRET_PATTERN.sub(rf"\1\2\3\4{REDACTED}\4", sanitized)
+    sanitized = _QUOTED_SECRET_PATTERN.sub(rf"\1\2\3\4{REDACTED}\4", sanitized)
+    sanitized = _KV_SECRET_PATTERN.sub(rf"\1\2{REDACTED}", sanitized)
     return sanitized
 
 

@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
+import tempfile
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urlsplit
 
 from packages.domain.errors import DestiladorError, ErrorCode
+from packages.providers.url_rss import ResolverFn, SupportedUrlAdapter
 
 DEFAULT_MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB
 DEFAULT_MAX_DURATION_MS = 10_800_000  # 3 horas
@@ -189,6 +192,49 @@ async def read_upload_limited(
     return bytes(buffer)
 
 
+async def stream_upload_to_tempfile(
+    upload_file: Any,
+    max_bytes: int = DEFAULT_MAX_UPLOAD_BYTES,
+    chunk_size: int = 1024 * 1024,
+    head_bytes: int = 512,
+    temp_dir: Path | None = None,
+) -> tuple[Path, str, int, bytes]:
+    """Faz streaming do upload para arquivo temporário calculando SHA-256 incremental.
+
+    Retorna `(temp_path, sha256_hex, total_bytes, head_sample)`.
+    """
+    hasher = hashlib.sha256()
+    head = bytearray()
+    total = 0
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=temp_dir, delete=False) as fh:
+            tmp_path = Path(fh.name)
+            while True:
+                chunk = await upload_file.read(chunk_size)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    raise DestiladorError(
+                        ErrorCode.PAYLOAD_TOO_LARGE,
+                        f"Upload excede o limite máximo de {max_bytes} bytes.",
+                        status_code=413,
+                    )
+                if len(head) < head_bytes:
+                    needed = head_bytes - len(head)
+                    head.extend(chunk[:needed])
+                hasher.update(chunk)
+                fh.write(chunk)
+    except Exception:
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+    assert tmp_path is not None
+    return tmp_path, hasher.hexdigest(), total, bytes(head)
+
+
 def preflight_check(
     kind: str,
     filename: str | None = None,
@@ -198,6 +244,8 @@ def preflight_check(
     url: str | None = None,
     max_bytes: int = DEFAULT_MAX_UPLOAD_BYTES,
     max_duration_ms: int = DEFAULT_MAX_DURATION_MS,
+    resolver: ResolverFn | None = None,
+    allowed_hosts: set[str] | None = None,
 ) -> dict[str, Any]:
     """Executa verificação prévia sem download integral de mídia (AC-01)."""
     warnings: list[str] = []
@@ -212,26 +260,30 @@ def preflight_check(
         alternatives.append("confirm_permission")
 
     normalized_kind = kind.strip().lower()
-    if normalized_kind == "url" or url is not None:
-        parsed = urlparse((url or "").strip())
-        if parsed.scheme.lower() != "https" or not parsed.netloc:
+    if normalized_kind in ("url", "rss") or url is not None:
+        adapter = SupportedUrlAdapter(allowed_hosts=allowed_hosts, resolver=resolver)
+        adapter_kind = "rss" if normalized_kind == "rss" else "url"
+        try:
+            canonical_url = adapter.classify_and_validate((url or "").strip(), kind=adapter_kind)
+        except DestiladorError as exc:
             supported = False
-            warnings.append("Apenas URLs com esquema https válido são aceitas para preflight.")
+            warnings.append(exc.message)
             alternatives.extend(["upload_file", "upload_subtitle"])
         else:
-            supported = False
-            warnings.append(
-                "Ingestão direta por URL não é suportada neste modo local; "
-                "envie o arquivo de mídia ou a legenda."
-            )
-            alternatives.extend(["upload_file", "upload_subtitle"])
+            path_ext = Path(urlsplit(canonical_url).path).suffix.lower()
+            ext = path_ext or None
+            if adapter_kind == "url" and path_ext in SUBTITLE_EXTENSIONS:
+                requires_asr = False
+                warnings.append("Legenda fornecida diretamente: etapa de ASR será ignorada.")
+            else:
+                requires_asr = True
         return {
             "supported": supported,
             "kind": normalized_kind,
-            "extension": None,
+            "extension": ext,
             "language": language,
             "warnings": warnings,
-            "requires_asr": False,
+            "requires_asr": requires_asr if supported else False,
             "alternatives": list(dict.fromkeys(alternatives)),
             "estimated_cost": 0.0,
             "max_bytes": max_bytes,

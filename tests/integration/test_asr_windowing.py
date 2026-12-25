@@ -402,3 +402,540 @@ def test_faster_whisper_backend_pins_cpu_threads_defaults() -> None:
     assert backend.compute_type == "int8"
     assert backend.cpu_threads == 4
     assert backend.num_workers == 1
+
+
+def test_reconcile_whisper_boundary_normalization_and_preserves_unseen_speech() -> None:
+    """H6: normaliza FTS-5/BM-25 e prefixo truncado, e NUNCA descarta fala após win_prev_end_ms."""
+    duration_ms = 620_000
+    bounds = [(0, 600_000), (585_000, 620_000)]
+    window_results = [
+        (
+            0,
+            [
+                AsrSegment(
+                    start_ms=589_000,
+                    end_ms=593_500,
+                    text="FTS-5 uses the BM-25 ranking function",
+                ),
+            ],
+        ),
+        (
+            585_000,
+            [
+                AsrSegment(
+                    start_ms=6_000,  # abs 591_000, mid 593_500 > 592_500, starts < 600_000
+                    end_ms=11_000,  # abs 596_000
+                    text="5 uses the BM25 ranking function to retrieve",
+                ),
+                AsrSegment(
+                    start_ms=15_200,  # abs 600_200 >= 600_000 (win_prev_end_ms)
+                    end_ms=18_000,  # abs 603_000
+                    text="Não precisa gravar o cache.",
+                ),
+            ],
+        ),
+    ]
+
+    # Adiciona frase anterior com as palavras "precisa", "gravar", "cache" para provar que
+    # a fala inédita após 600_000 ms NUNCA é descartada mesmo com vocabulário repetido.
+    window_results[0][1].insert(
+        0,
+        AsrSegment(
+            start_ms=586_000,
+            end_ms=588_500,
+            text="Você precisa gravar o cache antes?",
+        ),
+    )
+
+    reconciled = reconcile_window_segments(
+        window_results,
+        duration_ms=duration_ms,
+        window_bounds=bounds,
+    )
+    texts = [seg.text for seg in reconciled]
+    assert texts == [
+        "Você precisa gravar o cache antes?",
+        "FTS-5 uses the BM-25 ranking function",
+        "to retrieve",
+        "Não precisa gravar o cache.",
+    ]
+    assert reconciled[2].start_ms >= reconciled[1].end_ms
+    assert reconciled[3].start_ms == 600_200
+
+    # Também valida palavra truncada >= 4 chars na fronteira ("unita" -> "unitarios").
+    trunc_reconciled = reconcile_window_segments(
+        [
+            (0, [AsrSegment(start_ms=589_000, end_ms=593_000, text="bateria de testes unita")]),
+            (585_000, [AsrSegment(start_ms=6_500, end_ms=11_000, text="unitarios da api")]),
+        ],
+        duration_ms=duration_ms,
+        window_bounds=bounds,
+    )
+    assert [s.text for s in trunc_reconciled] == [
+        "bateria de testes unita",
+        "da api",
+    ]
+
+
+@pytest.mark.skipif(
+    shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
+    reason="ffmpeg/ffprobe indisponíveis no ambiente",
+)
+def test_asr_cancellation_on_window_1_stops_and_persists_nothing(tmp_path: Path) -> None:
+    """Cancelamento na janela 1 interrompe antes das seguintes e não grava transcrição."""
+    db, source_id = _make_db(tmp_path)
+    probe = probe_media(_TECH_MP3)
+    window_ms = 12_000
+    overlap_ms = 2_000
+    windows = compute_windows(probe.duration_ms, window_ms=window_ms, overlap_ms=overlap_ms)
+    assert len(windows) >= 3
+
+    heartbeats = 0
+    canceled_flag = False
+
+    def _hb() -> bool:
+        nonlocal heartbeats
+        heartbeats += 1
+        return True
+
+    def _on_win_done(idx: int, _offset: int, _segs: list[AsrSegment]) -> None:
+        nonlocal canceled_flag
+        if idx == 0:
+            canceled_flag = True
+
+    backend = MockAsrBackend(
+        default_segments=[AsrSegment(start_ms=500, end_ms=3_000, text="Fala de janela.")]
+    )
+    result = transcribe_media_windowed(
+        db=db,
+        source_id=source_id,
+        audio_path=_TECH_MP3,
+        backend=backend,
+        language="pt",
+        window_ms=window_ms,
+        overlap_ms=overlap_ms,
+        on_window_done=_on_win_done,
+        heartbeat_cb=_hb,
+        is_canceled_cb=lambda: canceled_flag,
+    )
+    assert result["canceled"] is True
+    assert result["windows_completed"] == 1
+    assert len(backend.calls) == 1
+    assert heartbeats >= 2
+
+    with db.connect() as conn:
+        cnt = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM transcripts WHERE source_id = ?",
+            (source_id,),
+        ).fetchone()["cnt"]
+    assert cnt == 0
+
+
+def test_asr_start_time_ms_does_not_double_inflate_duration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """LOW: probe.start_time_ms >= 100 desloca segmentos sem inflar duration_ms duas vezes."""
+    from packages.providers import asr as asr_mod
+    from packages.providers.asr import MediaProbeInfo
+
+    db, source_id = _make_db(tmp_path)
+    fake_audio = tmp_path / "offset.mp3"
+    fake_audio.write_bytes(b"ID3" + b"\x00" * 16)
+
+    monkeypatch.setattr(
+        asr_mod,
+        "probe_media",
+        lambda _p: MediaProbeInfo(
+            duration_ms=10_000,
+            codec="mp3",
+            sample_rate=16_000,
+            channels=1,
+            has_audio=True,
+            start_time_ms=4_000,
+        ),
+    )
+    monkeypatch.setattr(
+        asr_mod,
+        "normalize_audio_16k_mono",
+        lambda _src, dst: dst.write_bytes(b"RIFF") or dst,
+    )
+    monkeypatch.setattr(asr_mod, "detect_leading_silence_ms", lambda _p, **_kw: 0)
+    monkeypatch.setattr(
+        asr_mod,
+        "extract_wav_window",
+        lambda _s, d, _a, _b: d.write_bytes(b"R") or d,
+    )
+
+    backend = MockAsrBackend(
+        default_segments=[AsrSegment(start_ms=1_000, end_ms=5_000, text="Segmento deslocado.")]
+    )
+    result = transcribe_media_windowed(
+        db=db,
+        source_id=source_id,
+        audio_path=fake_audio,
+        backend=backend,
+        language="pt",
+    )
+    assert result["duration_ms"] == 10_000
+    assert result["segments"][0]["start_ms"] == 5_000
+    assert result["segments"][0]["end_ms"] == 9_000
+
+
+def test_reconcile_overlap_never_drops_boundary_speech_across_windows() -> None:
+    """HIGH #1: cobertura contínua na sobreposição via start_ms < mid_ms e last_kept_end_ms."""
+    bounds = [(0, 600_000), (585_000, 1_185_000)]
+
+    # Caso exato 1: 587.0-598.2s (W0) vs 587.0-597.9s (W1) com mid_ms=592.5s.
+    rec1 = reconcile_window_segments(
+        [
+            (0, [AsrSegment(start_ms=587_000, end_ms=598_200, text="nunca apague o banco")]),
+            (585_000, [AsrSegment(start_ms=2_000, end_ms=12_900, text="nunca apague o banco")]),
+        ],
+        duration_ms=1_185_000,
+        window_bounds=bounds,
+    )
+    assert len(rec1) == 1
+    assert rec1[0].text == "nunca apague o banco"
+    assert rec1[0].start_ms == 587_000
+    assert rec1[0].end_ms == 598_200
+
+    # Caso exato 2: 587-600s (W0) vs 585-599.5s (W1) + fala contínua na W1.
+    rec2 = reconcile_window_segments(
+        [
+            (
+                0,
+                [
+                    AsrSegment(
+                        start_ms=587_000,
+                        end_ms=600_000,
+                        text="nunca apague o banco em producao",
+                    )
+                ],
+            ),
+            (
+                585_000,
+                [
+                    AsrSegment(
+                        start_ms=0,
+                        end_ms=14_500,
+                        text="nunca apague o banco em producao",
+                    ),
+                    AsrSegment(
+                        start_ms=15_000,
+                        end_ms=20_000,
+                        text="sempre mantenha backup validado",
+                    ),
+                ],
+            ),
+        ],
+        duration_ms=1_185_000,
+        window_bounds=bounds,
+    )
+    assert [(s.text, s.start_ms, s.end_ms) for s in rec2] == [
+        ("nunca apague o banco em producao", 587_000, 600_000),
+        ("sempre mantenha backup validado", 600_000, 605_000),
+    ]
+
+    # Caso 3: segmento na W1 cruza last_kept_end_ms -> remove só prefixo coberto e ajusta start_ms.
+    rec3 = reconcile_window_segments(
+        [
+            (0, [AsrSegment(start_ms=587_000, end_ms=598_200, text="nunca apague o banco")]),
+            (
+                585_000,
+                [
+                    AsrSegment(
+                        start_ms=2_000,
+                        end_ms=16_000,
+                        text="nunca apague o banco antes do backup",
+                    )
+                ],
+            ),
+        ],
+        duration_ms=1_185_000,
+        window_bounds=bounds,
+    )
+    assert [(s.text, s.start_ms, s.end_ms) for s in rec3] == [
+        ("nunca apague o banco", 587_000, 598_200),
+        ("antes do backup", 598_200, 601_000),
+    ]
+
+
+def test_reconcile_never_deduplicates_after_prev_win_end() -> None:
+    """HIGH #2: fala com start_ms >= prev_win_end_ms NUNCA é descartada por similaridade."""
+    bounds = [(0, 600_000), (585_000, 620_000)]
+
+    # Caso entre janelas: W0 termina em 599.8s, W1 começa em 600.1s (>= prev_win_end=600.0s).
+    rec_cross = reconcile_window_segments(
+        [
+            (
+                0,
+                [
+                    AsrSegment(
+                        start_ms=590_000,
+                        end_ms=599_800,
+                        text="abra a porta 8080 no firewall",
+                    )
+                ],
+            ),
+            (
+                585_000,
+                [
+                    AsrSegment(
+                        start_ms=15_100,  # abs 600_100 >= 600_000
+                        end_ms=18_000,
+                        text="abra a porta 8081 no firewall",
+                    )
+                ],
+            ),
+        ],
+        duration_ms=620_000,
+        window_bounds=bounds,
+    )
+    assert [s.text for s in rec_cross] == [
+        "abra a porta 8080 no firewall",
+        "abra a porta 8081 no firewall",
+    ]
+    assert rec_cross[1].start_ms == 600_100
+
+    # Caso também quando 599.8s foi capturado na W1 junto com 600.1s (mesma janela).
+    rec_same_win = reconcile_window_segments(
+        [
+            (
+                0,
+                [
+                    AsrSegment(
+                        start_ms=599_800,
+                        end_ms=600_000,
+                        text="abra a porta 8080 no firewall",
+                    )
+                ],
+            ),
+            (
+                585_000,
+                [
+                    AsrSegment(
+                        start_ms=14_800,  # abs 599_800
+                        end_ms=15_000,
+                        text="abra a porta 8080 no firewall",
+                    ),
+                    AsrSegment(
+                        start_ms=15_100,  # abs 600_100
+                        end_ms=18_000,
+                        text="abra a porta 8081 no firewall",
+                    ),
+                ],
+            ),
+        ],
+        duration_ms=620_000,
+        window_bounds=bounds,
+    )
+    assert [s.text for s in rec_same_win] == [
+        "abra a porta 8080 no firewall",
+        "abra a porta 8081 no firewall",
+    ]
+
+
+def test_asr_heartbeat_false_aborts_with_lease_lost_and_persists_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MEDIUM #6: heartbeat_cb retornando False aborta imediatamente sem gravar no DB."""
+    import time
+
+    from packages.providers import asr as asr_mod
+    from packages.providers.asr import MediaProbeInfo
+
+    db, source_id = _make_db(tmp_path)
+    fake_audio = tmp_path / "lease_loss.mp3"
+    fake_audio.write_bytes(b"ID3" + b"\x00" * 16)
+
+    monkeypatch.setattr(
+        asr_mod,
+        "probe_media",
+        lambda _p: MediaProbeInfo(
+            duration_ms=25_000,
+            codec="mp3",
+            sample_rate=16_000,
+            channels=1,
+            has_audio=True,
+        ),
+    )
+    monkeypatch.setattr(
+        asr_mod,
+        "normalize_audio_16k_mono",
+        lambda _src, dst: dst.write_bytes(b"RIFF") or dst,
+    )
+    monkeypatch.setattr(asr_mod, "detect_leading_silence_ms", lambda _p, **_kw: 0)
+    monkeypatch.setattr(
+        asr_mod,
+        "extract_wav_window",
+        lambda _s, d, _a, _b: d.write_bytes(b"R") or d,
+    )
+
+    # 1) heartbeat_cb retorna False entre janelas (na entrada da janela 1).
+    hb_calls = 0
+
+    def _hb_lose_on_win1() -> bool:
+        nonlocal hb_calls
+        hb_calls += 1
+        return hb_calls <= 2  # True antes e depois da janela 0; False na janela 1
+
+    backend = MockAsrBackend(
+        default_segments=[AsrSegment(start_ms=100, end_ms=2_000, text="Janela ok.")]
+    )
+    res_inter = transcribe_media_windowed(
+        db=db,
+        source_id=source_id,
+        audio_path=fake_audio,
+        backend=backend,
+        language="pt",
+        window_ms=12_000,
+        overlap_ms=2_000,
+        heartbeat_cb=_hb_lose_on_win1,
+    )
+    assert res_inter == {"canceled": True, "lease_lost": True, "windows_completed": 1}
+    assert len(backend.calls) == 1
+
+    # 2) Thread daemon de heartbeat retorna False durante transcribe_window.
+    monkeypatch.setattr(asr_mod, "_HEARTBEAT_INTERVAL_SECONDS", 0.01)
+    daemon_hb_calls = 0
+
+    def _hb_lose_in_thread() -> bool:
+        nonlocal daemon_hb_calls
+        daemon_hb_calls += 1
+        return daemon_hb_calls == 1  # True na checagem inicial; False no _hb_loop
+
+    class _SlowBackend:
+        model_name = "slow-mock"
+        model_version = "1.0"
+
+        def transcribe_window(
+            self,
+            wav_path: Path,
+            *,
+            language: str = "pt",
+            offset_ms: int = 0,
+            window_duration_ms: int | None = None,
+        ) -> list[AsrSegment]:
+            del wav_path, language, offset_ms, window_duration_ms
+            time.sleep(0.06)
+            return [AsrSegment(start_ms=100, end_ms=2_000, text="Janela interrompida.")]
+
+    res_thread = transcribe_media_windowed(
+        db=db,
+        source_id=source_id,
+        audio_path=fake_audio,
+        backend=_SlowBackend(),
+        language="pt",
+        window_ms=12_000,
+        overlap_ms=2_000,
+        heartbeat_cb=_hb_lose_in_thread,
+    )
+    assert res_thread == {"canceled": True, "lease_lost": True, "windows_completed": 0}
+
+    with db.connect() as conn:
+        cnt = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM transcripts WHERE source_id = ?",
+            (source_id,),
+        ).fetchone()["cnt"]
+    assert cnt == 0
+
+
+def test_reconcile_preserves_similar_non_overlapping_pairs_in_overlap_zone() -> None:
+    """Regressão r4: falas parecidas em sequência na zona de sobreposição não somem."""
+    duration_ms = 1_200_000
+    windows = [(0, 600_000), (585_000, 1_200_000)]
+
+    pairs = [
+        ("abra a porta 8080 no firewall", "abra a porta 8081 no firewall"),
+        (
+            "habilite o log de auditoria no servidor",
+            "desabilite o log de auditoria no servidor",
+        ),
+        ("compile o modulo em C++", "compile o modulo em C#"),
+    ]
+
+    for first, second in pairs:
+        w0 = [
+            AsrSegment(start_ms=589_000, end_ms=593_000, text=first),
+            AsrSegment(start_ms=593_200, end_ms=597_000, text=second),
+        ]
+        w1 = [
+            AsrSegment(start_ms=4_000, end_ms=8_000, text=first),
+            AsrSegment(start_ms=8_200, end_ms=12_000, text=second),
+        ]
+        reconciled = reconcile_window_segments(
+            [(0, w0), (585_000, w1)],
+            duration_ms=duration_ms,
+            window_bounds=windows,
+        )
+        texts = [seg.text for seg in reconciled]
+        assert first in texts, f"Primeira fala perdida: {texts}"
+        assert second in texts, f"Segunda fala perdida: {texts}"
+        assert len(texts) == 2, f"Duplicacao inesperada: {texts}"
+
+
+def test_reconcile_small_overlap_preserves_distinct_similar_pairs() -> None:
+    """Regressão r5: sobreposição pequena (1 ms e 200 ms) não corta falas distintas."""
+    duration_ms = 1_200_000
+    windows = [(0, 600_000), (585_000, 1_200_000)]
+
+    pairs = [
+        ("abra a porta 8080 no firewall", "abra a porta 8081 no firewall"),
+        (
+            "habilite o log de auditoria no servidor",
+            "desabilite o log de auditoria no servidor",
+        ),
+        ("compile o modulo em C++", "compile o modulo em C#"),
+    ]
+
+    for overlap_ms in (1, 200):
+        for first, second in pairs:
+            w0 = [
+                AsrSegment(start_ms=589_000, end_ms=593_000, text=first),
+            ]
+            # Segunda fala começa após o ponto médio (592.5s), com pequena sobreposição
+            w1 = [
+                AsrSegment(start_ms=4_000, end_ms=8_000, text=first),
+                AsrSegment(
+                    start_ms=8_000 - overlap_ms,
+                    end_ms=12_000 - overlap_ms,
+                    text=second,
+                ),
+            ]
+            reconciled = reconcile_window_segments(
+                [(0, w0), (585_000, w1)],
+                duration_ms=duration_ms,
+                window_bounds=windows,
+            )
+            texts = [seg.text for seg in reconciled]
+            assert first in texts, f"overlap={overlap_ms}ms perdeu 1a: {texts}"
+            assert second in texts, f"overlap={overlap_ms}ms perdeu 2a: {texts}"
+            assert len(texts) == 2, f"overlap={overlap_ms}ms duplicou: {texts}"
+
+    # Regressão r6: corte de 1 palavra (regra 3) não atua com sobreposição pequena
+    single_word_pairs = [
+        ("isso nao se faz nunca", "nunca apague o banco"),
+        ("abra a porta", "portanto feche o firewall"),
+        ("reinicie o servidor", "servidor de backup fica ligado"),
+        ("ative o modo", "modo"),
+    ]
+    for overlap_ms in (1, 200):
+        for first, second in single_word_pairs:
+            w0 = [AsrSegment(start_ms=589_000, end_ms=593_000, text=first)]
+            w1 = [
+                AsrSegment(start_ms=4_000, end_ms=8_000, text=first),
+                AsrSegment(
+                    start_ms=8_000 - overlap_ms,
+                    end_ms=12_000 - overlap_ms,
+                    text=second,
+                ),
+            ]
+            reconciled = reconcile_window_segments(
+                [(0, w0), (585_000, w1)],
+                duration_ms=duration_ms,
+                window_bounds=windows,
+            )
+            texts = [seg.text for seg in reconciled]
+            assert first in texts, f"r6 overlap={overlap_ms}ms perdeu 1a: {texts}"
+            assert second in texts, f"r6 overlap={overlap_ms}ms perdeu 2a: {texts}"
+            assert len(texts) == 2, f"r6 overlap={overlap_ms}ms duplicou: {texts}"

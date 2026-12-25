@@ -383,10 +383,32 @@ def test_jobs_api_routes_and_sse(tmp_path: Path) -> None:
     assert retried["state"] == "queued"
 
 
-def test_worker_cli_check_and_once(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_worker_cli_check_and_once(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DESTILADOR_LLM_PROVIDER", "mock")
     db = _make_db(tmp_path)
     source_id = _seed_source(db)
-    JobRepository(db).enqueue_job(source_id, "distill", {}, "cli-once-1")
+    with db.connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO transcripts (
+                id, source_id, method, model_name, model_version,
+                language, content_hash, duration_ms, quality_flags_json, created_at
+            ) VALUES (?, ?, 'human_caption', 'subtitle-parser', '1.0', 'pt', 'h1', 5000, '{}', ?)
+            """,
+            ("tr-cli-1", source_id, "2026-12-24T00:00:00+00:00"),
+        )
+        conn.execute(
+            """
+            INSERT INTO segments (id, transcript_id, ordinal, start_ms, end_ms, text)
+            VALUES (?, ?, 0, 0, 5000, 'Valide argumentos antes de executar pytest -q.')
+            """,
+            ("seg-cli-1", "tr-cli-1"),
+        )
+    JobRepository(db).enqueue_job(source_id, "distill", {"lens_ids": ["technical"]}, "cli-once-1")
 
     assert worker_main(["--check"]) == 0
     check_out = json.loads(capsys.readouterr().out)
