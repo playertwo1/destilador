@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../core/api_client_pr08.dart';
 import '../../core/models.dart';
@@ -30,24 +32,85 @@ class ExportScreen extends StatefulWidget {
 
 class _ExportScreenState extends State<ExportScreen> {
   static const List<String> _formats = <String>['md', 'txt', 'json', 'srt'];
+  static const List<(String, String)> _markdownPresets = <(String, String)>[
+    ('default', 'Padrão'),
+    ('obsidian', 'Obsidian'),
+    ('logseq', 'Logseq'),
+    ('minimal', 'Minimal'),
+  ];
+  static const List<(String, String)> _filenamePatterns = <(String, String)>[
+    ('title_slug', 'Título (slug)'),
+    ('date_title_slug', 'Data + Título'),
+    ('export_id', 'ID da exportação'),
+  ];
 
   final TextEditingController _destinationController = TextEditingController();
 
   String _format = 'md';
+  String _markdownPreset = 'default';
+  bool _includeFrontmatter = false;
+  String _filenamePattern = 'title_slug';
   // AC-12: transcrição integral vem desmarcada por padrão.
   bool _includeTranscript = false;
   bool _includeTimestamps = true;
   bool _busy = false;
   String? _error;
   String? _saveStatus;
+  String? _lastAutoSuggestedFilename;
   ExportResult? _result;
   List<int>? _downloadedBytes;
   String? _previewText;
 
   @override
+  void initState() {
+    super.initState();
+    unawaited(_loadExportPreferences());
+  }
+
+  @override
   void dispose() {
     _destinationController.dispose();
     super.dispose();
+  }
+
+  Future<void> _loadExportPreferences() async {
+    try {
+      final settings = await widget.readingApi.getSettings();
+      if (!mounted) return;
+      final savedPreset = settings['export_markdown_preset']?.toString();
+      final savedFrontmatter = settings['export_include_frontmatter'];
+      final savedPattern = settings['export_filename_pattern']?.toString();
+      setState(() {
+        if (savedPreset != null &&
+            _markdownPresets.any((entry) => entry.$1 == savedPreset)) {
+          _markdownPreset = savedPreset;
+        }
+        if (savedFrontmatter is bool) {
+          _includeFrontmatter = savedFrontmatter;
+        } else if (_markdownPreset == 'obsidian' ||
+            _markdownPreset == 'logseq') {
+          _includeFrontmatter = true;
+        }
+        if (savedPattern != null &&
+            _filenamePatterns.any((entry) => entry.$1 == savedPattern)) {
+          _filenamePattern = savedPattern;
+        }
+      });
+    } catch (_) {
+      // Mantém padrões locais caso configurações não estejam disponíveis.
+    }
+  }
+
+  Future<void> _persistExportPreferences() async {
+    try {
+      await widget.readingApi.patchSettings(<String, dynamic>{
+        'export_markdown_preset': _markdownPreset,
+        'export_include_frontmatter': _includeFrontmatter,
+        'export_filename_pattern': _filenamePattern,
+      });
+    } catch (_) {
+      // Persistência de preferência é best-effort e não bloqueia a exportação.
+    }
   }
 
   void _invalidatePreview() {
@@ -58,6 +121,29 @@ class _ExportScreenState extends State<ExportScreen> {
     _error = null;
   }
 
+  void _applySuggestedFilename(ExportResult result) {
+    final suggested = result.suggestedFilename?.trim();
+    if (suggested == null || suggested.isEmpty) return;
+    final current = _destinationController.text.trim();
+    if (current.isEmpty || current == _lastAutoSuggestedFilename) {
+      _destinationController.text = suggested;
+      _lastAutoSuggestedFilename = suggested;
+    }
+  }
+
+  Future<ExportResult> _requestExport() {
+    return widget.readingApi.createExport(
+      sourceId: widget.sourceId,
+      format: _format,
+      includeTranscript: _includeTranscript,
+      includeTimestamps: _includeTimestamps,
+      includeInsights: true,
+      markdownPreset: _format == 'md' ? _markdownPreset : null,
+      includeFrontmatter: _format == 'md' ? _includeFrontmatter : null,
+      filenamePattern: _format == 'md' ? _filenamePattern : 'export_id',
+    );
+  }
+
   Future<void> _generatePreview() async {
     setState(() {
       _busy = true;
@@ -65,13 +151,7 @@ class _ExportScreenState extends State<ExportScreen> {
       _saveStatus = null;
     });
     try {
-      final result = await widget.readingApi.createExport(
-        sourceId: widget.sourceId,
-        format: _format,
-        includeTranscript: _includeTranscript,
-        includeTimestamps: _includeTimestamps,
-        includeInsights: true,
-      );
+      final result = await _requestExport();
       final bytes = await widget.readingApi.downloadExportBytes(result.exportId);
       final preview = utf8.decode(bytes, allowMalformed: true);
       if (!mounted) return;
@@ -79,6 +159,7 @@ class _ExportScreenState extends State<ExportScreen> {
         _result = result;
         _downloadedBytes = bytes;
         _previewText = preview;
+        _applySuggestedFilename(result);
         _busy = false;
       });
     } on ApiException catch (e) {
@@ -92,6 +173,39 @@ class _ExportScreenState extends State<ExportScreen> {
       setState(() {
         _error = 'Falha ao gerar exportação: $e';
         _busy = false;
+      });
+    }
+  }
+
+  void _onMarkdownOptionChanged(VoidCallback updateState) {
+    final hadPreview = _previewText != null;
+    setState(() {
+      updateState();
+      _invalidatePreview();
+    });
+    unawaited(_persistExportPreferences());
+    if (hadPreview) {
+      unawaited(_generatePreview());
+    }
+  }
+
+  Future<void> _copyMarkdownToClipboard() async {
+    if (_previewText == null) {
+      await _generatePreview();
+    }
+    final content = _previewText;
+    if (!mounted || content == null) return;
+    try {
+      await Clipboard.setData(ClipboardData(text: content));
+      if (!mounted) return;
+      setState(() {
+        _error = null;
+        _saveStatus = 'Markdown copiado para a área de transferência.';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = 'Não foi possível copiar para a área de transferência: $e';
       });
     }
   }
@@ -137,13 +251,7 @@ class _ExportScreenState extends State<ExportScreen> {
 
     try {
       if (_result == null || _downloadedBytes == null) {
-        final result = await widget.readingApi.createExport(
-          sourceId: widget.sourceId,
-          format: _format,
-          includeTranscript: _includeTranscript,
-          includeTimestamps: _includeTimestamps,
-          includeInsights: true,
-        );
+        final result = await _requestExport();
         final bytes =
             await widget.readingApi.downloadExportBytes(result.exportId);
         _result = result;
@@ -236,6 +344,85 @@ class _ExportScreenState extends State<ExportScreen> {
                           ),
                       ],
                     ),
+                    if (_format == 'md') ...<Widget>[
+                      const SizedBox(height: DestiladorTokens.space3),
+                      Text('Preset Markdown', style: textTheme.titleSmall),
+                      const SizedBox(height: DestiladorTokens.space2),
+                      Wrap(
+                        spacing: DestiladorTokens.space2,
+                        runSpacing: DestiladorTokens.space2,
+                        children: <Widget>[
+                          for (final preset in _markdownPresets)
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(
+                                minHeight: DestiladorTokens.minTouchTarget,
+                                minWidth: DestiladorTokens.minTouchTarget,
+                              ),
+                              child: Center(
+                                widthFactor: 1.0,
+                                child: ChoiceChip(
+                                  label: Text(preset.$2),
+                                  selected: _markdownPreset == preset.$1,
+                                  onSelected: _busy
+                                      ? null
+                                      : (_) => _onMarkdownOptionChanged(() {
+                                            _markdownPreset = preset.$1;
+                                            _includeFrontmatter =
+                                                preset.$1 == 'obsidian' ||
+                                                    preset.$1 == 'logseq';
+                                          }),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: DestiladorTokens.space2),
+                      CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        controlAffinity: ListTileControlAffinity.leading,
+                        value: _includeFrontmatter,
+                        onChanged: _busy
+                            ? null
+                            : (val) => _onMarkdownOptionChanged(() {
+                                  _includeFrontmatter = val ?? false;
+                                }),
+                        title: const Text('Incluir frontmatter YAML'),
+                        subtitle: const Text(
+                          'Adiciona propriedades YAML no topo da nota para Obsidian e Logseq.',
+                        ),
+                      ),
+                      const SizedBox(height: DestiladorTokens.space2),
+                      Text(
+                        'Padrão de nome do arquivo',
+                        style: textTheme.titleSmall,
+                      ),
+                      const SizedBox(height: DestiladorTokens.space2),
+                      Wrap(
+                        spacing: DestiladorTokens.space2,
+                        runSpacing: DestiladorTokens.space2,
+                        children: <Widget>[
+                          for (final pattern in _filenamePatterns)
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(
+                                minHeight: DestiladorTokens.minTouchTarget,
+                                minWidth: DestiladorTokens.minTouchTarget,
+                              ),
+                              child: Center(
+                                widthFactor: 1.0,
+                                child: ChoiceChip(
+                                  label: Text(pattern.$2),
+                                  selected: _filenamePattern == pattern.$1,
+                                  onSelected: _busy
+                                      ? null
+                                      : (_) => _onMarkdownOptionChanged(() {
+                                            _filenamePattern = pattern.$1;
+                                          }),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
                     if (_format == 'srt') ...<Widget>[
                       const SizedBox(height: DestiladorTokens.space2),
                       Text(
@@ -293,7 +480,8 @@ class _ExportScreenState extends State<ExportScreen> {
                       controller: _destinationController,
                       decoration: InputDecoration(
                         labelText: 'Caminho local do arquivo',
-                        hintText: 'Ex.: C:\\MeusDocumentos\\saida.$_format',
+                        hintText:
+                            'Ex.: ${_result?.suggestedFilename ?? 'C:\\MeusDocumentos\\saida.$_format'}',
                       ),
                     ),
                     const SizedBox(height: DestiladorTokens.space3),
@@ -306,6 +494,12 @@ class _ExportScreenState extends State<ExportScreen> {
                           icon: const Icon(Icons.visibility_outlined, size: 18),
                           label: const Text('Gerar prévia'),
                         ),
+                        if (_format == 'md')
+                          OutlinedButton.icon(
+                            onPressed: _busy ? null : _copyMarkdownToClipboard,
+                            icon: const Icon(Icons.copy_outlined, size: 18),
+                            label: const Text('Copiar Markdown'),
+                          ),
                         FilledButton.icon(
                           onPressed: _busy ? null : _saveToLocalPath,
                           icon: const Icon(Icons.save_outlined, size: 18),
@@ -355,6 +549,12 @@ class _ExportScreenState extends State<ExportScreen> {
                           fontFeatures: DestiladorTokens.tabularFigures,
                         ),
                       ),
+                      if (_result!.suggestedFilename != null &&
+                          _result!.suggestedFilename!.isNotEmpty)
+                        Text(
+                          'Arquivo sugerido: ${_result!.suggestedFilename}',
+                          style: textTheme.bodySmall,
+                        ),
                       Text(
                         'SHA-256: ${_result!.contentHash}',
                         style: textTheme.bodySmall,

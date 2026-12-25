@@ -20,6 +20,9 @@ _DEFAULT_SETTINGS: dict[str, Any] = {
     "max_duration_minutes": 180,
     "remote_enabled": False,
     "integrations_enabled": False,
+    "export_markdown_preset": "default",
+    "export_include_frontmatter": False,
+    "export_filename_pattern": "title_slug",
 }
 
 _FORBIDDEN_SECRET_KEYS = frozenset(
