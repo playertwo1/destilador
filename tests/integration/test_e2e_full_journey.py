@@ -11,10 +11,14 @@ ACs realmente exercitados neste módulo (com ASR e LLM via mocks determinístico
 
 from __future__ import annotations
 
+import os
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 from packages.providers.asr import AsrSegment, MockAsrBackend
@@ -366,12 +370,13 @@ def test_e2e_full_journey_ac01_to_ac19(tmp_path: Path, monkeypatch: Any) -> None
     assert after_revoke.status_code == 401
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Script PowerShell específico de Windows")
 def test_package_android_release_refuses_without_signing_keys() -> None:
     """§15: package_android.ps1 -Mode release sem keystore deve falhar com exit code 2."""
     env = {
         k: v
-        for k, v in __import__("os").environ.items()
-        if not k.startswith("DESTILADOR_ANDROID_KEY")
+        for k, v in os.environ.items()
+        if not k.startswith("DESTILADOR_ANDROID_KEY") and k.lower() != "psmodulepath"
     }
     proc = subprocess.run(
         [
@@ -393,8 +398,22 @@ def test_package_android_release_refuses_without_signing_keys() -> None:
     assert "release" in (proc.stdout + proc.stderr).lower()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Script PowerShell específico de Windows")
 def test_package_android_check_only_runs() -> None:
     """Valida que package_android.ps1 -CheckOnly executa com sucesso e checa manifesto/keystores."""
+    gradlew_bat = _REPO_ROOT / "apps/client/android/gradlew.bat"
+    if not gradlew_bat.exists():
+        pytest.skip("gradlew.bat ausente em clone limpo sem flutter pub get / build prévio")
+
+    flutter_bin = Path(
+        os.environ.get("FLUTTER_BIN", r"C:\Users\notefael\tools\flutter\bin\flutter.bat")
+    )
+    if not flutter_bin.is_file() and shutil.which("flutter") is None:
+        pytest.skip(f"Flutter não disponível no runner ({flutter_bin})")
+    if not flutter_bin.is_file():
+        pytest.skip(f"Flutter não disponível em {flutter_bin}")
+
+    env = {k: v for k, v in os.environ.items() if k.lower() != "psmodulepath"}
     proc = subprocess.run(
         [
             "powershell",
@@ -405,6 +424,7 @@ def test_package_android_check_only_runs() -> None:
             str(_PACKAGE_ANDROID_PS1),
             "-CheckOnly",
         ],
+        env=env,
         capture_output=True,
         text=True,
         check=False,
@@ -417,12 +437,13 @@ def test_package_android_check_only_runs() -> None:
     assert "[OK] AndroidManifest INTERNET" in combined
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Script PowerShell específico de Windows")
 def test_package_android_release_refuses_fake_text_keystore(tmp_path: Path) -> None:
     """H1 / §15: keystore falso de texto em -Mode release -CheckOnly deve falhar com exit code 2."""
     fake_ks = tmp_path / "fake.jks"
     fake_ks.write_text("nao-e-um-keystore-valido", encoding="utf-8")
 
-    env = __import__("os").environ.copy()
+    env = {k: v for k, v in os.environ.items() if k.lower() != "psmodulepath"}
     env["DESTILADOR_ANDROID_KEYSTORE"] = str(fake_ks)
     env["DESTILADOR_ANDROID_KEYSTORE_PASSWORD"] = "changeit"
     env["DESTILADOR_ANDROID_KEY_ALIAS"] = "destilador"

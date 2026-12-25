@@ -9,7 +9,7 @@ O cliente Android conecta-se ao motor Destilador rodando no Windows. **Nunca abr
 Opções recomendadas (mantendo a API FastAPI vinculada exclusivamente a `127.0.0.1:8765`):
 - **Túnel privado autenticado via Tailscale Serve (preferencial):** no host Windows, publique apenas dentro da sua tailnet com TLS automático apontando para o loopback local:
   ```powershell
-  tailscale serve https / http://127.0.0.1:8765
+  tailscale serve --bg 8765
   ```
   Em seguida, configure o app Android com a URL `https://<maquina>.<tailnet>.ts.net` (ou utilize WireGuard privado com proxy TLS).
 - **LAN privada com proxy reverso TLS local (Caddy / Nginx):** em rede doméstica confiável, configure o proxy reverso local para terminar HTTPS e encaminhar para `http://127.0.0.1:8765`, sem expor HTTP puro nem abrir portas no roteador:

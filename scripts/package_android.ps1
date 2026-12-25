@@ -2,6 +2,7 @@
     [ValidateSet("debug", "release")]
     [string]$Mode = "debug",
     [string]$OutDir = "dist/android",
+    [string]$FlutterBin = "",
     [switch]$CheckOnly
 )
 
@@ -12,7 +13,13 @@ $ClientDir = Join-Path $RepoRoot "apps\client"
 $AndroidDir = Join-Path $ClientDir "android"
 $ManifestPath = Join-Path $AndroidDir "app\src\main\AndroidManifest.xml"
 $PubspecPath = Join-Path $ClientDir "pubspec.yaml"
-$FlutterBat = "C:\Users\notefael\tools\flutter\bin\flutter.bat"
+$FlutterBat = if (-not [string]::IsNullOrWhiteSpace($FlutterBin)) {
+    $FlutterBin
+} elseif (-not [string]::IsNullOrWhiteSpace($env:FLUTTER_BIN)) {
+    $env:FLUTTER_BIN
+} else {
+    "C:\Users\notefael\tools\flutter\bin\flutter.bat"
+}
 $ExpectedFlutterVersion = "3.47.9"
 
 function Get-AppVersion {

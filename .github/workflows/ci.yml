@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   check:
     name: Lint e Testes (${{ matrix.os }})
@@ -21,15 +24,111 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Instalar dependências de desenvolvimento
-        run: python -m pip install --upgrade pip && python -m pip install -e ".[dev]"
+      - name: Instalar ffmpeg (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Instalar ffmpeg (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg -y --no-progress
+
+      - name: Instalar dependências de desenvolvimento (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+          echo "PYTHON_BIN=python" >> "$GITHUB_ENV"
+
+      - name: Instalar dependências de desenvolvimento (Windows .venv)
+        if: runner.os == 'Windows'
+        run: |
+          python -m venv .venv
+          .venv\Scripts\python.exe -m pip install --upgrade pip
+          .venv\Scripts\python.exe -m pip install -e ".[dev]"
+          echo "PYTHON_BIN=.venv\Scripts\python.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Ruff check
-        run: python -m ruff check .
+        run: ${{ env.PYTHON_BIN }} -m ruff check .
 
-      - name: Pytest (unit + integration)
-        run: python -m pytest -q
+      - name: Pytest (unit + integration, Linux)
+        if: runner.os == 'Linux'
+        run: ${{ env.PYTHON_BIN }} -m pytest -q
+
+      - name: Pytest (unit + integration, Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ${{ env.PYTHON_BIN }} -m pytest -q
 
       - name: Verificar contrato OpenAPI
         run: |
-          python -c "import json; from pathlib import Path; from services.api.app import app; frozen = json.loads(Path('docs/api/openapi.json').read_text(encoding='utf-8')); assert app.openapi() == frozen, 'docs/api/openapi.json diverge de app.openapi()'"
+          ${{ env.PYTHON_BIN }} -c "import json; from pathlib import Path; from services.api.app import app; frozen = json.loads(Path('docs/api/openapi.json').read_text(encoding='utf-8')); assert app.openapi() == frozen, 'docs/api/openapi.json diverge de app.openapi()'"
+
+  flutter-client:
+    name: Flutter Analyze e Testes (apps/client)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/client
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter 3.47.9
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.9"
+          channel: "stable"
+          cache: true
+
+      - name: flutter pub get
+        run: flutter pub get
+
+      - name: flutter analyze
+        run: flutter analyze --no-pub
+
+      - name: flutter test
+        run: flutter test --no-pub
+
+  secret-scan:
+    name: Varredura básica de segredos e keystores
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verificar arquivos sensíveis rastreados (.keystore/.jks/key.properties/.env/chaves)
+        run: |
+          set -euo pipefail
+          tracked="$(git ls-files)"
+          set +e
+          bad_files="$(printf '%s\n' "$tracked" | grep -E '(\.keystore$|\.jks$|(^|/)key\.properties$|(^|/)\.env(\..+)?$|\.pem$|\.p12$|\.pfx$|\.key$)' | grep -vE '(^|/)\.env\.example$')"
+          rc=$?
+          set -e
+          if [ "$rc" -ge 2 ]; then
+            echo "ERRO: falha ao verificar arquivos rastreados (exit $rc)"
+            exit "$rc"
+          fi
+          if [ -n "$bad_files" ]; then
+            echo "ERRO: arquivos sensiveis rastreados no repositorio:"
+            echo "$bad_files"
+            exit 1
+          fi
+          echo "OK: nenhum arquivo sensivel rastreado."
+
+      - name: Verificar padrões de tokens/chaves privadas no repositório
+        run: |
+          set -euo pipefail
+          set +e
+          matches="$(git grep -nE '(AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|gho_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{20,}|sk-(ant-|proj-)[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}|-----BEGIN (RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----)' -- . ':!.t3-swarm/')"
+          rc=$?
+          set -e
+          if [ "$rc" -ge 2 ]; then
+            echo "ERRO: falha ao executar git grep (exit $rc)"
+            exit "$rc"
+          fi
+          if [ "$rc" -eq 0 ] && [ -n "$matches" ]; then
+            echo "ERRO: possiveis segredos encontrados:"
+            echo "$matches"
+            exit 1
+          fi
+          echo "OK: nenhum padrao de segredo detectado."

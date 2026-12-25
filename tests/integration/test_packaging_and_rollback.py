@@ -4,12 +4,20 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 from packages.domain.version import APP_VERSION
 from packages.storage.db import Database
 from packages.storage.repositories import NoteRepository, SourceRepository
 from services.api.app import create_app
+
+pytestmark = pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Scripts PowerShell de empacotamento/doctor/rollback são específicos de Windows",
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS_DIR = REPO_ROOT / "scripts"
@@ -20,7 +28,8 @@ def _run_ps1(
     args: list[str],
     env_extra: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    env = os.environ.copy()
+    # Evita que powershell.exe 5.1 herde PSModulePath do pwsh 7 (quebra Get-FileHash).
+    env = {k: v for k, v in os.environ.items() if k.lower() != "psmodulepath"}
     if env_extra:
         env.update(env_extra)
     cmd = [
