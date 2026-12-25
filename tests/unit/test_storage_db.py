@@ -32,14 +32,24 @@ def _make_db(tmp_path: Path) -> Database:
 def test_migrations_from_scratch_and_idempotency(tmp_path: Path) -> None:
     db = Database(tmp_path / "destilador.sqlite")
     applied_first = db.migrate()
-    assert applied_first == ["0001_initial.sql", "0002_indexes_and_triggers.sql"]
+    assert applied_first == [
+        "0001_initial.sql",
+        "0002_indexes_and_triggers.sql",
+        "0003_transcript_highlights.sql",
+        "0004_collections_and_tags.sql",
+    ]
     assert db.integrity_check() is True
 
     applied_second = db.migrate()
     assert applied_second == []
 
     versions = [m["version"] for m in db.applied_migrations()]
-    assert versions == ["0001_initial.sql", "0002_indexes_and_triggers.sql"]
+    assert versions == [
+        "0001_initial.sql",
+        "0002_indexes_and_triggers.sql",
+        "0003_transcript_highlights.sql",
+        "0004_collections_and_tags.sql",
+    ]
 
     expected_tables = {
         "sources",
@@ -57,6 +67,11 @@ def test_migrations_from_scratch_and_idempotency(tmp_path: Path) -> None:
         "qna_sessions",
         "qna_messages",
         "user_notes",
+        "transcript_highlights",
+        "collections",
+        "collection_sources",
+        "tags",
+        "source_tags",
         "exports",
         "integration_events",
         "auth_sessions",
@@ -304,7 +319,12 @@ def test_concurrent_migrate_threads_and_processes(tmp_path: Path) -> None:
         thread_results = list(executor.map(lambda _: _run_migrate(), range(4)))
 
     applied_flat = [v for res in thread_results for v in res]
-    assert applied_flat == ["0001_initial.sql", "0002_indexes_and_triggers.sql"]
+    assert applied_flat == [
+        "0001_initial.sql",
+        "0002_indexes_and_triggers.sql",
+        "0003_transcript_highlights.sql",
+        "0004_collections_and_tags.sql",
+    ]
     tdb = Database(thread_db_path)
     assert tdb.integrity_check() is True
     assert len(LensRepository(tdb).list_lenses()) == 5
@@ -332,7 +352,12 @@ def test_concurrent_migrate_threads_and_processes(tmp_path: Path) -> None:
     pdb = Database(proc_db_path)
     assert pdb.integrity_check() is True
     versions = [m["version"] for m in pdb.applied_migrations()]
-    assert versions == ["0001_initial.sql", "0002_indexes_and_triggers.sql"]
+    assert versions == [
+        "0001_initial.sql",
+        "0002_indexes_and_triggers.sql",
+        "0003_transcript_highlights.sql",
+        "0004_collections_and_tags.sql",
+    ]
 
 
 def test_migrate_creates_pre_upgrade_backup_when_pending_migration_exists(tmp_path: Path) -> None:
@@ -351,12 +376,12 @@ def test_migrate_creates_pre_upgrade_backup_when_pending_migration_exists(tmp_pa
     pre_upgrade_dir = db_path.parent / "pre_upgrade_backups"
     assert not pre_upgrade_dir.exists()
 
-    (mig_dir / "0003_add_extra_table.sql").write_text(
+    (mig_dir / "0005_add_extra_table.sql").write_text(
         "CREATE TABLE IF NOT EXISTS extra_upgrade_check (id TEXT PRIMARY KEY);\n",
         encoding="utf-8",
     )
     applied = db.migrate()
-    assert applied == ["0003_add_extra_table.sql"]
+    assert applied == ["0005_add_extra_table.sql"]
 
     backups = list(pre_upgrade_dir.glob("*.sqlite"))
     assert len(backups) == 1

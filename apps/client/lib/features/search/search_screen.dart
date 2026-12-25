@@ -46,8 +46,12 @@ class _SearchScreenState extends State<SearchScreen> {
   late final TextEditingController _queryController;
 
   List<({String value, String label})> _lensOptions = _defaultSearchLensOptions;
+  List<CollectionItem> _collections = const <CollectionItem>[];
+  List<TagItem> _tags = const <TagItem>[];
   String _selectedLanguage = '';
   String _selectedLens = '';
+  String _selectedCollectionId = '';
+  String _selectedTagId = '';
   bool _loading = false;
   bool _hasSearched = false;
   String? _error;
@@ -59,6 +63,7 @@ class _SearchScreenState extends State<SearchScreen> {
     _queryController = TextEditingController(text: widget.initialQuery ?? '');
     if (widget.apiClient != null) {
       _loadLenses();
+      _loadGroups();
     }
     if (_queryController.text.trim().isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -66,6 +71,25 @@ class _SearchScreenState extends State<SearchScreen> {
           _runSearch();
         }
       });
+    }
+  }
+
+  Future<void> _loadGroups() async {
+    final client = widget.apiClient;
+    if (client is! DestiladorCollectionsApi) return;
+    final groupsApi = client as DestiladorCollectionsApi;
+    try {
+      final results = await Future.wait<Object>(<Future<Object>>[
+        groupsApi.listCollections(),
+        groupsApi.listTags(),
+      ]);
+      if (!mounted) return;
+      setState(() {
+        _collections = results[0] as List<CollectionItem>;
+        _tags = results[1] as List<TagItem>;
+      });
+    } catch (_) {
+      // Coleções e tags são opcionais na busca.
     }
   }
 
@@ -103,7 +127,9 @@ class _SearchScreenState extends State<SearchScreen> {
   bool get _hasActiveFilters =>
       _queryController.text.trim().isNotEmpty ||
       _selectedLanguage.isNotEmpty ||
-      _selectedLens.isNotEmpty;
+      _selectedLens.isNotEmpty ||
+      _selectedCollectionId.isNotEmpty ||
+      _selectedTagId.isNotEmpty;
 
   Future<void> _runSearch() async {
     final query = _queryController.text.trim();
@@ -123,6 +149,9 @@ class _SearchScreenState extends State<SearchScreen> {
     try {
       final res = await widget.readingApi.searchLibrary(
         query: query,
+        collectionId:
+            _selectedCollectionId.isEmpty ? null : _selectedCollectionId,
+        tagIds: _selectedTagId.isEmpty ? null : <String>[_selectedTagId],
         language: _selectedLanguage.isEmpty ? null : _selectedLanguage,
         lensId: _selectedLens.isEmpty ? null : _selectedLens,
       );
@@ -151,10 +180,28 @@ class _SearchScreenState extends State<SearchScreen> {
       _queryController.clear();
       _selectedLanguage = '';
       _selectedLens = '';
+      _selectedCollectionId = '';
+      _selectedTagId = '';
       _response = null;
       _error = null;
       _hasSearched = false;
     });
+  }
+
+  String _collectionLabel() {
+    if (_selectedCollectionId.isEmpty) return 'Coleção: Todas';
+    for (final c in _collections) {
+      if (c.id == _selectedCollectionId) return 'Coleção: ${c.name}';
+    }
+    return 'Coleção: Selecionada';
+  }
+
+  String _tagLabel() {
+    if (_selectedTagId.isEmpty) return 'Tag: Todas';
+    for (final t in _tags) {
+      if (t.id == _selectedTagId) return 'Tag: #${t.name}';
+    }
+    return 'Tag: Selecionada';
   }
 
   String _searchModeLabel(String mode) {
@@ -231,6 +278,48 @@ class _SearchScreenState extends State<SearchScreen> {
           runSpacing: DestiladorTokens.space2,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
+            if (_collections.isNotEmpty || _selectedCollectionId.isNotEmpty)
+              _SearchFilterMenu(
+                key: const Key('search_filter_collection'),
+                label: _collectionLabel(),
+                selected: _selectedCollectionId.isNotEmpty,
+                items: <PopupMenuEntry<String>>[
+                  const PopupMenuItem(value: '', child: Text('Todas')),
+                  ..._collections.map(
+                    (col) => PopupMenuItem<String>(
+                      value: col.id,
+                      child: Text(col.name),
+                    ),
+                  ),
+                ],
+                onSelected: (val) {
+                  setState(() => _selectedCollectionId = val);
+                  if (_queryController.text.trim().isNotEmpty) {
+                    _runSearch();
+                  }
+                },
+              ),
+            if (_tags.isNotEmpty || _selectedTagId.isNotEmpty)
+              _SearchFilterMenu(
+                key: const Key('search_filter_tag'),
+                label: _tagLabel(),
+                selected: _selectedTagId.isNotEmpty,
+                items: <PopupMenuEntry<String>>[
+                  const PopupMenuItem(value: '', child: Text('Todas')),
+                  ..._tags.map(
+                    (tag) => PopupMenuItem<String>(
+                      value: tag.id,
+                      child: Text('#${tag.name}'),
+                    ),
+                  ),
+                ],
+                onSelected: (val) {
+                  setState(() => _selectedTagId = val);
+                  if (_queryController.text.trim().isNotEmpty) {
+                    _runSearch();
+                  }
+                },
+              ),
             _SearchFilterMenu(
               key: const Key('search_filter_language'),
               label: _selectedLanguage.isEmpty
@@ -277,6 +366,15 @@ class _SearchScreenState extends State<SearchScreen> {
               icon: const Icon(Icons.search),
               label: const Text('Buscar'),
             ),
+            if (_selectedCollectionId.isNotEmpty ||
+                _selectedTagId.isNotEmpty ||
+                _selectedLanguage.isNotEmpty ||
+                _selectedLens.isNotEmpty)
+              TextButton(
+                key: const Key('search_clear_filters_row_button'),
+                onPressed: _clearFilters,
+                child: const Text('Limpar filtros'),
+              ),
           ],
         ),
         if (_response != null && searchMode != null) ...[
@@ -615,6 +713,25 @@ class _SearchHitCard extends StatelessWidget {
                       ),
                     ),
                   ),
+                  if (hit.entityType == 'highlight')
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF332D1E),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: DestiladorColors.warning),
+                      ),
+                      child: Text(
+                        'Destaque',
+                        style: textTheme.labelSmall?.copyWith(
+                          color: DestiladorColors.warning,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
                   Text(
                     hit.sourceTitle,
                     style: textTheme.titleMedium,

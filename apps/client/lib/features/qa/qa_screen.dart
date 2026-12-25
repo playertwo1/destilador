@@ -44,7 +44,11 @@ class _QaScreenState extends State<QaScreen> {
   final TextEditingController _questionController = TextEditingController();
 
   List<SourceItem> _sources = const <SourceItem>[];
+  List<CollectionItem> _collections = const <CollectionItem>[];
+  List<TagItem> _tags = const <TagItem>[];
   Set<String> _selectedSourceIds = <String>{};
+  String? _selectedCollectionId;
+  Set<String> _selectedTagIds = <String>{};
   final List<_QaTurn> _history = <_QaTurn>[];
 
   String? _sessionId;
@@ -66,10 +70,21 @@ class _QaScreenState extends State<QaScreen> {
 
   Future<void> _loadSources() async {
     try {
-      final items = await widget.apiClient.listSources();
+      final futures = <Future<Object>>[
+        widget.apiClient.listSources(),
+        if (widget.apiClient is DestiladorCollectionsApi) ...[
+          (widget.apiClient as DestiladorCollectionsApi).listCollections(),
+          (widget.apiClient as DestiladorCollectionsApi).listTags(),
+        ],
+      ];
+      final results = await Future.wait<Object>(futures);
       if (!mounted) return;
       setState(() {
-        _sources = items;
+        _sources = results[0] as List<SourceItem>;
+        if (results.length >= 3) {
+          _collections = results[1] as List<CollectionItem>;
+          _tags = results[2] as List<TagItem>;
+        }
         _loadingSources = false;
       });
     } catch (_) {
@@ -79,6 +94,22 @@ class _QaScreenState extends State<QaScreen> {
   }
 
   String get _scopeLabel {
+    if (_selectedCollectionId != null && _selectedCollectionId!.isNotEmpty) {
+      for (final c in _collections) {
+        if (c.id == _selectedCollectionId) return 'Coleção: ${c.name}';
+      }
+      return 'Coleção selecionada';
+    }
+    if (_selectedTagIds.isNotEmpty) {
+      if (_selectedTagIds.length == 1) {
+        final id = _selectedTagIds.first;
+        for (final t in _tags) {
+          if (t.id == id) return 'Tag: #${t.name}';
+        }
+        return '1 tag selecionada';
+      }
+      return '${_selectedTagIds.length} tags selecionadas';
+    }
     if (_selectedSourceIds.isEmpty) {
       return 'Toda a biblioteca';
     }
@@ -93,11 +124,17 @@ class _QaScreenState extends State<QaScreen> {
   }
 
   Future<void> _openScopeSelector() async {
-    final tempSelected = Set<String>.from(_selectedSourceIds);
-    final result = await showDialog<Set<String>>(
+    final tempSources = Set<String>.from(_selectedSourceIds);
+    String? tempCollectionId = _selectedCollectionId;
+    final tempTags = Set<String>.from(_selectedTagIds);
+
+    final applied = await showDialog<bool>(
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) {
+          final isAll = tempCollectionId == null &&
+              tempTags.isEmpty &&
+              tempSources.isEmpty;
           return AlertDialog(
             title: const Text('Selecionar escopo da consulta'),
             content: SizedBox(
@@ -109,18 +146,98 @@ class _QaScreenState extends State<QaScreen> {
                   children: [
                     CheckboxListTile(
                       key: const Key('qa_scope_all_option'),
-                      value: tempSelected.isEmpty,
+                      value: isAll,
                       title: const Text('Toda a biblioteca'),
                       subtitle: const Text(
                         'Busca evidências em todas as fontes disponíveis.',
                       ),
                       onChanged: (checked) {
                         if (checked == true) {
-                          setDialogState(() => tempSelected.clear());
+                          setDialogState(() {
+                            tempCollectionId = null;
+                            tempTags.clear();
+                            tempSources.clear();
+                          });
                         }
                       },
                     ),
+                    if (_collections.isNotEmpty) ...[
+                      const Divider(),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 4,
+                        ),
+                        child: Text(
+                          'Coleções salvas',
+                          style: Theme.of(context).textTheme.labelLarge,
+                        ),
+                      ),
+                      ..._collections.map((col) {
+                        final selected = tempCollectionId == col.id;
+                        return CheckboxListTile(
+                          key: Key('qa_scope_collection_${col.id}'),
+                          value: selected,
+                          title: Text(col.name),
+                          subtitle: Text('${col.sourceCount} fontes'),
+                          onChanged: (checked) {
+                            setDialogState(() {
+                              if (checked == true) {
+                                tempCollectionId = col.id;
+                                tempTags.clear();
+                                tempSources.clear();
+                              } else {
+                                tempCollectionId = null;
+                              }
+                            });
+                          },
+                        );
+                      }),
+                    ],
+                    if (_tags.isNotEmpty) ...[
+                      const Divider(),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 4,
+                        ),
+                        child: Text(
+                          'Tags',
+                          style: Theme.of(context).textTheme.labelLarge,
+                        ),
+                      ),
+                      ..._tags.map((tag) {
+                        final selected = tempTags.contains(tag.id);
+                        return CheckboxListTile(
+                          key: Key('qa_scope_tag_${tag.id}'),
+                          value: selected,
+                          title: Text('#${tag.name}'),
+                          subtitle: Text('${tag.sourceCount} fontes'),
+                          onChanged: (checked) {
+                            setDialogState(() {
+                              tempCollectionId = null;
+                              tempSources.clear();
+                              if (checked == true) {
+                                tempTags.add(tag.id);
+                              } else {
+                                tempTags.remove(tag.id);
+                              }
+                            });
+                          },
+                        );
+                      }),
+                    ],
                     const Divider(),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 4,
+                      ),
+                      child: Text(
+                        'Fontes individuais',
+                        style: Theme.of(context).textTheme.labelLarge,
+                      ),
+                    ),
                     if (_loadingSources)
                       const Padding(
                         padding: EdgeInsets.all(16),
@@ -133,7 +250,7 @@ class _QaScreenState extends State<QaScreen> {
                       )
                     else
                       ..._sources.map((source) {
-                        final selected = tempSelected.contains(source.id);
+                        final selected = tempSources.contains(source.id);
                         return CheckboxListTile(
                           key: Key('qa_scope_source_${source.id}'),
                           value: selected,
@@ -141,10 +258,12 @@ class _QaScreenState extends State<QaScreen> {
                           subtitle: Text(source.language.toUpperCase()),
                           onChanged: (checked) {
                             setDialogState(() {
+                              tempCollectionId = null;
+                              tempTags.clear();
                               if (checked == true) {
-                                tempSelected.add(source.id);
+                                tempSources.add(source.id);
                               } else {
-                                tempSelected.remove(source.id);
+                                tempSources.remove(source.id);
                               }
                             });
                           },
@@ -156,12 +275,12 @@ class _QaScreenState extends State<QaScreen> {
             ),
             actions: [
               TextButton(
-                onPressed: () => Navigator.of(context).pop(),
+                onPressed: () => Navigator.of(context).pop(false),
                 child: const Text('Cancelar'),
               ),
               FilledButton(
                 key: const Key('qa_scope_apply_button'),
-                onPressed: () => Navigator.of(context).pop(tempSelected),
+                onPressed: () => Navigator.of(context).pop(true),
                 child: const Text('Aplicar'),
               ),
             ],
@@ -169,8 +288,12 @@ class _QaScreenState extends State<QaScreen> {
         },
       ),
     );
-    if (result != null && mounted) {
-      setState(() => _selectedSourceIds = result);
+    if (applied == true && mounted) {
+      setState(() {
+        _selectedCollectionId = tempCollectionId;
+        _selectedTagIds = tempTags;
+        _selectedSourceIds = tempSources;
+      });
     }
   }
 
@@ -189,6 +312,10 @@ class _QaScreenState extends State<QaScreen> {
         scopeSourceIds: _selectedSourceIds.isEmpty
             ? null
             : _selectedSourceIds.toList(growable: false),
+        collectionId: _selectedCollectionId,
+        tagIds: _selectedTagIds.isEmpty
+            ? null
+            : _selectedTagIds.toList(growable: false),
         sessionId: _sessionId,
       );
       if (!mounted) return;
