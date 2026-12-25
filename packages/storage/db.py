@@ -1,0 +1,304 @@
+"""Conexão SQLite (WAL/FK/FTS5), migrações versionadas, backup e restore em staging."""
+
+import hashlib
+import json
+import os
+import shutil
+import sqlite3
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+from packages.domain.errors import DestiladorError, ErrorCode
+from packages.domain.models import new_uuid, utc_now_iso
+
+_MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
+
+_DEFAULT_LENSES: tuple[dict[str, str], ...] = (
+    {
+        "key": "technical",
+        "title": "Técnica",
+        "description": "Comandos, ferramentas, bibliotecas, arquiteturas e conceitos técnicos.",
+        "prompt": (
+            "Extraia comandos, ferramentas, bibliotecas e conceitos técnicos com evidência literal."
+            " Preserve código literal apenas se presente na fonte e marque itens incompletos."
+        ),
+    },
+    {
+        "key": "practical",
+        "title": "Prática",
+        "description": "Ações ordenadas, pré-requisitos, passos e cautelas executáveis.",
+        "prompt": (
+            "Extraia ações ordenadas, pré-requisitos e cautelas. "
+            "Diferencie claramente passos descritos na fonte de sugestões inferidas."
+        ),
+    },
+    {
+        "key": "knowledge",
+        "title": "Conhecimento",
+        "description": "Conceito, explicação, aplicação prática e dúvidas em aberto.",
+        "prompt": (
+            "Extraia conceitos, explicações e aplicações sustentadas pelas evidências. "
+            "Não extrapole explicações sem suporte."
+        ),
+    },
+    {
+        "key": "critical",
+        "title": "Crítica",
+        "description": "Tese, argumentos a favor e contra, evidências e ressalvas.",
+        "prompt": (
+            "Identifique tese, argumentos a favor e contra, evidências e ressalvas. "
+            "Quando um lado não aparecer na fonte, indique sua ausência."
+        ),
+    },
+    {
+        "key": "opportunity",
+        "title": "Oportunidades",
+        "description": "Ideias, lacunas e possibilidades inspiradas no conteúdo.",
+        "prompt": (
+            "Aponte ideias, lacunas e possibilidades aplicáveis. "
+            "Rotule explicitamente toda inferência ou hipótese, sem atribuí-la ao autor."
+        ),
+    },
+)
+
+
+def _sha256_file(path: Path) -> str:
+    hasher = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def _sql_checksum(path: Path) -> str:
+    normalized = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def _verify_sqlite_file(db_file: Path) -> None:
+    """Executa integrity_check e foreign_key_check em um arquivo SQLite isolado."""
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(str(db_file))
+        conn.execute("PRAGMA foreign_keys=ON")
+        integrity_row = conn.execute("PRAGMA integrity_check").fetchone()
+        if not integrity_row or str(integrity_row[0]).lower() != "ok":
+            raise DestiladorError(
+                ErrorCode.BACKUP_CORRUPT,
+                "Backup falhou na verificação de integridade do SQLite.",
+                status_code=422,
+            )
+        fk_errors = conn.execute("PRAGMA foreign_key_check").fetchall()
+        if fk_errors:
+            raise DestiladorError(
+                ErrorCode.BACKUP_CORRUPT,
+                "Backup falhou na verificação de chaves estrangeiras.",
+                status_code=422,
+            )
+    except DestiladorError:
+        raise
+    except sqlite3.Error as exc:
+        raise DestiladorError(
+            ErrorCode.BACKUP_CORRUPT,
+            "Arquivo de backup inválido ou corrompido.",
+            status_code=422,
+        ) from exc
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+class Database:
+    """Gerencia o banco SQLite local com WAL, foreign keys, migrações e backup seguro."""
+
+    def __init__(self, db_path: Path, migrations_dir: Path | None = None) -> None:
+        self.db_path = Path(db_path).resolve()
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.migrations_dir = Path(migrations_dir) if migrations_dir else _MIGRATIONS_DIR
+
+    @contextmanager
+    def connect(self) -> Iterator[sqlite3.Connection]:
+        """Abre conexão configurada com WAL, foreign_keys=ON e transação automática."""
+        conn = sqlite3.connect(str(self.db_path), timeout=5.0)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA foreign_keys=ON")
+            conn.execute("PRAGMA busy_timeout=5000")
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def migrate(self) -> list[str]:
+        """Aplica migrações SQL em ordem, validando checksum das já aplicadas."""
+        applied_now: list[str] = []
+        sql_files = sorted(self.migrations_dir.glob("*.sql"))
+
+        with self.connect() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version TEXT PRIMARY KEY,
+                    checksum TEXT NOT NULL,
+                    applied_at TEXT NOT NULL
+                )
+                """
+            )
+            existing = {
+                row["version"]: row["checksum"]
+                for row in conn.execute(
+                    "SELECT version, checksum FROM schema_migrations"
+                ).fetchall()
+            }
+
+            for sql_file in sql_files:
+                version = sql_file.name
+                checksum = _sql_checksum(sql_file)
+                if version in existing:
+                    if existing[version] != checksum:
+                        raise DestiladorError(
+                            ErrorCode.CONFLICT,
+                            f"Checksum divergente para a migração já aplicada: {version}.",
+                            status_code=409,
+                        )
+                    continue
+
+                script = sql_file.read_text(encoding="utf-8")
+                conn.executescript(script)
+                conn.execute("PRAGMA foreign_keys=ON")
+                conn.execute(
+                    """
+                    INSERT INTO schema_migrations (version, checksum, applied_at)
+                    VALUES (?, ?, ?)
+                    """,
+                    (version, checksum, utc_now_iso()),
+                )
+                applied_now.append(version)
+
+            # Seed idempotente das 5 lentes padrão da §5.3
+            for lens in _DEFAULT_LENSES:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO lenses (
+                        id, key, title, description, prompt,
+                        output_schema_version, version, enabled
+                    )
+                    VALUES (?, ?, ?, ?, ?, '1.0', 1, 1)
+                    """,
+                    (
+                        new_uuid(),
+                        lens["key"],
+                        lens["title"],
+                        lens["description"],
+                        lens["prompt"],
+                    ),
+                )
+
+        return applied_now
+
+    def applied_migrations(self) -> list[dict[str, str]]:
+        """Lista as migrações aplicadas em ordem de versão."""
+        with self.connect() as conn:
+            table_exists = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'"
+            ).fetchone()
+            if not table_exists:
+                return []
+            rows = conn.execute(
+                "SELECT version, checksum, applied_at FROM schema_migrations ORDER BY version ASC"
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def integrity_check(self) -> bool:
+        """Executa `PRAGMA integrity_check` e `PRAGMA foreign_key_check` no banco ativo."""
+        with self.connect() as conn:
+            row = conn.execute("PRAGMA integrity_check").fetchone()
+            if not row or str(row[0]).lower() != "ok":
+                return False
+            fk_rows = conn.execute("PRAGMA foreign_key_check").fetchall()
+            return len(fk_rows) == 0
+
+    def backup(self, backup_dir: Path) -> dict[str, object]:
+        """Cria backup consistente via SQLite Backup API e manifest JSON sem segredos."""
+        target_dir = Path(backup_dir).resolve()
+        target_dir.mkdir(parents=True, exist_ok=True)
+
+        backup_id = new_uuid()
+        created_at = utc_now_iso()
+        filename = f"destilador-backup-{backup_id}.sqlite"
+        dest_db = target_dir / filename
+        manifest_path = target_dir / f"destilador-backup-{backup_id}.manifest.json"
+
+        with self.connect() as src:
+            dst = sqlite3.connect(str(dest_db))
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
+
+        db_sha256 = _sha256_file(dest_db)
+        size_bytes = dest_db.stat().st_size
+
+        manifest = {
+            "backup_id": backup_id,
+            "filename": filename,
+            "db_sha256": db_sha256,
+            "bytes": size_bytes,
+            "created_at": created_at,
+        }
+        manifest_path.write_text(
+            json.dumps(manifest, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+
+        return {
+            **manifest,
+            "backup_path": str(dest_db),
+        }
+
+    def restore_from_staging(
+        self, backup_file: Path, expected_sha256: str | None = None
+    ) -> dict[str, object]:
+        """Valida backup em diretório staging e só então substitui atomicamente o DB ativo."""
+        src_path = Path(backup_file).resolve()
+        if not src_path.is_file():
+            raise DestiladorError(
+                ErrorCode.BACKUP_CORRUPT,
+                "Arquivo de backup não encontrado.",
+                status_code=422,
+            )
+
+        with tempfile.TemporaryDirectory(dir=self.db_path.parent) as staging_dir:
+            staged_db = Path(staging_dir) / "restore.sqlite"
+            shutil.copy2(src_path, staged_db)
+
+            actual_sha256 = _sha256_file(staged_db)
+            if expected_sha256 and actual_sha256.lower() != expected_sha256.lower():
+                raise DestiladorError(
+                    ErrorCode.BACKUP_CORRUPT,
+                    "Checksum SHA-256 do backup não confere com o esperado.",
+                    status_code=422,
+                )
+
+            _verify_sqlite_file(staged_db)
+
+            # Remove sidecars WAL/SHM antigos antes da substituição atômica.
+            for suffix in ("-wal", "-shm"):
+                sidecar = Path(f"{self.db_path}{suffix}")
+                if sidecar.exists():
+                    sidecar.unlink()
+
+            os.replace(staged_db, self.db_path)
+
+            return {
+                "restored": True,
+                "db_sha256": actual_sha256,
+                "bytes": self.db_path.stat().st_size,
+                "restored_at": utc_now_iso(),
+            }

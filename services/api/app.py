@@ -1,14 +1,186 @@
-"""Aplicação FastAPI mínima do Destilador (F0 / PR-01)."""
+"""Aplicação FastAPI v1 do Destilador (F1 / PR-02)."""
 
 from __future__ import annotations
 
+import hmac
+import importlib.util
+import re
 import shutil
 import sqlite3
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from packages.domain.errors import DestiladorError, ErrorCode
+from packages.domain.models import (
+    BackupOut,
+    ErrorDetail,
+    ErrorEnvelope,
+    LensOut,
+    NoteCreate,
+    NoteOut,
+    PairingCodeOut,
+    PairingExchangeIn,
+    SessionOut,
+    SettingsOut,
+    SettingsPatch,
+    SourceOut,
+)
 from packages.domain.version import API_VERSION, APP_VERSION
+from services.api.config import ApiConfig
+from services.api.logging_utils import get_api_logger, is_sensitive_key, redact_text
+
+logger = get_api_logger("destilador.api")
+
+_SAFE_BACKUP_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_PUBLIC_PATHS = frozenset(
+    {
+        f"/{API_VERSION}/health",
+        f"/{API_VERSION}/auth/pairing/exchange",
+        f"/{API_VERSION}/openapi.json",
+        f"/{API_VERSION}/docs",
+        "/openapi.json",
+        "/docs",
+        "/redoc",
+    }
+)
+_QUERY_TOKEN_KEYS = frozenset(
+    {"token", "access_token", "refresh_token", "api_key", "apikey", "bearer", "authorization"}
+)
+
+
+class SessionCreateIn(BaseModel):
+    """Payload de emissão de sessão local."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    label: str = Field(min_length=1, max_length=120)
+    ttl_seconds: int = Field(default=86400, ge=60, le=30 * 86400)
+
+
+class SessionCreatedOut(SessionOut):
+    """Resposta única de criação de sessão contendo o token Bearer."""
+
+    token: str
+
+
+class SessionRevokedOut(BaseModel):
+    """Resposta de revogação de sessão."""
+
+    id: str
+    revoked: bool = True
+
+
+class PairingCodeCreateIn(BaseModel):
+    """Payload opcional para emissão de código de pareamento."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ttl_seconds: int = Field(default=300, ge=30, le=900)
+
+
+class LensCreateIn(BaseModel):
+    """Payload de criação de lente personalizada."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    key: str = Field(min_length=2, max_length=64, pattern=r"^[a-z0-9][a-z0-9_-]*$")
+    title: str = Field(min_length=1, max_length=120)
+    description: str = Field(min_length=1, max_length=500)
+    prompt: str = Field(min_length=1, max_length=20_000)
+    output_schema_version: str = Field(default="1.0", min_length=1, max_length=16)
+
+
+class SourceListOut(BaseModel):
+    """Resposta paginada de fontes."""
+
+    items: list[SourceOut]
+    next_cursor: str | None = None
+
+
+class SourceDeleteOut(BaseModel):
+    """Resposta assíncrona de exclusão lógica de fonte."""
+
+    id: str
+    status: str = "deletion_queued"
+
+
+class NoteDeleteOut(BaseModel):
+    """Resposta de exclusão de nota."""
+
+    id: str
+    deleted: bool = True
+
+
+class BackupRestoreIn(BaseModel):
+    """Payload de restauração segura em staging."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    filename: str = Field(min_length=1, max_length=128)
+    expected_sha256: str | None = Field(default=None, min_length=64, max_length=64)
+
+
+class BackupRestoreOut(BaseModel):
+    """Resumo público de restauração sem caminhos absolutos."""
+
+    status: str
+    filename: str
+    integrity_check: str | None = None
+    sha256: str | None = None
+
+
+@dataclass
+class ApiRuntime:
+    """Dependências inicializadas da API (SQLite + repositórios)."""
+
+    config: ApiConfig
+    db: Any
+    sessions: Any
+    settings: Any
+    lenses: Any
+    sources: Any
+    notes: Any
+
+
+def _build_runtime(config: ApiConfig) -> ApiRuntime:
+    from packages.storage.db import Database
+    from packages.storage.repositories import (
+        LensRepository,
+        NoteRepository,
+        SessionRepository,
+        SettingsRepository,
+        SourceRepository,
+    )
+
+    config.data_dir.mkdir(parents=True, exist_ok=True)
+    config.backups_dir.mkdir(parents=True, exist_ok=True)
+
+    db = Database(config.db_path)
+    db.migrate()
+
+    lenses = LensRepository(db)
+    lenses.seed_default_lenses()
+
+    return ApiRuntime(
+        config=config,
+        db=db,
+        sessions=SessionRepository(db),
+        settings=SettingsRepository(db),
+        lenses=lenses,
+        sources=SourceRepository(db),
+        notes=NoteRepository(db),
+    )
 
 
 def _check_sqlite_fts5() -> bool:
@@ -27,8 +199,6 @@ def _check_sqlite_fts5() -> bool:
 
 def _check_optional_module(module_name: str) -> str:
     """Retorna disponibilidade sem importar pacotes pesados."""
-    import importlib.util
-
     return "available" if importlib.util.find_spec(module_name) is not None else "missing"
 
 
@@ -48,18 +218,630 @@ def build_health_payload() -> dict[str, Any]:
     }
 
 
-def create_app() -> FastAPI:
+def _request_id(request: Request) -> str:
+    return getattr(request.state, "request_id", "req_unknown")
+
+
+def _error_response(
+    *,
+    code: ErrorCode,
+    message: str,
+    status_code: int,
+    retryable: bool,
+    request_id: str,
+) -> JSONResponse:
+    envelope = ErrorEnvelope(
+        error=ErrorDetail(
+            code=code,
+            message=message,
+            retryable=retryable,
+            request_id=request_id,
+        )
+    )
+    return JSONResponse(
+        status_code=status_code,
+        content=envelope.model_dump(mode="json"),
+        headers={"X-Request-Id": request_id},
+    )
+
+
+def _validate_safe_backup_filename(filename: str) -> str:
+    if (
+        not filename
+        or ".." in filename
+        or "/" in filename
+        or "\\" in filename
+        or ":" in filename
+        or not _SAFE_BACKUP_NAME_RE.match(filename)
+    ):
+        raise DestiladorError(
+            ErrorCode.VALIDATION_ERROR,
+            "Nome de arquivo de backup inválido.",
+            status_code=400,
+        )
+    return filename
+
+
+def _as_dict(value: Any) -> dict[str, Any]:
+    if isinstance(value, BaseModel):
+        return value.model_dump(mode="json")
+    if isinstance(value, dict):
+        return dict(value)
+    return dict(value.__dict__)
+
+
+def _strip_absolute_paths(payload: dict[str, Any]) -> dict[str, Any]:
+    """Remove campos que contenham caminhos absolutos do servidor."""
+    blocked_keys = {"path", "backup_path", "file_path", "db_path", "absolute_path", "staging_dir"}
+    cleaned: dict[str, Any] = {}
+    for key, value in payload.items():
+        if key.lower() in blocked_keys:
+            continue
+        if isinstance(value, Path):
+            cleaned[key] = value.name
+        else:
+            cleaned[key] = value
+    return cleaned
+
+
+def _parse_bearer_token(header_value: str | None) -> str:
+    if not header_value:
+        raise DestiladorError(
+            ErrorCode.UNAUTHORIZED,
+            "Autenticação obrigatória.",
+            status_code=401,
+        )
+    parts = header_value.strip().split(" ", 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer" or not parts[1].strip():
+        raise DestiladorError(
+            ErrorCode.UNAUTHORIZED,
+            "Formato de header Authorization inválido.",
+            status_code=401,
+        )
+    return parts[1].strip()
+
+
+def _extract_source_list(result: Any) -> tuple[list[dict[str, Any]], str | None]:
+    if isinstance(result, tuple) and len(result) == 2:
+        items, cursor = result
+        return [_as_dict(item) for item in items], cursor
+    if isinstance(result, dict):
+        items = result.get("items", [])
+        cursor = result.get("next_cursor")
+        return [_as_dict(item) for item in items], cursor
+    return [_as_dict(item) for item in result], None
+
+
+def _sanitize_session_item(raw: Any) -> dict[str, Any]:
+    data = _as_dict(raw)
+    data.pop("token", None)
+    data.pop("token_hash", None)
+    return data
+
+
+def _build_backup_response(raw: Any) -> dict[str, Any]:
+    data = _strip_absolute_paths(_as_dict(raw))
+    if "filename" not in data:
+        for alt in ("file_name", "name", "backup_name"):
+            if alt in data:
+                data["filename"] = str(data[alt])
+                break
+    if "filename" in data:
+        data["filename"] = Path(str(data["filename"])).name
+    if "db_sha256" not in data and "sha256" in data:
+        data["db_sha256"] = data["sha256"]
+    if "bytes" not in data and "size_bytes" in data:
+        data["bytes"] = data["size_bytes"]
+    return data
+
+
+def create_app(
+    data_dir: Path | None = None,
+    bootstrap_token: str | None = None,
+) -> FastAPI:
     """Cria a instância FastAPI do Destilador."""
+    config = ApiConfig.from_env(data_dir=data_dir, bootstrap_token=bootstrap_token)
+
     application = FastAPI(
         title="Destilador API",
         version=APP_VERSION,
         docs_url=f"/{API_VERSION}/docs",
         openapi_url=f"/{API_VERSION}/openapi.json",
     )
+    application.state.config = config
+    application.state.runtime = _build_runtime(config) if data_dir is not None else None
 
+    def get_runtime() -> ApiRuntime:
+        runtime: ApiRuntime | None = application.state.runtime
+        if runtime is None:
+            runtime = _build_runtime(application.state.config)
+            application.state.runtime = runtime
+        return runtime
+
+    def require_auth(request: Request) -> dict[str, Any]:
+        for param_key in request.query_params:
+            if param_key.lower() in _QUERY_TOKEN_KEYS or is_sensitive_key(param_key):
+                raise DestiladorError(
+                    ErrorCode.UNAUTHORIZED,
+                    "Token em query string não é permitido.",
+                    status_code=401,
+                )
+
+        token = _parse_bearer_token(request.headers.get("authorization"))
+        runtime = get_runtime()
+
+        cfg_bootstrap = runtime.config.bootstrap_token
+        if cfg_bootstrap and hmac.compare_digest(token, cfg_bootstrap):
+            return {"id": "bootstrap", "label": "bootstrap", "bootstrap": True}
+
+        session = runtime.sessions.verify_token(token)
+        if not session:
+            raise DestiladorError(
+                ErrorCode.UNAUTHORIZED,
+                "Token inválido, expirado ou revogado.",
+                status_code=401,
+            )
+        return _as_dict(session)
+
+    auth_dep = Depends(require_auth)
+
+    @application.middleware("http")
+    async def request_context_middleware(
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        incoming_id = request.headers.get("x-request-id", "").strip()
+        req_id = (
+            incoming_id
+            if _SAFE_REQUEST_ID_RE.match(incoming_id)
+            else f"req_{uuid4().hex[:16]}"
+        )
+        request.state.request_id = req_id
+
+        start = time.perf_counter()
+        raw_path = request.url.path
+        query = request.url.query
+        safe_path = redact_text(f"{raw_path}?{query}" if query else raw_path)
+
+        try:
+            response = await call_next(request)
+        except Exception:
+            duration_ms = round((time.perf_counter() - start) * 1000, 2)
+            logger.error(
+                "Unhandled request error",
+                extra={
+                    "request_id": req_id,
+                    "method": request.method,
+                    "path": safe_path,
+                    "status_code": 500,
+                    "duration_ms": duration_ms,
+                },
+            )
+            return _error_response(
+                code=ErrorCode.INTERNAL_ERROR,
+                message="Erro interno do servidor.",
+                status_code=500,
+                retryable=False,
+                request_id=req_id,
+            )
+
+        response.headers["X-Request-Id"] = req_id
+        duration_ms = round((time.perf_counter() - start) * 1000, 2)
+        logger.info(
+            "HTTP request",
+            extra={
+                "request_id": req_id,
+                "method": request.method,
+                "path": safe_path,
+                "status_code": response.status_code,
+                "duration_ms": duration_ms,
+            },
+        )
+        return response
+
+    @application.exception_handler(DestiladorError)
+    async def handle_destilador_error(
+        request: Request, exc: DestiladorError
+    ) -> JSONResponse:
+        return _error_response(
+            code=exc.code,
+            message=exc.message,
+            status_code=exc.status_code,
+            retryable=exc.retryable,
+            request_id=_request_id(request),
+        )
+
+    @application.exception_handler(RequestValidationError)
+    async def handle_validation_error(
+        request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        details: list[str] = []
+        for err in exc.errors():
+            loc = ".".join(str(part) for part in err.get("loc", ()) if part != "body")
+            msg = str(err.get("msg", "valor inválido"))
+            details.append(f"{loc}: {msg}" if loc else msg)
+        summary = "; ".join(details) if details else "Dados de entrada inválidos."
+        return _error_response(
+            code=ErrorCode.SCHEMA_INVALID,
+            message=redact_text(summary),
+            status_code=422,
+            retryable=False,
+            request_id=_request_id(request),
+        )
+
+    @application.exception_handler(StarletteHTTPException)
+    async def handle_http_exception(
+        request: Request, exc: StarletteHTTPException
+    ) -> JSONResponse:
+        status_code = exc.status_code
+        code_map = {
+            400: ErrorCode.VALIDATION_ERROR,
+            401: ErrorCode.UNAUTHORIZED,
+            403: ErrorCode.FORBIDDEN,
+            404: ErrorCode.NOT_FOUND,
+            409: ErrorCode.CONFLICT,
+            413: ErrorCode.PAYLOAD_TOO_LARGE,
+            422: ErrorCode.SCHEMA_INVALID,
+            429: ErrorCode.RATE_LIMITED,
+            503: ErrorCode.SERVICE_UNAVAILABLE,
+        }
+        code = code_map.get(status_code, ErrorCode.INTERNAL_ERROR)
+        message = (
+            redact_text(str(exc.detail))
+            if exc.detail and status_code < 500
+            else "Erro ao processar requisição."
+        )
+        return _error_response(
+            code=code,
+            message=message,
+            status_code=status_code,
+            retryable=status_code in {429, 503},
+            request_id=_request_id(request),
+        )
+
+    @application.exception_handler(Exception)
+    async def handle_unexpected_error(
+        request: Request, exc: Exception
+    ) -> JSONResponse:
+        logger.error(
+            "Unhandled exception: %s",
+            type(exc).__name__,
+            extra={"request_id": _request_id(request)},
+        )
+        return _error_response(
+            code=ErrorCode.INTERNAL_ERROR,
+            message="Erro interno do servidor.",
+            status_code=500,
+            retryable=False,
+            request_id=_request_id(request),
+        )
+
+    # ---- Compatibilidade OpenAPI em /openapi.json ----
+    @application.get("/openapi.json", include_in_schema=False)
+    def root_openapi() -> dict[str, Any]:
+        return application.openapi()
+
+    # ---- Health (público local) ----
     @application.get(f"/{API_VERSION}/health")
     def health() -> dict[str, Any]:
         return build_health_payload()
+
+    # ---- Sessões locais ----
+    @application.post(
+        f"/{API_VERSION}/auth/sessions",
+        response_model=SessionCreatedOut,
+        status_code=201,
+    )
+    def create_session(
+        payload: SessionCreateIn,
+        _session: dict[str, Any] = auth_dep,
+    ) -> dict[str, Any]:
+        runtime = get_runtime()
+        created = runtime.sessions.create_session(
+            label=payload.label,
+            ttl_seconds=payload.ttl_seconds,
+        )
+        return _as_dict(created)
+
+    @application.get(
+        f"/{API_VERSION}/auth/sessions",
+        response_model=list[SessionOut],
+    )
+    def list_sessions(
+        _session: dict[str, Any] = auth_dep,
+    ) -> list[dict[str, Any]]:
+        runtime = get_runtime()
+        return [_sanitize_session_item(item) for item in runtime.sessions.list_sessions()]
+
+    @application.delete(
+        f"/{API_VERSION}/auth/sessions/{{session_id}}",
+        response_model=SessionRevokedOut,
+    )
+    def revoke_session(
+        session_id: str,
+        _session: dict[str, Any] = auth_dep,
+    ) -> dict[str, Any]:
+        runtime = get_runtime()
+        revoked = runtime.sessions.revoke_session(session_id)
+        if revoked is False:
+            raise DestiladorError(
+                ErrorCode.NOT_FOUND,
+                "Sessão não encontrada.",
+                status_code=404,
+            )
+        return {"id": session_id, "revoked": True}
+
+    # ---- Pareamento Android ----
+    @application.post(
+        f"/{API_VERSION}/auth/pairing/code",
+        response_model=PairingCodeOut,
+        status_code=201,
+    )
+    def create_pairing_code(
+        payload: PairingCodeCreateIn | None = None,
+        _session: dict[str, Any] = auth_dep,
+    ) -> dict[str, Any]:
+        runtime = get_runtime()
+        ttl_seconds = payload.ttl_seconds if payload is not None else 300
+        created = runtime.sessions.create_pairing_code(ttl_seconds=ttl_seconds)
+        return _as_dict(created)
+
+    @application.post(
+        f"/{API_VERSION}/auth/pairing/exchange",
+        response_model=SessionCreatedOut,
+        status_code=201,
+    )
+    def exchange_pairing_code(payload: PairingExchangeIn) -> dict[str, Any]:
+        runtime = get_runtime()
+        created = runtime.sessions.exchange_pairing_code(
+            code=payload.code,
+            device_name=payload.device_name,
+        )
+        if not created:
+            raise DestiladorError(
+                ErrorCode.UNAUTHORIZED,
+                "Código de pareamento inválido, expirado ou já utilizado.",
+                status_code=401,
+            )
+        return _as_dict(created)
+
+    # ---- Settings (somente não secretas) ----
+    @application.get(
+        f"/{API_VERSION}/settings",
+        response_model=SettingsOut,
+    )
+    def get_settings(
+        _session: dict[str, Any] = auth_dep,
+    ) -> dict[str, Any]:
+        runtime = get_runtime()
+        return _as_dict(runtime.settings.get_settings())
+
+    @application.patch(
+        f"/{API_VERSION}/settings",
+        response_model=SettingsOut,
+    )
+    def patch_settings(
+        payload: SettingsPatch,
+        _session: dict[str, Any] = auth_dep,
+    ) -> dict[str, Any]:
+        updates = payload.model_dump(exclude_none=True)
+        for key in updates:
+            if is_sensitive_key(key):
+                raise DestiladorError(
+                    ErrorCode.VALIDATION_ERROR,
+                    f"Chave secreta não permitida em settings: {key}.",
+                    status_code=422,
+                )
+        runtime = get_runtime()
+        updated = runtime.settings.patch_settings(updates)
+        return _as_dict(updated)
+
+    # ---- Lentes ----
+    @application.get(
+        f"/{API_VERSION}/lenses",
+        response_model=list[LensOut],
+    )
+    def list_lenses(
+        _session: dict[str, Any] = auth_dep,
+    ) -> list[dict[str, Any]]:
+        runtime = get_runtime()
+        return [_as_dict(item) for item in runtime.lenses.list_lenses()]
+
+    @application.post(
+        f"/{API_VERSION}/lenses",
+        response_model=LensOut,
+        status_code=201,
+    )
+    def create_lens(
+        payload: LensCreateIn,
+        _session: dict[str, Any] = auth_dep,
+    ) -> dict[str, Any]:
+        runtime = get_runtime()
+        created = runtime.lenses.create_custom_lens(
+            key=payload.key,
+            title=payload.title,
+            description=payload.description,
+            prompt=payload.prompt,
+            output_schema_version=payload.output_schema_version,
+        )
+        return _as_dict(created)
+
+    # ---- Fontes ----
+    @application.get(
+        f"/{API_VERSION}/sources",
+        response_model=SourceListOut,
+    )
+    def list_sources(
+        limit: int = Query(default=20, ge=1, le=100),
+        cursor: str | None = Query(default=None),
+        status: str | None = Query(default=None),
+        q: str | None = Query(default=None),
+        language: str | None = Query(default=None),
+        _session: dict[str, Any] = auth_dep,
+    ) -> dict[str, Any]:
+        runtime = get_runtime()
+        raw = runtime.sources.list_sources(
+            limit=limit,
+            cursor=cursor,
+            status=status,
+            q=q,
+            language=language,
+        )
+        items, next_cursor = _extract_source_list(raw)
+        return {"items": items, "next_cursor": next_cursor}
+
+    @application.get(
+        f"/{API_VERSION}/sources/{{source_id}}",
+        response_model=SourceOut,
+    )
+    def get_source(
+        source_id: str,
+        _session: dict[str, Any] = auth_dep,
+    ) -> dict[str, Any]:
+        runtime = get_runtime()
+        source = runtime.sources.get_source(source_id)
+        if not source:
+            raise DestiladorError(
+                ErrorCode.NOT_FOUND,
+                "Fonte não encontrada.",
+                status_code=404,
+            )
+        return _as_dict(source)
+
+    @application.delete(
+        f"/{API_VERSION}/sources/{{source_id}}",
+        response_model=SourceDeleteOut,
+        status_code=202,
+    )
+    def delete_source(
+        source_id: str,
+        _session: dict[str, Any] = auth_dep,
+    ) -> dict[str, Any]:
+        runtime = get_runtime()
+        deleted = runtime.sources.soft_delete_source(source_id)
+        if deleted is False:
+            raise DestiladorError(
+                ErrorCode.NOT_FOUND,
+                "Fonte não encontrada.",
+                status_code=404,
+            )
+        return {"id": source_id, "status": "deletion_queued"}
+
+    # ---- Notas pessoais ----
+    @application.get(
+        f"/{API_VERSION}/sources/{{source_id}}/notes",
+        response_model=list[NoteOut],
+    )
+    def list_notes(
+        source_id: str,
+        _session: dict[str, Any] = auth_dep,
+    ) -> list[dict[str, Any]]:
+        runtime = get_runtime()
+        source = runtime.sources.get_source(source_id)
+        if not source:
+            raise DestiladorError(
+                ErrorCode.NOT_FOUND,
+                "Fonte não encontrada.",
+                status_code=404,
+            )
+        return [_as_dict(item) for item in runtime.notes.list_notes(source_id)]
+
+    @application.post(
+        f"/{API_VERSION}/sources/{{source_id}}/notes",
+        response_model=NoteOut,
+        status_code=201,
+    )
+    def create_note(
+        source_id: str,
+        payload: NoteCreate,
+        _session: dict[str, Any] = auth_dep,
+    ) -> dict[str, Any]:
+        runtime = get_runtime()
+        source = runtime.sources.get_source(source_id)
+        if not source:
+            raise DestiladorError(
+                ErrorCode.NOT_FOUND,
+                "Fonte não encontrada.",
+                status_code=404,
+            )
+        created = runtime.notes.create_note(
+            source_id=source_id,
+            note=payload.note,
+            insight_id=payload.insight_id,
+        )
+        return _as_dict(created)
+
+    @application.delete(
+        f"/{API_VERSION}/notes/{{note_id}}",
+        response_model=NoteDeleteOut,
+    )
+    def delete_note(
+        note_id: str,
+        _session: dict[str, Any] = auth_dep,
+    ) -> dict[str, Any]:
+        runtime = get_runtime()
+        deleted = runtime.notes.delete_note(note_id)
+        if deleted is False:
+            raise DestiladorError(
+                ErrorCode.NOT_FOUND,
+                "Nota não encontrada.",
+                status_code=404,
+            )
+        return {"id": note_id, "deleted": True}
+
+    # ---- Backups e restore em staging ----
+    @application.post(
+        f"/{API_VERSION}/backups",
+        response_model=BackupOut,
+        status_code=201,
+    )
+    def create_backup(
+        _session: dict[str, Any] = auth_dep,
+    ) -> dict[str, Any]:
+        runtime = get_runtime()
+        raw = runtime.db.backup(runtime.config.backups_dir)
+        return _build_backup_response(raw)
+
+    @application.post(
+        f"/{API_VERSION}/backups/restore",
+        response_model=BackupRestoreOut,
+    )
+    def restore_backup(
+        payload: BackupRestoreIn,
+        _session: dict[str, Any] = auth_dep,
+    ) -> dict[str, Any]:
+        safe_name = _validate_safe_backup_filename(payload.filename)
+        runtime = get_runtime()
+        backups_root = runtime.config.backups_dir.resolve()
+        candidate = (backups_root / safe_name).resolve()
+
+        if candidate.parent != backups_root:
+            raise DestiladorError(
+                ErrorCode.VALIDATION_ERROR,
+                "Nome de arquivo de backup inválido.",
+                status_code=400,
+            )
+        if not candidate.exists() or not candidate.is_file():
+            raise DestiladorError(
+                ErrorCode.NOT_FOUND,
+                "Backup não encontrado.",
+                status_code=404,
+            )
+
+        raw = _strip_absolute_paths(
+            _as_dict(
+                runtime.db.restore_from_staging(
+                    candidate,
+                    expected_sha256=payload.expected_sha256,
+                )
+            )
+        )
+        return {
+            "status": str(raw.get("status", "restored")),
+            "filename": safe_name,
+            "integrity_check": raw.get("integrity_check"),
+            "sha256": raw.get("db_sha256") or raw.get("sha256"),
+        }
 
     return application
 
