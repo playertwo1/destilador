@@ -1,0 +1,10 @@
+WEBVTT
+
+00:00:00.500 --> 00:00:07.800
+SQLite with write-ahead logging enables concurrent reads safely.
+
+00:00:08.600 --> 00:00:16.250
+Full-text search in FTS5 uses the BM25 ranking function.
+
+00:00:17.050 --> 00:00:25.100
+Reciprocal rank fusion combines lexical BM25 scores without leaking deleted items.

@@ -1,0 +1,56 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Caches e testes
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Ambiente e segredos
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# Bancos SQLite e dados locais
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+data/
+models/
+
+# Ferramentas locais / orquestração
+.t3-swarm/
+.vscode/
+.idea/
+
+# Flutter / cliente (preparado para PR-07)
+apps/client/.dart_tool/
+apps/client/build/
+apps/client/.flutter-plugins*
+
+# Sistema operacional
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Preservar expressamente artefatos de especificação e fixtures públicas
+!fonte/
+!fonte/**
+!visual/
+!visual/**
+!tests/fixtures/
+!tests/fixtures/**

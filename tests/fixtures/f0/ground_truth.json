@@ -1,0 +1,127 @@
+{
+    "schema_version":  "1.0",
+    "corpus_id":  "destilador-f0-synthetic",
+    "license":  "synthetic-local-sapi",
+    "created_at":  "2026-12-24T22:56:58.9213741-03:00",
+    "generator":  "Windows SAPI System.Speech.Synthesis.SpeechSynthesizer + ffmpeg",
+    "notes":  "Corpus sintético autorizado para ensaio F0 / PR-01. Preserva silêncios reais (3s inicial e 4s central em pt_silencio_fronteira.mp3).",
+    "media":  [
+                  {
+                      "id":  "pt_tecnica",
+                      "file":  "pt_tecnica.mp3",
+                      "title":  "Validação de schema e execução de testes (PT-BR)",
+                      "language":  "pt",
+                      "voice":  "Microsoft Maria Desktop",
+                      "license":  "synthetic-local-sapi",
+                      "rights_note":  "Gerado localmente via Windows SAPI SpeechSynthesizer; 100% livre de direitos de terceiros.",
+                      "duration_ms":  30721,
+                      "expected_timeline_ms":  30720,
+                      "segments":  [
+                                       {
+                                           "segment_id":  "pt_tecnica_gt_1",
+                                           "index":  1,
+                                           "start_ms":  500,
+                                           "end_ms":  10355,
+                                           "text":  "Antes de executar qualquer ferramenta externa, o sistema deve validar todos os argumentos contra o esquema Pydantic."
+                                       },
+                                       {
+                                           "segment_id":  "pt_tecnica_gt_2",
+                                           "index":  2,
+                                           "start_ms":  11155,
+                                           "end_ms":  20280,
+                                           "text":  "Para rodar a bateria de testes unitários no repositório, execute o comando literal pytest -q no terminal."
+                                       },
+                                       {
+                                           "segment_id":  "pt_tecnica_gt_3",
+                                           "index":  3,
+                                           "start_ms":  21080,
+                                           "end_ms":  30220,
+                                           "text":  "Cada conclusão técnica precisa citar o identificador exato do segmento de transcrição como prova auditável."
+                                       }
+                                   ],
+                      "questions":  [
+                                        "O que o sistema deve fazer antes de executar qualquer ferramenta externa?",
+                                        "Qual comando literal é mencionado para rodar os testes unitários?",
+                                        "O que cada conclusão técnica precisa citar como prova auditável?"
+                                    ]
+                  },
+                  {
+                      "id":  "en_architecture",
+                      "file":  "en_architecture.mp3",
+                      "title":  "SQLite WAL, FTS5 BM25 and Reciprocal Rank Fusion (EN)",
+                      "language":  "en",
+                      "voice":  "Microsoft David Desktop",
+                      "license":  "synthetic-local-sapi",
+                      "rights_note":  "Gerado localmente via Windows SAPI SpeechSynthesizer; 100% livre de direitos de terceiros.",
+                      "duration_ms":  25664,
+                      "expected_timeline_ms":  25664,
+                      "segments":  [
+                                       {
+                                           "segment_id":  "en_architecture_gt_1",
+                                           "index":  1,
+                                           "start_ms":  500,
+                                           "end_ms":  7233,
+                                           "text":  "SQLite with write-ahead logging enables concurrent reads while a single writer commits transactions safely."
+                                       },
+                                       {
+                                           "segment_id":  "en_architecture_gt_2",
+                                           "index":  2,
+                                           "start_ms":  8033,
+                                           "end_ms":  16206,
+                                           "text":  "Full-text search in FTS5 uses the BM25 ranking function to retrieve relevant transcript segments quickly."
+                                       },
+                                       {
+                                           "segment_id":  "en_architecture_gt_3",
+                                           "index":  3,
+                                           "start_ms":  17006,
+                                           "end_ms":  25164,
+                                           "text":  "Reciprocal rank fusion combines lexical BM25 scores with optional vector similarity without leaking deleted items."
+                                       }
+                                   ],
+                      "questions":  [
+                                        "What does SQLite write-ahead logging enable for concurrent readers and writers?",
+                                        "Which ranking function does FTS5 use to retrieve transcript segments?",
+                                        "How does reciprocal rank fusion handle deleted items?"
+                                    ]
+                  },
+                  {
+                      "id":  "pt_silencio_fronteira",
+                      "file":  "pt_silencio_fronteira.mp3",
+                      "title":  "Preservação de silêncio inicial e pausa central (PT-BR)",
+                      "language":  "pt",
+                      "voice":  "Microsoft Maria Desktop",
+                      "license":  "synthetic-local-sapi",
+                      "rights_note":  "Gerado localmente via Windows SAPI SpeechSynthesizer; 100% livre de direitos de terceiros.",
+                      "duration_ms":  38878,
+                      "expected_timeline_ms":  38879,
+                      "segments":  [
+                                       {
+                                           "segment_id":  "pt_silencio_fronteira_gt_1",
+                                           "index":  1,
+                                           "start_ms":  3000,
+                                           "end_ms":  13762,
+                                           "text":  "Este áudio de teste começa com exatamente três segundos de silêncio absoluto para validar a preservação do deslocamento temporal."
+                                       },
+                                       {
+                                           "segment_id":  "pt_silencio_fronteira_gt_2",
+                                           "index":  2,
+                                           "start_ms":  17762,
+                                           "end_ms":  28242,
+                                           "text":  "Após quatro segundos de pausa no meio do arquivo, o segundo segmento deve manter o carimbo de tempo real do arquivo original."
+                                       },
+                                       {
+                                           "segment_id":  "pt_silencio_fronteira_gt_3",
+                                           "index":  3,
+                                           "start_ms":  29042,
+                                           "end_ms":  37879,
+                                           "text":  "Se o normalizador remover silêncios fisicamente, o salto no reprodutor de áudio vai ficar desalinhado."
+                                       }
+                                   ],
+                      "questions":  [
+                                        "Quantos segundos de silêncio existem no início do arquivo?",
+                                        "Qual o tamanho da pausa no meio do arquivo?",
+                                        "O que acontece se o normalizador remover silêncios fisicamente?"
+                                    ]
+                  }
+              ]
+}

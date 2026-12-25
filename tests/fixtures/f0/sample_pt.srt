@@ -1,0 +1,11 @@
+1
+00:00:03,000 --> 00:00:11,450
+Este áudio de teste começa com exatamente três segundos de silêncio absoluto.
+
+2
+00:00:15,450 --> 00:00:24,200
+Após quatro segundos de pausa no meio do arquivo, o deslocamento real é preservado.
+
+3
+00:00:25,000 --> 00:00:33,800
+Execute pytest -q para validar a bateria de testes unitários no terminal.

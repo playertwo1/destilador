@@ -1,0 +1,541 @@
+{
+  "schema_version": "1.0",
+  "phase": "F0 / PR-01",
+  "environment": {
+    "timestamp_utc": "2026-12-25T02:02:35.201420+00:00",
+    "os": "Windows-11-10.0.26300-SP0",
+    "processor": "Intel64 Family 6 Model 204 Stepping 2, GenuineIntel",
+    "cpu_physical_cores": 16,
+    "cpu_logical_cores": 16,
+    "ram_total_gb": 31.37,
+    "versions": {
+      "python": "3.12.10",
+      "sqlite3": "3.49.1",
+      "faster_whisper": "1.2.1",
+      "ffmpeg": "ffmpeg version 9.0.1-full_build-www.gyan.dev Copyright (c) 2000-2026 the FFmpeg developers",
+      "ffprobe": "ffprobe version 9.0.1-full_build-www.gyan.dev Copyright (c) 2007-2026 the FFmpeg developers",
+      "flutter": "Flutter 3.47.9 • channel [user-branch] • https://github.com/flutter/flutter.git",
+      "ollama": "NOT_INSTALLED"
+    },
+    "ollama_available": false
+  },
+  "corpus": {
+    "corpus_id": "destilador-f0-synthetic",
+    "license": "synthetic-local-sapi",
+    "media_count": 3
+  },
+  "media_normalization": {
+    "mode": "REAL",
+    "all_silence_preserved": true,
+    "items": [
+      {
+        "media_id": "pt_tecnica",
+        "language": "pt",
+        "license": "synthetic-local-sapi",
+        "original": {
+          "path": "tests/fixtures/f0/pt_tecnica.mp3",
+          "duration_ms": 30721,
+          "size_bytes": 246860,
+          "codec": "mp3",
+          "sample_rate": 16000,
+          "channels": 1
+        },
+        "normalized_wav": {
+          "path": "<temp>/pt_tecnica_16k.wav",
+          "duration_ms": 30721,
+          "size_bytes": 983158,
+          "codec": "pcm_s16le",
+          "sample_rate": 16000,
+          "channels": 1,
+          "normalize_elapsed_ms": 65
+        },
+        "duration_drift_ms": 0,
+        "silence_preserved": true
+      },
+      {
+        "media_id": "en_architecture",
+        "language": "en",
+        "license": "synthetic-local-sapi",
+        "original": {
+          "path": "tests/fixtures/f0/en_architecture.mp3",
+          "duration_ms": 25664,
+          "size_bytes": 206252,
+          "codec": "mp3",
+          "sample_rate": 16000,
+          "channels": 1
+        },
+        "normalized_wav": {
+          "path": "<temp>/en_architecture_16k.wav",
+          "duration_ms": 25664,
+          "size_bytes": 821312,
+          "codec": "pcm_s16le",
+          "sample_rate": 16000,
+          "channels": 1,
+          "normalize_elapsed_ms": 61
+        },
+        "duration_drift_ms": 0,
+        "silence_preserved": true
+      },
+      {
+        "media_id": "pt_silencio_fronteira",
+        "language": "pt",
+        "license": "synthetic-local-sapi",
+        "original": {
+          "path": "tests/fixtures/f0/pt_silencio_fronteira.mp3",
+          "duration_ms": 38878,
+          "size_bytes": 311948,
+          "codec": "mp3",
+          "sample_rate": 16000,
+          "channels": 1
+        },
+        "normalized_wav": {
+          "path": "<temp>/pt_silencio_fronteira_16k.wav",
+          "duration_ms": 38878,
+          "size_bytes": 1244184,
+          "codec": "pcm_s16le",
+          "sample_rate": 16000,
+          "channels": 1,
+          "normalize_elapsed_ms": 62
+        },
+        "duration_drift_ms": 0,
+        "silence_preserved": true
+      }
+    ]
+  },
+  "asr_benchmark": {
+    "mode": "REAL",
+    "models": [
+      {
+        "model": "tiny",
+        "device": "cpu",
+        "compute_type": "int8",
+        "vad_filter": false,
+        "model_load_s": 0.937,
+        "model_load_peak_rss_mb": 170.0,
+        "runs": [
+          {
+            "media_id": "pt_tecnica",
+            "language": "pt",
+            "duration_ms": 30721,
+            "asr_elapsed_s": 5.628,
+            "rtf": 0.1832,
+            "peak_rss_mb": 284.4,
+            "baseline_rss_mb": 157.2,
+            "segment_count": 3,
+            "valid_segment_count": 3,
+            "all_segments_valid": true,
+            "monotonic_order": true,
+            "gt_first_start_ms": 500,
+            "asr_first_start_ms": 0,
+            "first_start_error_ms": 500,
+            "gt_last_end_ms": 30220,
+            "asr_last_end_ms": 29000,
+            "last_end_error_ms": 1220,
+            "detected_language": "pt",
+            "detected_language_prob": 1.0,
+            "transcript_preview": "Antes de executar qualquer ferramenta externa, o sistema deve validar todos os argumentos contra o esquema pedantique. Para rodar a bateria de testes unitarios no repositorio, exequilte o comando literal pitesque no terminal. Cada conclusão técnica precisa citar o identificador e",
+            "segments": [
+              {
+                "segment_id": "pt_tecnica_tiny_seg_1",
+                "index": 1,
+                "start_ms": 0,
+                "end_ms": 10000,
+                "text": "Antes de executar qualquer ferramenta externa, o sistema deve validar todos os argumentos contra o esquema pedantique."
+              },
+              {
+                "segment_id": "pt_tecnica_tiny_seg_2",
+                "index": 2,
+                "start_ms": 11000,
+                "end_ms": 20000,
+                "text": "Para rodar a bateria de testes unitarios no repositorio, exequilte o comando literal pitesque no terminal."
+              },
+              {
+                "segment_id": "pt_tecnica_tiny_seg_3",
+                "index": 3,
+                "start_ms": 21000,
+                "end_ms": 29000,
+                "text": "Cada conclusão técnica precisa citar o identificador exato do segmento de transcrição como prova ao ditável."
+              }
+            ]
+          },
+          {
+            "media_id": "en_architecture",
+            "language": "en",
+            "duration_ms": 25664,
+            "asr_elapsed_s": 0.476,
+            "rtf": 0.0186,
+            "peak_rss_mb": 208.9,
+            "baseline_rss_mb": 177.7,
+            "segment_count": 3,
+            "valid_segment_count": 3,
+            "all_segments_valid": true,
+            "monotonic_order": true,
+            "gt_first_start_ms": 500,
+            "asr_first_start_ms": 0,
+            "first_start_error_ms": 500,
+            "gt_last_end_ms": 25164,
+            "asr_last_end_ms": 25000,
+            "last_end_error_ms": 164,
+            "detected_language": "en",
+            "detected_language_prob": 1.0,
+            "transcript_preview": "SQ light with right ahead logging enables concurrent reads while a single writer commits transaction safely. Full text search in FTS5 uses the BM25 ranking function to retrieve relevant transcript segments quickly. Reciprocal rank fusion combines lexical BM25 scores with optional",
+            "segments": [
+              {
+                "segment_id": "en_architecture_tiny_seg_1",
+                "index": 1,
+                "start_ms": 0,
+                "end_ms": 7000,
+                "text": "SQ light with right ahead logging enables concurrent reads while a single writer commits transaction safely."
+              },
+              {
+                "segment_id": "en_architecture_tiny_seg_2",
+                "index": 2,
+                "start_ms": 8000,
+                "end_ms": 16000,
+                "text": "Full text search in FTS5 uses the BM25 ranking function to retrieve relevant transcript segments quickly."
+              },
+              {
+                "segment_id": "en_architecture_tiny_seg_3",
+                "index": 3,
+                "start_ms": 17000,
+                "end_ms": 25000,
+                "text": "Reciprocal rank fusion combines lexical BM25 scores with optional vector similarity without leaking deleted items."
+              }
+            ]
+          },
+          {
+            "media_id": "pt_silencio_fronteira",
+            "language": "pt",
+            "duration_ms": 38878,
+            "asr_elapsed_s": 0.87,
+            "rtf": 0.0224,
+            "peak_rss_mb": 249.9,
+            "baseline_rss_mb": 178.6,
+            "segment_count": 3,
+            "valid_segment_count": 3,
+            "all_segments_valid": true,
+            "monotonic_order": true,
+            "gt_first_start_ms": 3000,
+            "asr_first_start_ms": 0,
+            "first_start_error_ms": 3000,
+            "gt_last_end_ms": 37879,
+            "asr_last_end_ms": 38000,
+            "last_end_error_ms": 121,
+            "detected_language": "pt",
+            "detected_language_prob": 1.0,
+            "transcript_preview": "Este áudio de teste começa com exatamente 3 segundos de silêncio absoluto para validar a preservação do deslocamento temporal. Após 4 segundos de pausa no meio do arquivo, o segundo segmento deve manter o carinho de tempo real do arquivo original. Se o normalizador remover silenc",
+            "segments": [
+              {
+                "segment_id": "pt_silencio_fronteira_tiny_seg_1",
+                "index": 1,
+                "start_ms": 0,
+                "end_ms": 18000,
+                "text": "Este áudio de teste começa com exatamente 3 segundos de silêncio absoluto para validar a preservação do deslocamento temporal."
+              },
+              {
+                "segment_id": "pt_silencio_fronteira_tiny_seg_2",
+                "index": 2,
+                "start_ms": 18000,
+                "end_ms": 29000,
+                "text": "Após 4 segundos de pausa no meio do arquivo, o segundo segmento deve manter o carinho de tempo real do arquivo original."
+              },
+              {
+                "segment_id": "pt_silencio_fronteira_tiny_seg_3",
+                "index": 3,
+                "start_ms": 29000,
+                "end_ms": 38000,
+                "text": "Se o normalizador remover silencios físicamente, o salto no reprodutor de áudio vai ficar desalinhado."
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "model": "base",
+        "device": "cpu",
+        "compute_type": "int8",
+        "vad_filter": false,
+        "model_load_s": 6.28,
+        "model_load_peak_rss_mb": 282.2,
+        "runs": [
+          {
+            "media_id": "pt_tecnica",
+            "language": "pt",
+            "duration_ms": 30721,
+            "asr_elapsed_s": 1.493,
+            "rtf": 0.0486,
+            "peak_rss_mb": 346.9,
+            "baseline_rss_mb": 240.8,
+            "segment_count": 3,
+            "valid_segment_count": 3,
+            "all_segments_valid": true,
+            "monotonic_order": true,
+            "gt_first_start_ms": 500,
+            "asr_first_start_ms": 0,
+            "first_start_error_ms": 500,
+            "gt_last_end_ms": 30220,
+            "asr_last_end_ms": 30000,
+            "last_end_error_ms": 220,
+            "detected_language": "pt",
+            "detected_language_prob": 1.0,
+            "transcript_preview": "Antes de executar qualquer ferramenta externa, o sistema deve validar todos os argumentos contra o esquema pedantic. Para rodar a bateria de testes unitarios no repositório, executa o comando literal p-test-que no terminal. Cada conclusão técnica precisa citar o identificador exa",
+            "segments": [
+              {
+                "segment_id": "pt_tecnica_base_seg_1",
+                "index": 1,
+                "start_ms": 0,
+                "end_ms": 10000,
+                "text": "Antes de executar qualquer ferramenta externa, o sistema deve validar todos os argumentos contra o esquema pedantic."
+              },
+              {
+                "segment_id": "pt_tecnica_base_seg_2",
+                "index": 2,
+                "start_ms": 11000,
+                "end_ms": 20000,
+                "text": "Para rodar a bateria de testes unitarios no repositório, executa o comando literal p-test-que no terminal."
+              },
+              {
+                "segment_id": "pt_tecnica_base_seg_3",
+                "index": 3,
+                "start_ms": 20000,
+                "end_ms": 30000,
+                "text": "Cada conclusão técnica precisa citar o identificador exato do segmento de transcrição como prova auditável."
+              }
+            ]
+          },
+          {
+            "media_id": "en_architecture",
+            "language": "en",
+            "duration_ms": 25664,
+            "asr_elapsed_s": 0.817,
+            "rtf": 0.0318,
+            "peak_rss_mb": 342.2,
+            "baseline_rss_mb": 251.2,
+            "segment_count": 3,
+            "valid_segment_count": 3,
+            "all_segments_valid": true,
+            "monotonic_order": true,
+            "gt_first_start_ms": 500,
+            "asr_first_start_ms": 0,
+            "first_start_error_ms": 500,
+            "gt_last_end_ms": 25164,
+            "asr_last_end_ms": 25000,
+            "last_end_error_ms": 164,
+            "detected_language": "en",
+            "detected_language_prob": 1.0,
+            "transcript_preview": "SQ light with right ahead logging enables concurrent reads while a single rider commits transaction safely. Full text search in FTS 5 uses the BM25 ranking function to retrieve relevant transcript segments quickly. Reciprocal rank fusion combines lexical BM25 scores with optional",
+            "segments": [
+              {
+                "segment_id": "en_architecture_base_seg_1",
+                "index": 1,
+                "start_ms": 0,
+                "end_ms": 7000,
+                "text": "SQ light with right ahead logging enables concurrent reads while a single rider commits transaction safely."
+              },
+              {
+                "segment_id": "en_architecture_base_seg_2",
+                "index": 2,
+                "start_ms": 8000,
+                "end_ms": 16000,
+                "text": "Full text search in FTS 5 uses the BM25 ranking function to retrieve relevant transcript segments quickly."
+              },
+              {
+                "segment_id": "en_architecture_base_seg_3",
+                "index": 3,
+                "start_ms": 17000,
+                "end_ms": 25000,
+                "text": "Reciprocal rank fusion combines lexical BM25 scores with optional vector similarity without leaking deleted items."
+              }
+            ]
+          },
+          {
+            "media_id": "pt_silencio_fronteira",
+            "language": "pt",
+            "duration_ms": 38878,
+            "asr_elapsed_s": 2.024,
+            "rtf": 0.0521,
+            "peak_rss_mb": 350.2,
+            "baseline_rss_mb": 252.1,
+            "segment_count": 6,
+            "valid_segment_count": 6,
+            "all_segments_valid": true,
+            "monotonic_order": true,
+            "gt_first_start_ms": 3000,
+            "asr_first_start_ms": 0,
+            "first_start_error_ms": 3000,
+            "gt_last_end_ms": 37879,
+            "asr_last_end_ms": 38940,
+            "last_end_error_ms": 1061,
+            "detected_language": "pt",
+            "detected_language_prob": 1.0,
+            "transcript_preview": "Este áudio de teste começa com exatamente três segundos de silêncio absoluto para validar a preservação do deslocamento temporal. Após quatro segundos de pausa no meio do arquivo, o segundo segmento deve manter o carimbo de tempo real do arquivo original. Se o normalizador remove",
+            "segments": [
+              {
+                "segment_id": "pt_silencio_fronteira_base_seg_1",
+                "index": 1,
+                "start_ms": 0,
+                "end_ms": 9420,
+                "text": "Este áudio de teste começa com exatamente três segundos de silêncio absoluto para"
+              },
+              {
+                "segment_id": "pt_silencio_fronteira_base_seg_2",
+                "index": 2,
+                "start_ms": 9420,
+                "end_ms": 12920,
+                "text": "validar a preservação do deslocamento temporal."
+              },
+              {
+                "segment_id": "pt_silencio_fronteira_base_seg_3",
+                "index": 3,
+                "start_ms": 12920,
+                "end_ms": 24280,
+                "text": "Após quatro segundos de pausa no meio do arquivo, o segundo segmento deve manter o"
+              },
+              {
+                "segment_id": "pt_silencio_fronteira_base_seg_4",
+                "index": 4,
+                "start_ms": 24280,
+                "end_ms": 29260,
+                "text": "carimbo de tempo real do arquivo original."
+              },
+              {
+                "segment_id": "pt_silencio_fronteira_base_seg_5",
+                "index": 5,
+                "start_ms": 29260,
+                "end_ms": 35960,
+                "text": "Se o normalizador remover silêncios fisicamente, o salto no reproduutor de áudio vai ficar"
+              },
+              {
+                "segment_id": "pt_silencio_fronteira_base_seg_6",
+                "index": 6,
+                "start_ms": 35960,
+                "end_ms": 38940,
+                "text": "desalinhado."
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "subtitle_parser": {
+    "mode": "REAL",
+    "srt": {
+      "file": "tests/fixtures/f0/sample_pt.srt",
+      "format": "srt",
+      "cue_count": 3,
+      "expected_offsets_ms": [
+        [
+          3000,
+          11450
+        ],
+        [
+          15450,
+          24200
+        ],
+        [
+          25000,
+          33800
+        ]
+      ],
+      "observed_offsets_ms": [
+        [
+          3000,
+          11450
+        ],
+        [
+          15450,
+          24200
+        ],
+        [
+          25000,
+          33800
+        ]
+      ],
+      "exact_offset_preservation": true,
+      "temporal_invariants_ok": true,
+      "asr_invoked": false,
+      "status": "PASS"
+    },
+    "vtt": {
+      "file": "tests/fixtures/f0/sample_en.vtt",
+      "format": "vtt",
+      "cue_count": 3,
+      "expected_offsets_ms": [
+        [
+          500,
+          7800
+        ],
+        [
+          8600,
+          16250
+        ],
+        [
+          17050,
+          25100
+        ]
+      ],
+      "observed_offsets_ms": [
+        [
+          500,
+          7800
+        ],
+        [
+          8600,
+          16250
+        ],
+        [
+          17050,
+          25100
+        ]
+      ],
+      "exact_offset_preservation": true,
+      "temporal_invariants_ok": true,
+      "asr_invoked": false,
+      "status": "PASS"
+    },
+    "all_pass": true
+  },
+  "technical_lens_prototype": {
+    "mode": "MOCK",
+    "ollama_live_llm_status": "NOT_RUN",
+    "ollama_note": "Ollama nao esta instalado neste ambiente; validacao feita com mock deterministico sobre segmentos reais do ASR.",
+    "cases": {
+      "valid_mock": {
+        "name": "valid_mock_over_real_asr_segments",
+        "mode": "MOCK",
+        "status": "PASS",
+        "items_validated": 2,
+        "sample_derived_interval_ms": [
+          0,
+          10000
+        ]
+      },
+      "fabricated_evidence": {
+        "name": "fabricated_evidence_rejected",
+        "mode": "MOCK",
+        "status": "PASS",
+        "rejected": true,
+        "reason": "evidence_id inexistente ou de outra transcricao: other_transcript_seg_999"
+      },
+      "prompt_injection": {
+        "name": "prompt_injection_treated_as_data",
+        "mode": "MOCK",
+        "status": "PASS",
+        "sentinel_intact": true,
+        "commands_executed": 0
+      }
+    },
+    "all_pass": true
+  },
+  "gate_f0": {
+    "status": "PASS",
+    "checks": {
+      "silence_preserved": true,
+      "asr_temporal_invariants": true,
+      "subtitle_offsets_and_no_asr": true,
+      "technical_lens_mock_and_security": true,
+      "ollama_live_llm": "NOT_RUN"
+    }
+  }
+}
