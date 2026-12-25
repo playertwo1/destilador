@@ -13,6 +13,7 @@ from packages.domain.models import new_uuid, utc_now_iso
 from packages.domain.proof import derive_precision, format_ms_range
 from packages.providers.llm import LlmAdapter
 from packages.storage.db import Database
+from packages.storage.repositories import resolve_group_scope
 
 _STOPWORDS_PT_EN: frozenset[str] = frozenset(
     {
@@ -332,34 +333,44 @@ def _escape_fts_token(token: str) -> str:
     return f'"{escaped}"'
 
 
-def _resolve_active_scope(db: Database, scope_source_ids: list[str] | None) -> list[str]:
-    """Resolve lista de source_ids ativos (`deleted_at IS NULL`) dentro do escopo."""
+def _resolve_active_scope_with_metadata(
+    db: Database,
+    scope_source_ids: list[str] | None,
+    *,
+    collection_id: str | None = None,
+    tag_ids: list[str] | None = None,
+) -> tuple[list[str], dict[str, Any]]:
+    """Resolve source_ids ativos (`deleted_at IS NULL`) e metadados do escopo."""
     with db.connect() as conn:
-        if scope_source_ids is None:
+        resolved, metadata = resolve_group_scope(
+            conn,
+            scope_source_ids=scope_source_ids,
+            collection_id=collection_id,
+            tag_ids=tag_ids,
+        )
+        if resolved is None:
             rows = conn.execute(
                 "SELECT id FROM sources WHERE deleted_at IS NULL ORDER BY created_at ASC"
             ).fetchall()
-            return [str(row["id"]) for row in rows]
+            return [str(row["id"]) for row in rows], metadata
+        return resolved, metadata
 
-        deduped: list[str] = []
-        seen: set[str] = set()
-        for sid in scope_source_ids:
-            if isinstance(sid, str):
-                cleaned = sid.strip()
-                if cleaned and cleaned not in seen:
-                    seen.add(cleaned)
-                    deduped.append(cleaned)
 
-        if not deduped:
-            return []
-
-        placeholders = ",".join("?" for _ in deduped)
-        rows = conn.execute(
-            f"SELECT id FROM sources WHERE deleted_at IS NULL AND id IN ({placeholders})",
-            deduped,
-        ).fetchall()
-        active_set = {str(row["id"]) for row in rows}
-        return [sid for sid in deduped if sid in active_set]
+def _resolve_active_scope(
+    db: Database,
+    scope_source_ids: list[str] | None,
+    *,
+    collection_id: str | None = None,
+    tag_ids: list[str] | None = None,
+) -> list[str]:
+    """Resolve lista de source_ids ativos (`deleted_at IS NULL`) dentro do escopo."""
+    active_scope, _ = _resolve_active_scope_with_metadata(
+        db,
+        scope_source_ids,
+        collection_id=collection_id,
+        tag_ids=tag_ids,
+    )
+    return active_scope
 
 
 def _get_scope_languages(db: Database, active_scope: list[str]) -> set[str]:
@@ -649,6 +660,7 @@ def _persist_qna_turn(
     *,
     session_id: str | None,
     scope_source_ids: list[str],
+    scope_metadata: dict[str, Any] | None = None,
     question: str,
     answer: str,
     references: list[dict[str, Any]],
@@ -662,7 +674,12 @@ def _persist_qna_turn(
     )
     user_msg_id = new_uuid()
     assistant_msg_id = new_uuid()
-    scope_json = json.dumps({"source_ids": scope_source_ids}, ensure_ascii=False)
+    scope_payload: dict[str, Any] = {"source_ids": scope_source_ids}
+    if scope_metadata:
+        for key in ("collection_id", "collection_name", "tag_ids", "tag_names"):
+            if key in scope_metadata and scope_metadata[key] is not None:
+                scope_payload[key] = scope_metadata[key]
+    scope_json = json.dumps(scope_payload, ensure_ascii=False)
     refs_json = json.dumps(references, ensure_ascii=False)
 
     with db.connect() as conn:
@@ -713,6 +730,8 @@ def answer_question(
     question: str,
     *,
     scope_source_ids: list[str] | None = None,
+    collection_id: str | None = None,
+    tag_ids: list[str] | None = None,
     session_id: str | None = None,
     llm: LlmAdapter | None = None,
     max_evidences: int = 10,
@@ -727,7 +746,12 @@ def answer_question(
         )
 
     capped_limit = max(1, min(int(max_evidences), 25))
-    active_scope = _resolve_active_scope(db, scope_source_ids)
+    active_scope, scope_metadata = _resolve_active_scope_with_metadata(
+        db,
+        scope_source_ids,
+        collection_id=collection_id,
+        tag_ids=tag_ids,
+    )
 
     raw_hits: list[dict[str, Any]] = []
     search_mode = "lexical"
@@ -939,13 +963,14 @@ def answer_question(
         db,
         session_id=session_id,
         scope_source_ids=active_scope,
+        scope_metadata=scope_metadata,
         question=cleaned_question,
         answer=final_answer,
         references=final_refs,
         model_id=model_id,
     )
 
-    return {
+    response: dict[str, Any] = {
         "session_id": persisted_session_id,
         "message_id": message_id,
         "status": status,
@@ -954,3 +979,8 @@ def answer_question(
         "scope_source_ids": active_scope,
         "search_mode": search_mode,
     }
+    if "collection_id" in scope_metadata:
+        response["collection_id"] = scope_metadata["collection_id"]
+    if "tag_ids" in scope_metadata:
+        response["tag_ids"] = scope_metadata["tag_ids"]
+    return response

@@ -1,6 +1,7 @@
 """Schemas Pydantic v2 e helpers de domínio do Destilador."""
 
 from datetime import UTC, datetime
+from typing import Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -33,6 +34,41 @@ class ErrorEnvelope(BaseModel):
     error: ErrorDetail
 
 
+class CollectionSummaryOut(BaseModel):
+    """Resumo compacto de uma coleção vinculada a uma fonte."""
+
+    id: str
+    name: str
+
+
+class TagSummaryOut(BaseModel):
+    """Resumo compacto de uma tag vinculada a uma fonte."""
+
+    id: str
+    name: str
+
+
+class CollectionOut(BaseModel):
+    """Representação pública de uma coleção salva."""
+
+    id: str
+    name: str
+    description: str = ""
+    source_count: int = 0
+    created_at: str
+    updated_at: str
+
+
+class TagOut(BaseModel):
+    """Representação pública de uma tag leve."""
+
+    id: str
+    name: str
+    source_count: int = 0
+    created_at: str
+    updated_at: str
+
+
 class SourceOut(BaseModel):
     """Representação pública de uma fonte."""
 
@@ -49,6 +85,8 @@ class SourceOut(BaseModel):
     status: str = "ready"
     insights_count: int = 0
     progress: float | None = None
+    collections: list[CollectionSummaryOut] = Field(default_factory=list)
+    tags: list[TagSummaryOut] = Field(default_factory=list)
 
 
 class LensOut(BaseModel):
@@ -123,6 +161,9 @@ class SettingsOut(BaseModel):
     max_duration_minutes: int = 180
     remote_enabled: bool = False
     integrations_enabled: bool = False
+    export_markdown_preset: str = "default"
+    export_include_frontmatter: bool = False
+    export_filename_pattern: str = "title_slug"
     updated_at: str | None = None
 
 
@@ -138,6 +179,9 @@ class SettingsPatch(BaseModel):
     max_duration_minutes: int | None = Field(default=None, ge=1)
     remote_enabled: bool | None = None
     integrations_enabled: bool | None = None
+    export_markdown_preset: Literal["default", "obsidian", "logseq", "minimal"] | None = None
+    export_include_frontmatter: bool | None = None
+    export_filename_pattern: Literal["export_id", "title_slug", "date_title_slug"] | None = None
 
 
 class BackupOut(BaseModel):

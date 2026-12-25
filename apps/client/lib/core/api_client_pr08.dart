@@ -50,6 +50,8 @@ abstract class DestiladorReadingApi {
   Future<SearchResponse> searchLibrary({
     required String query,
     List<String>? scopeSourceIds,
+    String? collectionId,
+    List<String>? tagIds,
     String? language,
     String? lensId,
     String? kind,
@@ -60,6 +62,8 @@ abstract class DestiladorReadingApi {
   Future<QaResponse> askQa({
     required String question,
     List<String>? scopeSourceIds,
+    String? collectionId,
+    List<String>? tagIds,
     String? sessionId,
   });
 
@@ -70,6 +74,9 @@ abstract class DestiladorReadingApi {
     bool includeTranscript = false,
     bool includeTimestamps = true,
     bool includeInsights = true,
+    String? markdownPreset,
+    bool? includeFrontmatter,
+    String? filenamePattern,
   });
 
   Future<List<int>> downloadExportBytes(String exportId);
@@ -465,6 +472,8 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
   Future<SearchResponse> searchLibrary({
     required String query,
     List<String>? scopeSourceIds,
+    String? collectionId,
+    List<String>? tagIds,
     String? language,
     String? lensId,
     String? kind,
@@ -483,6 +492,9 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
       body: <String, dynamic>{
         'query': query,
         'scope_source_ids': ?scopeSourceIds,
+        if (collectionId != null && collectionId.trim().isNotEmpty)
+          'collection_id': collectionId.trim(),
+        if (tagIds != null && tagIds.isNotEmpty) 'tag_ids': tagIds,
         if (filters.isNotEmpty) 'filters': filters,
         'limit': limit,
         'vector_enabled': vectorEnabled,
@@ -502,6 +514,8 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
   Future<QaResponse> askQa({
     required String question,
     List<String>? scopeSourceIds,
+    String? collectionId,
+    List<String>? tagIds,
     String? sessionId,
   }) async {
     final res = await _sendJson(
@@ -510,6 +524,9 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
       body: <String, dynamic>{
         'question': question,
         'scope_source_ids': ?scopeSourceIds,
+        if (collectionId != null && collectionId.trim().isNotEmpty)
+          'collection_id': collectionId.trim(),
+        if (tagIds != null && tagIds.isNotEmpty) 'tag_ids': tagIds,
         if (sessionId != null && sessionId.trim().isNotEmpty)
           'session_id': sessionId.trim(),
       },
@@ -528,6 +545,9 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
     bool includeTranscript = false,
     bool includeTimestamps = true,
     bool includeInsights = true,
+    String? markdownPreset,
+    bool? includeFrontmatter,
+    String? filenamePattern,
   }) async {
     final res = await _sendJson(
       'POST',
@@ -540,6 +560,11 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
         'include_transcript': includeTranscript,
         'include_timestamps': includeTimestamps,
         'include_insights': includeInsights,
+        if (markdownPreset != null && markdownPreset.trim().isNotEmpty)
+          'markdown_preset': markdownPreset.trim(),
+        'include_frontmatter': ?includeFrontmatter,
+        if (filenamePattern != null && filenamePattern.trim().isNotEmpty)
+          'filename_pattern': filenamePattern.trim(),
       },
     );
     if (res is Map<String, dynamic>) {

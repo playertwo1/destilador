@@ -194,6 +194,8 @@ class _HighlightFakeApi implements DestiladorReadingApi {
   Future<SearchResponse> searchLibrary({
     required String query,
     List<String>? scopeSourceIds,
+    String? collectionId,
+    List<String>? tagIds,
     String? language,
     String? lensId,
     String? kind,
@@ -206,6 +208,8 @@ class _HighlightFakeApi implements DestiladorReadingApi {
   Future<QaResponse> askQa({
     required String question,
     List<String>? scopeSourceIds,
+    String? collectionId,
+    List<String>? tagIds,
     String? sessionId,
   }) =>
       throw UnimplementedError();
@@ -218,6 +222,9 @@ class _HighlightFakeApi implements DestiladorReadingApi {
     bool includeTranscript = false,
     bool includeTimestamps = true,
     bool includeInsights = true,
+    String? markdownPreset,
+    bool? includeFrontmatter,
+    String? filenamePattern,
   }) =>
       throw UnimplementedError();
 

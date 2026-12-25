@@ -13,6 +13,8 @@ abstract class DestiladorApiClient {
     String? language,
     String? status,
     String? lens,
+    String? collectionId,
+    String? tag,
   });
 
   Future<void> deleteSource(String sourceId);
@@ -26,6 +28,12 @@ abstract class DestiladorApiClient {
     String? url,
   });
 
+  Future<BatchPreflightResult> preflightBatch({
+    required List<Map<String, dynamic>> items,
+    String language = 'pt-BR',
+    bool permissionConfirmed = false,
+  });
+
   Future<UploadResult> uploadFile({
     required String filePath,
     required String title,
@@ -36,6 +44,14 @@ abstract class DestiladorApiClient {
     String? filename,
   });
 
+  Future<BatchImportResult> uploadFilesBatch({
+    required List<String> filePaths,
+    List<String>? titles,
+    String language = 'pt-BR',
+    bool permissionConfirmed = true,
+    String permissionBasis = 'user_confirmed',
+  });
+
   Future<SourceItem> createUrlSource({
     required String kind,
     required String url,
@@ -43,6 +59,15 @@ abstract class DestiladorApiClient {
     String language = 'pt-BR',
     bool permissionConfirmed = true,
     String permissionBasis = 'user_confirmed',
+  });
+
+  Future<BatchImportResult> createUrlSourcesBatch({
+    required List<Map<String, dynamic>> items,
+    String language = 'pt-BR',
+    bool permissionConfirmed = true,
+    String permissionBasis = 'user_confirmed',
+    int maxEpisodes = 10,
+    bool expandRss = true,
   });
 
   Future<List<LensItem>> listLenses();
@@ -63,6 +88,15 @@ abstract class DestiladorApiClient {
     String? idempotencyKey,
   });
 
+  Future<BatchDistillResult> startDistillBatch({
+    required List<String> sourceIds,
+    List<String> lensIds = const <String>[],
+    String modelProfile = 'local_default',
+    bool reuseTranscript = true,
+    String? objective,
+    String? idempotencyKey,
+  });
+
   Future<JobStatus> getJob(String jobId);
 
   Future<JobStatus> cancelJob(String jobId);
@@ -72,11 +106,52 @@ abstract class DestiladorApiClient {
   Future<String> exchangePairingCode(String code, String deviceName);
 }
 
+/// Contrato opcional de coleções salvas e tags leves.
+abstract class DestiladorCollectionsApi {
+  Future<List<CollectionItem>> listCollections();
+
+  Future<CollectionItem> createCollection({
+    required String name,
+    String description = '',
+  });
+
+  Future<CollectionItem> renameCollection(
+    String collectionId, {
+    required String name,
+    String? description,
+  });
+
+  Future<void> deleteCollection(String collectionId);
+
+  Future<void> attachSourcesToCollection(
+    String collectionId,
+    List<String> sourceIds,
+  );
+
+  Future<void> detachSourcesFromCollection(
+    String collectionId,
+    List<String> sourceIds,
+  );
+
+  Future<List<TagItem>> listTags();
+
+  Future<TagItem> createTag({required String name});
+
+  Future<TagItem> renameTag(String tagId, {required String name});
+
+  Future<void> deleteTag(String tagId);
+
+  Future<void> attachSourcesToTag(String tagId, List<String> sourceIds);
+
+  Future<void> detachSourcesFromTag(String tagId, List<String> sourceIds);
+}
+
 /// Implementação usando `dart:io` `HttpClient` sem dependências extras.
 ///
 /// Autenticação sempre no header `Authorization: Bearer <token>` (nunca em
 /// query string).
-class HttpDestiladorApiClient implements DestiladorApiClient {
+class HttpDestiladorApiClient
+    implements DestiladorApiClient, DestiladorCollectionsApi {
   HttpDestiladorApiClient({
     String baseUrl = 'http://127.0.0.1:8765',
     String? token,
@@ -238,6 +313,8 @@ class HttpDestiladorApiClient implements DestiladorApiClient {
     String? language,
     String? status,
     String? lens,
+    String? collectionId,
+    String? tag,
   }) async {
     const int maxPages = 25;
     const int maxSources = 500;
@@ -253,6 +330,8 @@ class HttpDestiladorApiClient implements DestiladorApiClient {
           'language': language,
           'status': status,
           'lens': lens,
+          'collection_id': collectionId,
+          'tag': tag,
           if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
         },
       );
@@ -316,6 +395,27 @@ class HttpDestiladorApiClient implements DestiladorApiClient {
       return PreflightResult.fromJson(res);
     }
     return const PreflightResult(supported: false, requiresAsr: false);
+  }
+
+  @override
+  Future<BatchPreflightResult> preflightBatch({
+    required List<Map<String, dynamic>> items,
+    String language = 'pt-BR',
+    bool permissionConfirmed = false,
+  }) async {
+    final res = await _sendJson(
+      'POST',
+      '/v1/sources/preflight/batch',
+      body: <String, dynamic>{
+        'items': items,
+        'language': language,
+        'permission_confirmed': permissionConfirmed,
+      },
+    );
+    if (res is Map<String, dynamic>) {
+      return BatchPreflightResult.fromJson(res);
+    }
+    throw const ApiException(500, 'INVALID_RESPONSE', 'Resposta inválida.');
   }
 
   @override
@@ -397,6 +497,89 @@ class HttpDestiladorApiClient implements DestiladorApiClient {
   }
 
   @override
+  Future<BatchImportResult> uploadFilesBatch({
+    required List<String> filePaths,
+    List<String>? titles,
+    String language = 'pt-BR',
+    bool permissionConfirmed = true,
+    String permissionBasis = 'user_confirmed',
+  }) async {
+    final boundary = '----destilador-batch-${DateTime.now().microsecondsSinceEpoch}';
+    final uri = _buildUri('/v1/sources/upload/batch');
+    HttpClientResponse response;
+    try {
+      final request = await _httpClient.openUrl('POST', uri).timeout(timeout);
+      _applyHeaders(request, json: false);
+      request.headers.set(
+        HttpHeaders.contentTypeHeader,
+        'multipart/form-data; boundary=$boundary',
+      );
+
+      final builder = BytesBuilder(copy: false);
+      void addField(String name, String value) {
+        builder.add(utf8.encode('--$boundary\r\n'));
+        builder.add(
+          utf8.encode('Content-Disposition: form-data; name="$name"\r\n\r\n'),
+        );
+        builder.add(utf8.encode('$value\r\n'));
+      }
+
+      addField('language', language);
+      addField('permission_basis', permissionBasis);
+      addField('permission_confirmed', permissionConfirmed ? 'true' : 'false');
+      if (titles != null) {
+        for (final t in titles) {
+          addField('titles', t);
+        }
+      }
+
+      for (final filePath in filePaths) {
+        final resolvedBytes = await File(filePath).readAsBytes();
+        final resolvedName = filePath.split(RegExp(r'[/\\]')).last;
+        builder.add(utf8.encode('--$boundary\r\n'));
+        builder.add(
+          utf8.encode(
+            'Content-Disposition: form-data; name="files"; filename="$resolvedName"\r\n'
+            'Content-Type: application/octet-stream\r\n\r\n',
+          ),
+        );
+        builder.add(resolvedBytes);
+        builder.add(utf8.encode('\r\n'));
+      }
+      builder.add(utf8.encode('--$boundary--\r\n'));
+
+      final payloadBytes = builder.takeBytes();
+      request.contentLength = payloadBytes.length;
+      request.add(payloadBytes);
+      response = await request.close().timeout(timeout);
+    } on SocketException catch (e) {
+      throw ApiException(
+        0,
+        'CONNECTION_ERROR',
+        'Sem conexão com o motor local: ${e.message}',
+        retryable: true,
+      );
+    } on Exception catch (e) {
+      throw ApiException(
+        0,
+        'NETWORK_ERROR',
+        'Falha ao enviar lote de arquivos: $e',
+        retryable: true,
+      );
+    }
+
+    final raw = await response.transform(utf8.decoder).join().timeout(timeout);
+    final decoded = _tryDecode(raw);
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      if (decoded is Map<String, dynamic>) {
+        return BatchImportResult.fromJson(decoded);
+      }
+      throw const ApiException(500, 'INVALID_RESPONSE', 'Resposta inválida.');
+    }
+    throw _parseError(response.statusCode, decoded, raw);
+  }
+
+  @override
   Future<SourceItem> createUrlSource({
     required String kind,
     required String url,
@@ -419,6 +602,33 @@ class HttpDestiladorApiClient implements DestiladorApiClient {
     );
     if (res is Map<String, dynamic>) {
       return SourceItem.fromJson(res);
+    }
+    throw const ApiException(500, 'INVALID_RESPONSE', 'Resposta inválida.');
+  }
+
+  @override
+  Future<BatchImportResult> createUrlSourcesBatch({
+    required List<Map<String, dynamic>> items,
+    String language = 'pt-BR',
+    bool permissionConfirmed = true,
+    String permissionBasis = 'user_confirmed',
+    int maxEpisodes = 10,
+    bool expandRss = true,
+  }) async {
+    final res = await _sendJson(
+      'POST',
+      '/v1/sources/batch',
+      body: <String, dynamic>{
+        'items': items,
+        'language': language,
+        'permission_basis': permissionBasis,
+        'permission_confirmed': permissionConfirmed,
+        'max_episodes': maxEpisodes,
+        'expand_rss': expandRss,
+      },
+    );
+    if (res is Map<String, dynamic>) {
+      return BatchImportResult.fromJson(res);
     }
     throw const ApiException(500, 'INVALID_RESPONSE', 'Resposta inválida.');
   }
@@ -497,6 +707,37 @@ class HttpDestiladorApiClient implements DestiladorApiClient {
   }
 
   @override
+  Future<BatchDistillResult> startDistillBatch({
+    required List<String> sourceIds,
+    List<String> lensIds = const <String>[],
+    String modelProfile = 'local_default',
+    bool reuseTranscript = true,
+    String? objective,
+    String? idempotencyKey,
+  }) async {
+    final body = <String, dynamic>{
+      'source_ids': sourceIds,
+      'lens_ids': lensIds,
+      'model_profile': modelProfile,
+      'reuse_transcript': reuseTranscript,
+      if (objective != null && objective.trim().isNotEmpty)
+        'objective': objective.trim(),
+    };
+    final res = await _sendJson(
+      'POST',
+      '/v1/sources/distill/batch',
+      body: body,
+      extraHeaders: idempotencyKey != null
+          ? <String, String>{'Idempotency-Key': idempotencyKey}
+          : null,
+    );
+    if (res is Map<String, dynamic>) {
+      return BatchDistillResult.fromJson(res);
+    }
+    throw const ApiException(500, 'INVALID_RESPONSE', 'Resposta inválida.');
+  }
+
+  @override
   Future<JobStatus> getJob(String jobId) async {
     final res = await _sendJson('GET', '/v1/jobs/$jobId');
     if (res is Map<String, dynamic>) {
@@ -547,6 +788,154 @@ class HttpDestiladorApiClient implements DestiladorApiClient {
       500,
       'INVALID_RESPONSE',
       'Token de sessão não retornado pelo motor local.',
+    );
+  }
+
+  @override
+  Future<List<CollectionItem>> listCollections() async {
+    final res = await _sendJson('GET', '/v1/collections');
+    if (res is List) {
+      return res
+          .whereType<Map<String, dynamic>>()
+          .map(CollectionItem.fromJson)
+          .toList(growable: false);
+    }
+    return const <CollectionItem>[];
+  }
+
+  @override
+  Future<CollectionItem> createCollection({
+    required String name,
+    String description = '',
+  }) async {
+    final res = await _sendJson(
+      'POST',
+      '/v1/collections',
+      body: <String, dynamic>{
+        'name': name.trim(),
+        'description': description.trim(),
+      },
+    );
+    if (res is Map<String, dynamic>) {
+      return CollectionItem.fromJson(res);
+    }
+    throw const ApiException(500, 'INVALID_RESPONSE', 'Resposta inválida.');
+  }
+
+  @override
+  Future<CollectionItem> renameCollection(
+    String collectionId, {
+    required String name,
+    String? description,
+  }) async {
+    final res = await _sendJson(
+      'PATCH',
+      '/v1/collections/$collectionId',
+      body: <String, dynamic>{
+        'name': name.trim(),
+        if (description != null) 'description': description.trim(),
+      },
+    );
+    if (res is Map<String, dynamic>) {
+      return CollectionItem.fromJson(res);
+    }
+    throw const ApiException(500, 'INVALID_RESPONSE', 'Resposta inválida.');
+  }
+
+  @override
+  Future<void> deleteCollection(String collectionId) async {
+    await _sendJson('DELETE', '/v1/collections/$collectionId');
+  }
+
+  @override
+  Future<void> attachSourcesToCollection(
+    String collectionId,
+    List<String> sourceIds,
+  ) async {
+    if (sourceIds.isEmpty) return;
+    await _sendJson(
+      'POST',
+      '/v1/collections/$collectionId/sources',
+      body: <String, dynamic>{'source_ids': sourceIds},
+    );
+  }
+
+  @override
+  Future<void> detachSourcesFromCollection(
+    String collectionId,
+    List<String> sourceIds,
+  ) async {
+    if (sourceIds.isEmpty) return;
+    await _sendJson(
+      'POST',
+      '/v1/collections/$collectionId/sources/detach',
+      body: <String, dynamic>{'source_ids': sourceIds},
+    );
+  }
+
+  @override
+  Future<List<TagItem>> listTags() async {
+    final res = await _sendJson('GET', '/v1/tags');
+    if (res is List) {
+      return res
+          .whereType<Map<String, dynamic>>()
+          .map(TagItem.fromJson)
+          .toList(growable: false);
+    }
+    return const <TagItem>[];
+  }
+
+  @override
+  Future<TagItem> createTag({required String name}) async {
+    final res = await _sendJson(
+      'POST',
+      '/v1/tags',
+      body: <String, dynamic>{'name': name.trim()},
+    );
+    if (res is Map<String, dynamic>) {
+      return TagItem.fromJson(res);
+    }
+    throw const ApiException(500, 'INVALID_RESPONSE', 'Resposta inválida.');
+  }
+
+  @override
+  Future<TagItem> renameTag(String tagId, {required String name}) async {
+    final res = await _sendJson(
+      'PATCH',
+      '/v1/tags/$tagId',
+      body: <String, dynamic>{'name': name.trim()},
+    );
+    if (res is Map<String, dynamic>) {
+      return TagItem.fromJson(res);
+    }
+    throw const ApiException(500, 'INVALID_RESPONSE', 'Resposta inválida.');
+  }
+
+  @override
+  Future<void> deleteTag(String tagId) async {
+    await _sendJson('DELETE', '/v1/tags/$tagId');
+  }
+
+  @override
+  Future<void> attachSourcesToTag(String tagId, List<String> sourceIds) async {
+    if (sourceIds.isEmpty) return;
+    await _sendJson(
+      'POST',
+      '/v1/tags/$tagId/sources',
+      body: <String, dynamic>{'source_ids': sourceIds},
+    );
+  }
+
+  @override
+  Future<void> detachSourcesFromTag(
+    String tagId,
+    List<String> sourceIds,
+  ) async {
+    if (sourceIds.isEmpty) return;
+    await _sendJson(
+      'POST',
+      '/v1/tags/$tagId/sources/detach',
+      body: <String, dynamic>{'source_ids': sourceIds},
     );
   }
 
