@@ -40,11 +40,14 @@ from packages.domain.models import (
 )
 from packages.domain.version import API_VERSION, APP_VERSION
 from packages.storage.blobs import BlobStore
+from packages.storage.search import purge_deleted_source
 from services.api.config import ApiConfig
 from services.api.logging_utils import get_api_logger, is_sensitive_key, redact_text
 from services.api.routes_ingest import create_ingest_router
 from services.api.routes_insights import create_insights_router
 from services.api.routes_jobs import create_jobs_router
+from services.api.routes_qa_export import create_qa_export_router
+from services.api.routes_search import create_search_router
 from services.api.routes_sources_url import create_sources_url_router
 
 logger = get_api_logger("destilador.api")
@@ -821,13 +824,18 @@ def create_app(
         _session: dict[str, Any] = auth_dep,
     ) -> dict[str, Any]:
         runtime = get_runtime()
-        deleted = runtime.sources.soft_delete_source(source_id)
-        if deleted is False:
+        source = runtime.sources.get_source(source_id)
+        if not source:
             raise DestiladorError(
                 ErrorCode.NOT_FOUND,
                 "Fonte não encontrada.",
                 status_code=404,
             )
+        purge_deleted_source(
+            runtime.db,
+            BlobStore(runtime.config.data_dir / "blobs"),
+            source_id,
+        )
         return {"id": source_id, "status": "deletion_queued"}
 
     # ---- Notas pessoais ----
@@ -965,10 +973,13 @@ def create_app(
 
     rt = get_runtime()
     blobs = BlobStore(rt.config.data_dir / "blobs")
+    exports_dir = rt.config.data_dir / "exports"
     application.include_router(create_ingest_router(rt.db, blobs, require_auth))
     application.include_router(create_jobs_router(rt.db, require_auth))
     application.include_router(create_sources_url_router(rt.db, require_auth))
     application.include_router(create_insights_router(rt.db, require_auth))
+    application.include_router(create_search_router(rt.db, blobs, require_auth))
+    application.include_router(create_qa_export_router(rt.db, exports_dir, require_auth))
 
     return application
 

@@ -1122,6 +1122,11 @@ def transcribe_media_windowed(
                 created_at,
             ),
         )
+        src_row = conn.execute(
+            "SELECT deleted_at FROM sources WHERE id = ?",
+            (source_id,),
+        ).fetchone()
+        source_is_deleted = src_row is None or src_row["deleted_at"] is not None
         for ordinal, seg in enumerate(reconciled):
             seg_id = new_uuid()
             word_times_json = (
@@ -1147,13 +1152,14 @@ def transcribe_media_windowed(
                     word_times_json,
                 ),
             )
-            conn.execute(
-                """
-                INSERT INTO search_fts (entity_type, entity_id, source_id, title, body)
-                VALUES ('segment', ?, ?, '', ?)
-                """,
-                (seg_id, source_id, seg.text),
-            )
+            if not source_is_deleted:
+                conn.execute(
+                    """
+                    INSERT INTO search_fts (entity_type, entity_id, source_id, title, body)
+                    VALUES ('segment', ?, ?, '', ?)
+                    """,
+                    (seg_id, source_id, seg.text),
+                )
             persisted_segments.append(
                 {
                     "id": seg_id,

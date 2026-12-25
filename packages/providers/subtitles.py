@@ -281,6 +281,11 @@ def persist_subtitle_transcript(
                 created_at,
             ),
         )
+        src_row = conn.execute(
+            "SELECT deleted_at FROM sources WHERE id = ?",
+            (source_id,),
+        ).fetchone()
+        source_is_deleted = src_row is None or src_row["deleted_at"] is not None
         for seg in segments:
             seg_id = new_uuid()
             conn.execute(
@@ -299,13 +304,14 @@ def persist_subtitle_transcript(
                     seg.text,
                 ),
             )
-            conn.execute(
-                """
-                INSERT INTO search_fts (entity_type, entity_id, source_id, title, body)
-                VALUES ('segment', ?, ?, '', ?)
-                """,
-                (seg_id, source_id, seg.text),
-            )
+            if not source_is_deleted:
+                conn.execute(
+                    """
+                    INSERT INTO search_fts (entity_type, entity_id, source_id, title, body)
+                    VALUES ('segment', ?, ?, '', ?)
+                    """,
+                    (seg_id, source_id, seg.text),
+                )
         conn.execute(
             """
             UPDATE sources
