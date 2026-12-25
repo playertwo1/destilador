@@ -1,0 +1,604 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../../core/api_client.dart';
+import '../../core/api_client_pr08.dart';
+import '../../core/models.dart';
+import '../../core/models_pr08.dart';
+import '../../core/theme.dart';
+
+class _QaTurn {
+  const _QaTurn({
+    required this.question,
+    required this.response,
+  });
+
+  final String question;
+  final QaResponse response;
+}
+
+/// Tela 08 — Consulta Citada (`design.md` e §6).
+class QaScreen extends StatefulWidget {
+  const QaScreen({
+    super.key,
+    required this.apiClient,
+    required this.readingApi,
+    required this.onOpenReference,
+  });
+
+  final DestiladorApiClient apiClient;
+  final DestiladorReadingApi readingApi;
+  final void Function(
+    String sourceId,
+    String sourceTitle,
+    String? segmentId,
+    int startMs,
+    int endMs,
+  ) onOpenReference;
+
+  @override
+  State<QaScreen> createState() => _QaScreenState();
+}
+
+class _QaScreenState extends State<QaScreen> {
+  final TextEditingController _questionController = TextEditingController();
+
+  List<SourceItem> _sources = const <SourceItem>[];
+  Set<String> _selectedSourceIds = <String>{};
+  final List<_QaTurn> _history = <_QaTurn>[];
+
+  String? _sessionId;
+  bool _loadingSources = true;
+  bool _sending = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSources();
+  }
+
+  @override
+  void dispose() {
+    _questionController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadSources() async {
+    try {
+      final items = await widget.apiClient.listSources();
+      if (!mounted) return;
+      setState(() {
+        _sources = items;
+        _loadingSources = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _loadingSources = false);
+    }
+  }
+
+  String get _scopeLabel {
+    if (_selectedSourceIds.isEmpty) {
+      return 'Toda a biblioteca';
+    }
+    if (_selectedSourceIds.length == 1) {
+      final id = _selectedSourceIds.first;
+      for (final s in _sources) {
+        if (s.id == id) return s.title;
+      }
+      return '1 fonte selecionada';
+    }
+    return '${_selectedSourceIds.length} fontes selecionadas';
+  }
+
+  Future<void> _openScopeSelector() async {
+    final tempSelected = Set<String>.from(_selectedSourceIds);
+    final result = await showDialog<Set<String>>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          return AlertDialog(
+            title: const Text('Selecionar escopo da consulta'),
+            content: SizedBox(
+              width: 360,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    CheckboxListTile(
+                      key: const Key('qa_scope_all_option'),
+                      value: tempSelected.isEmpty,
+                      title: const Text('Toda a biblioteca'),
+                      subtitle: const Text(
+                        'Busca evidências em todas as fontes disponíveis.',
+                      ),
+                      onChanged: (checked) {
+                        if (checked == true) {
+                          setDialogState(() => tempSelected.clear());
+                        }
+                      },
+                    ),
+                    const Divider(),
+                    if (_loadingSources)
+                      const Padding(
+                        padding: EdgeInsets.all(16),
+                        child: Center(child: CircularProgressIndicator()),
+                      )
+                    else if (_sources.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.all(12),
+                        child: Text('Nenhuma fonte cadastrada ainda.'),
+                      )
+                    else
+                      ..._sources.map((source) {
+                        final selected = tempSelected.contains(source.id);
+                        return CheckboxListTile(
+                          key: Key('qa_scope_source_${source.id}'),
+                          value: selected,
+                          title: Text(source.title),
+                          subtitle: Text(source.language.toUpperCase()),
+                          onChanged: (checked) {
+                            setDialogState(() {
+                              if (checked == true) {
+                                tempSelected.add(source.id);
+                              } else {
+                                tempSelected.remove(source.id);
+                              }
+                            });
+                          },
+                        );
+                      }),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton(
+                key: const Key('qa_scope_apply_button'),
+                onPressed: () => Navigator.of(context).pop(tempSelected),
+                child: const Text('Aplicar'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (result != null && mounted) {
+      setState(() => _selectedSourceIds = result);
+    }
+  }
+
+  Future<void> _sendQuestion() async {
+    final question = _questionController.text.trim();
+    if (question.isEmpty || _sending) return;
+
+    setState(() {
+      _sending = true;
+      _error = null;
+    });
+
+    try {
+      final res = await widget.readingApi.askQa(
+        question: question,
+        scopeSourceIds: _selectedSourceIds.isEmpty
+            ? null
+            : _selectedSourceIds.toList(growable: false),
+        sessionId: _sessionId,
+      );
+      if (!mounted) return;
+      setState(() {
+        _sessionId = res.sessionId.isNotEmpty ? res.sessionId : _sessionId;
+        _history.add(_QaTurn(question: question, response: res));
+        _questionController.clear();
+        _sending = false;
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = e.message;
+        _sending = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = 'Erro ao consultar biblioteca: $e';
+        _sending = false;
+      });
+    }
+  }
+
+  String _formatReferenceRange(QaReference ref) {
+    if (ref.formattedRange.trim().isNotEmpty) {
+      return ref.formattedRange.trim();
+    }
+    return '${formatDurationMs(ref.startMs)}–${formatDurationMs(ref.endMs)}';
+  }
+
+  String _buildCopyText(QaResponse response) {
+    final buffer = StringBuffer(response.answer.trim());
+    if (response.references.isNotEmpty) {
+      buffer.writeln();
+      buffer.writeln();
+      buffer.writeln('Citações:');
+      for (final ref in response.references) {
+        final range = _formatReferenceRange(ref);
+        buffer.writeln('[$range] ${ref.sourceTitle} — "${ref.quote}"');
+      }
+    }
+    return buffer.toString();
+  }
+
+  Future<void> _copyWithCitations(QaResponse response) async {
+    final text = _buildCopyText(response);
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Resposta copiada com citações.')),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+
+    return Column(
+      children: [
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.all(DestiladorTokens.space4),
+            children: [
+              Text('Consulta citada', style: textTheme.headlineMedium),
+              const SizedBox(height: DestiladorTokens.space3),
+              // Seletor de escopo sempre visível
+              Container(
+                key: const Key('qa_scope_bar'),
+                padding: const EdgeInsets.all(DestiladorTokens.space3),
+                decoration: BoxDecoration(
+                  color: DestiladorColors.surface,
+                  borderRadius: BorderRadius.circular(DestiladorTokens.radiusSm),
+                  border: Border.all(color: DestiladorColors.border),
+                ),
+                child: Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: DestiladorTokens.space2,
+                  runSpacing: DestiladorTokens.space2,
+                  children: [
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          Icons.filter_list,
+                          size: 18,
+                          color: DestiladorColors.action,
+                        ),
+                        const SizedBox(width: DestiladorTokens.space2),
+                        Flexible(
+                          child: Text(
+                            'Escopo: $_scopeLabel',
+                            style: textTheme.labelLarge,
+                          ),
+                        ),
+                      ],
+                    ),
+                    OutlinedButton(
+                      key: const Key('qa_scope_button'),
+                      onPressed: _openScopeSelector,
+                      child: const Text('Alterar escopo'),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: DestiladorTokens.space4),
+              if (_error != null) ...[
+                Container(
+                  key: const Key('qa_error_banner'),
+                  padding: const EdgeInsets.all(DestiladorTokens.space3),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF2D1E1E),
+                    borderRadius:
+                        BorderRadius.circular(DestiladorTokens.radiusSm),
+                    border: Border.all(color: DestiladorColors.danger),
+                  ),
+                  child: Text(
+                    _error!,
+                    style: textTheme.bodyMedium?.copyWith(
+                      color: DestiladorColors.danger,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: DestiladorTokens.space3),
+              ],
+              if (_history.isEmpty)
+                Container(
+                  key: const Key('qa_empty_state'),
+                  padding: const EdgeInsets.all(DestiladorTokens.space6),
+                  decoration: BoxDecoration(
+                    color: DestiladorColors.surface,
+                    borderRadius:
+                        BorderRadius.circular(DestiladorTokens.radiusLg),
+                    border: Border.all(color: DestiladorColors.border),
+                  ),
+                  child: Column(
+                    children: [
+                      const Icon(
+                        Icons.question_answer_outlined,
+                        size: 40,
+                        color: DestiladorColors.textSecondary,
+                      ),
+                      const SizedBox(height: DestiladorTokens.space3),
+                      Text(
+                        'Faça uma pergunta com citações',
+                        style: textTheme.titleMedium,
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: DestiladorTokens.space2),
+                      Text(
+                        'As respostas mostram apenas trechos presentes no escopo '
+                        'selecionado. Sem evidência suficiente, o app avisa sem '
+                        'inventar citações.',
+                        style: textTheme.bodySmall,
+                        textAlign: TextAlign.center,
+                      ),
+                    ],
+                  ),
+                )
+              else
+                ...List<Widget>.generate(_history.length, (index) {
+                  final turn = _history[index];
+                  final isInsufficient =
+                      turn.response.status.toLowerCase() ==
+                          'insufficient_evidence';
+                  return Padding(
+                    padding:
+                        const EdgeInsets.only(bottom: DestiladorTokens.space4),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        // Pergunta do usuário
+                        Container(
+                          padding: const EdgeInsets.all(DestiladorTokens.space3),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF1A2D21),
+                            borderRadius: BorderRadius.circular(
+                              DestiladorTokens.radiusSm,
+                            ),
+                            border: Border.all(color: DestiladorColors.border),
+                          ),
+                          child: Text(
+                            turn.question,
+                            style: textTheme.bodyLarge,
+                          ),
+                        ),
+                        const SizedBox(height: DestiladorTokens.space2),
+                        // Resposta
+                        if (isInsufficient)
+                          _InsufficientEvidenceCard(
+                            key: Key('qa_insufficient_card_$index'),
+                            answer: turn.response.answer,
+                          )
+                        else
+                          _AnsweredCard(
+                            key: Key('qa_answered_card_$index'),
+                            response: turn.response,
+                            formatRange: _formatReferenceRange,
+                            onCopy: () => _copyWithCitations(turn.response),
+                            onOpenReference: widget.onOpenReference,
+                          ),
+                      ],
+                    ),
+                  );
+                }),
+            ],
+          ),
+        ),
+        // Barra de entrada de pergunta
+        Container(
+          padding: const EdgeInsets.all(DestiladorTokens.space3),
+          decoration: const BoxDecoration(
+            color: DestiladorColors.bg,
+            border: Border(
+              top: BorderSide(color: DestiladorColors.border),
+            ),
+          ),
+          child: SafeArea(
+            top: false,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Expanded(
+                  child: TextField(
+                    key: const Key('qa_question_field'),
+                    controller: _questionController,
+                    minLines: 1,
+                    maxLines: 3,
+                    textInputAction: TextInputAction.send,
+                    onSubmitted: (_) => _sendQuestion(),
+                    decoration: const InputDecoration(
+                      hintText: 'Pergunte sobre suas fontes…',
+                    ),
+                  ),
+                ),
+                const SizedBox(width: DestiladorTokens.space2),
+                FilledButton.icon(
+                  key: const Key('qa_send_button'),
+                  onPressed: _sending ? null : _sendQuestion,
+                  icon: _sending
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: DestiladorColors.bg,
+                          ),
+                        )
+                      : const Icon(Icons.send),
+                  label: const Text('Enviar'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _InsufficientEvidenceCard extends StatelessWidget {
+  const _InsufficientEvidenceCard({
+    super.key,
+    required this.answer,
+  });
+
+  final String answer;
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+    return Container(
+      padding: const EdgeInsets.all(DestiladorTokens.space4),
+      decoration: BoxDecoration(
+        color: const Color(0xFF2B2518),
+        borderRadius: BorderRadius.circular(DestiladorTokens.radiusLg),
+        border: Border.all(color: DestiladorColors.warning),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: DestiladorTokens.space2,
+            runSpacing: DestiladorTokens.space1,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              const Icon(
+                Icons.info_outline,
+                color: DestiladorColors.warning,
+              ),
+              Text(
+                'Evidência insuficiente',
+                style: textTheme.titleMedium?.copyWith(
+                  color: DestiladorColors.warning,
+                ),
+              ),
+            ],
+          ),
+          if (answer.trim().isNotEmpty) ...[
+            const SizedBox(height: DestiladorTokens.space2),
+            Text(answer, style: textTheme.bodyMedium),
+          ],
+          const SizedBox(height: DestiladorTokens.space2),
+          Text(
+            'Sugestão: reformule a pergunta com termos específicos ou amplie o '
+            'escopo para toda a biblioteca.',
+            style: textTheme.bodySmall,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AnsweredCard extends StatelessWidget {
+  const _AnsweredCard({
+    super.key,
+    required this.response,
+    required this.formatRange,
+    required this.onCopy,
+    required this.onOpenReference,
+  });
+
+  final QaResponse response;
+  final String Function(QaReference ref) formatRange;
+  final VoidCallback onCopy;
+  final void Function(
+    String sourceId,
+    String sourceTitle,
+    String? segmentId,
+    int startMs,
+    int endMs,
+  ) onOpenReference;
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+    return Container(
+      padding: const EdgeInsets.all(DestiladorTokens.space4),
+      decoration: BoxDecoration(
+        color: DestiladorColors.surface,
+        borderRadius: BorderRadius.circular(DestiladorTokens.radiusLg),
+        border: Border.all(color: DestiladorColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(response.answer, style: textTheme.bodyLarge),
+          if (response.references.isNotEmpty) ...[
+            const SizedBox(height: DestiladorTokens.space3),
+            Text(
+              'Referências',
+              style: textTheme.labelLarge?.copyWith(
+                color: DestiladorColors.textSecondary,
+              ),
+            ),
+            const SizedBox(height: DestiladorTokens.space2),
+            ...List<Widget>.generate(response.references.length, (i) {
+              final ref = response.references[i];
+              final range = formatRange(ref);
+              return Padding(
+                padding: const EdgeInsets.only(bottom: DestiladorTokens.space2),
+                child: Material(
+                  color: const Color(0xFF16201A),
+                  borderRadius:
+                      BorderRadius.circular(DestiladorTokens.radiusSm),
+                  child: InkWell(
+                    key: Key('qa_ref_${ref.segmentId}_$i'),
+                    borderRadius:
+                        BorderRadius.circular(DestiladorTokens.radiusSm),
+                    onTap: () => onOpenReference(
+                      ref.sourceId,
+                      ref.sourceTitle,
+                      ref.segmentId,
+                      ref.startMs,
+                      ref.endMs,
+                    ),
+                    child: Container(
+                      constraints: const BoxConstraints(
+                        minHeight: DestiladorTokens.minTouchTarget,
+                      ),
+                      padding: const EdgeInsets.all(DestiladorTokens.space3),
+                      decoration: BoxDecoration(
+                        borderRadius:
+                            BorderRadius.circular(DestiladorTokens.radiusSm),
+                        border: Border.all(color: DestiladorColors.border),
+                      ),
+                      child: Text(
+                        '[$range] ${ref.sourceTitle} — "${ref.quote}"',
+                        style: textTheme.bodyMedium?.copyWith(
+                          color: DestiladorColors.action,
+                          fontFeatures: DestiladorTokens.tabularFigures,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            }),
+          ],
+          const SizedBox(height: DestiladorTokens.space2),
+          OutlinedButton.icon(
+            key: const Key('qa_copy_citations_button'),
+            onPressed: onCopy,
+            icon: const Icon(Icons.copy),
+            label: const Text('Copiar com citações'),
+          ),
+        ],
+      ),
+    );
+  }
+}

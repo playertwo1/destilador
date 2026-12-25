@@ -1,17 +1,32 @@
 import 'package:flutter/material.dart';
 
 import '../core/api_client.dart';
+import '../core/api_client_pr08.dart';
 import '../core/models.dart';
 import '../core/session_store.dart';
 import '../core/theme.dart';
+import '../features/export/export_screen.dart';
 import '../features/import/import_screen.dart';
 import '../features/lenses/lenses_screen.dart';
 import '../features/library/library_screen.dart';
 import '../features/processing/processing_screen.dart';
+import '../features/qa/qa_screen.dart';
+import '../features/result/result_screen.dart';
+import '../features/search/search_screen.dart';
+import '../features/settings/settings_screen.dart';
+import '../features/transcript/transcript_screen.dart';
 
 enum DestiladorTab { library, search, ask, settings }
 
-enum _ActivePanel { none, importSource, lenses, processing, sourceDetail }
+enum _ActivePanel {
+  none,
+  importSource,
+  lenses,
+  processing,
+  sourceDetail,
+  transcript,
+  exportSource,
+}
 
 /// Shell adaptativo do Destilador (`design.md` e §6).
 ///
@@ -23,12 +38,14 @@ class DestiladorApp extends StatelessWidget {
   const DestiladorApp({
     super.key,
     this.apiClient,
+    this.readingApi,
     this.stateStore,
     this.lensesBuilder,
     this.processingBuilder,
   });
 
   final DestiladorApiClient? apiClient;
+  final DestiladorReadingApi? readingApi;
   final ClientStateStore? stateStore;
   final Widget Function(
     BuildContext context,
@@ -44,12 +61,18 @@ class DestiladorApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final resolvedClient = apiClient ?? HttpDestiladorApiClient();
+    final resolvedReading = readingApi ??
+        (resolvedClient is HttpDestiladorApiClient
+            ? HttpDestiladorReadingApi(resolvedClient)
+            : HttpDestiladorReadingApi(HttpDestiladorApiClient()));
     return MaterialApp(
       title: 'Destilador',
       debugShowCheckedModeBanner: false,
       theme: buildDestiladorTheme(),
       home: DestiladorShell(
-        apiClient: apiClient ?? HttpDestiladorApiClient(),
+        apiClient: resolvedClient,
+        readingApi: resolvedReading,
         stateStore: stateStore ?? FileClientStateStore(),
         lensesBuilder: lensesBuilder,
         processingBuilder: processingBuilder,
@@ -62,12 +85,14 @@ class DestiladorShell extends StatefulWidget {
   const DestiladorShell({
     super.key,
     required this.apiClient,
+    this.readingApi,
     required this.stateStore,
     this.lensesBuilder,
     this.processingBuilder,
   });
 
   final DestiladorApiClient apiClient;
+  final DestiladorReadingApi? readingApi;
   final ClientStateStore stateStore;
   final Widget Function(
     BuildContext context,
@@ -88,17 +113,31 @@ class DestiladorShell extends StatefulWidget {
 class _DestiladorShellState extends State<DestiladorShell> {
   DestiladorTab _tab = DestiladorTab.library;
   _ActivePanel _panel = _ActivePanel.none;
+  _ActivePanel _returnPanel = _ActivePanel.none;
   String? _activeJobId;
   String? _viewedJobId;
+  String? _viewedJobSourceId;
   String? _selectedSourceId;
   String? _selectedSourceTitle;
   SourceItem? _selectedSource;
+  String? _selectedResultLensKey;
+  String? _highlightSegmentId;
+  int? _highlightStartMs;
+  int? _highlightEndMs;
   int _libraryRefreshToken = 0;
   bool _sessionReady = false;
+
+  late final DestiladorReadingApi _readingApi;
 
   @override
   void initState() {
     super.initState();
+    _readingApi = widget.readingApi ??
+        (widget.apiClient is HttpDestiladorApiClient
+            ? HttpDestiladorReadingApi(
+                widget.apiClient as HttpDestiladorApiClient,
+              )
+            : HttpDestiladorReadingApi(HttpDestiladorApiClient()));
     _bootstrapSession();
   }
 
@@ -139,6 +178,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
     setState(() {
       _selectedSourceId = sourceId;
       _selectedSourceTitle = title;
+      _selectedResultLensKey = null;
       _libraryRefreshToken += 1;
       _panel = _ActivePanel.lenses;
     });
@@ -146,6 +186,9 @@ class _DestiladorShellState extends State<DestiladorShell> {
 
   void _onOpenSource(SourceItem source) {
     setState(() {
+      if (source.id != _selectedSourceId) {
+        _selectedResultLensKey = null;
+      }
       _selectedSource = source;
       _selectedSourceId = source.id;
       _selectedSourceTitle = source.title;
@@ -155,6 +198,10 @@ class _DestiladorShellState extends State<DestiladorShell> {
 
   void _onOpenExistingSource(String sourceId) {
     setState(() {
+      if (sourceId != _selectedSourceId) {
+        _selectedResultLensKey = null;
+        _selectedSource = null;
+      }
       _selectedSourceId = sourceId;
       _selectedSourceTitle = sourceId;
       _panel = _ActivePanel.sourceDetail;
@@ -175,6 +222,14 @@ class _DestiladorShellState extends State<DestiladorShell> {
     await widget.stateStore.saveActiveJobId(null);
     if (!mounted) return;
     setState(() {
+      if (_viewedJobSourceId != null && _viewedJobSourceId!.isNotEmpty) {
+        if (_selectedSourceId != _viewedJobSourceId) {
+          _selectedSourceId = _viewedJobSourceId;
+          _selectedSourceTitle = null;
+          _selectedSource = null;
+          _selectedResultLensKey = null;
+        }
+      }
       _activeJobId = null;
       _viewedJobId = null;
       _libraryRefreshToken += 1;
@@ -192,9 +247,39 @@ class _DestiladorShellState extends State<DestiladorShell> {
         _selectedSourceId = sourceId;
         _selectedSourceTitle = null;
         _selectedSource = null;
+        _selectedResultLensKey = null;
       }
+      _highlightSegmentId = null;
+      _highlightStartMs = null;
+      _highlightEndMs = null;
+      _returnPanel = _ActivePanel.processing;
       _libraryRefreshToken += 1;
-      _panel = _ActivePanel.sourceDetail;
+      _panel = _ActivePanel.transcript;
+    });
+  }
+
+  void _openTranscriptAt({
+    required String sourceId,
+    String? sourceTitle,
+    String? segmentId,
+    int? startMs,
+    int? endMs,
+    _ActivePanel returnTo = _ActivePanel.sourceDetail,
+  }) {
+    setState(() {
+      if (sourceId != _selectedSourceId) {
+        _selectedSourceId = sourceId;
+        _selectedSourceTitle = sourceTitle;
+        _selectedSource = null;
+        _selectedResultLensKey = null;
+      } else if (sourceTitle != null && sourceTitle.isNotEmpty) {
+        _selectedSourceTitle = sourceTitle;
+      }
+      _highlightSegmentId = segmentId;
+      _highlightStartMs = startMs;
+      _highlightEndMs = endMs;
+      _returnPanel = returnTo;
+      _panel = _ActivePanel.transcript;
     });
   }
 
@@ -211,9 +296,11 @@ class _DestiladorShellState extends State<DestiladorShell> {
     if (!mounted) return;
     final stateLower = job.state.toLowerCase();
     setState(() {
-      if (job.sourceId.isNotEmpty &&
-          (_selectedSourceId == null || _selectedSourceId!.isEmpty)) {
-        _selectedSourceId = job.sourceId;
+      if (job.sourceId.isNotEmpty) {
+        _viewedJobSourceId = job.sourceId;
+        if (_selectedSourceId == null || _selectedSourceId!.isEmpty) {
+          _selectedSourceId = job.sourceId;
+        }
       }
       if (stateLower == 'canceled' ||
           stateLower == 'failed' ||
@@ -260,6 +347,16 @@ class _DestiladorShellState extends State<DestiladorShell> {
     });
   }
 
+  void _handleSystemPop() {
+    if (_panel == _ActivePanel.transcript) {
+      setState(() => _panel = _returnPanel);
+    } else if (_panel == _ActivePanel.exportSource) {
+      setState(() => _panel = _ActivePanel.sourceDetail);
+    } else if (_panel != _ActivePanel.none) {
+      _closePanel();
+    }
+  }
+
   Widget _buildPrimaryTab() {
     switch (_tab) {
       case DestiladorTab.library:
@@ -279,25 +376,45 @@ class _DestiladorShellState extends State<DestiladorShell> {
           refreshToken: _libraryRefreshToken,
         );
       case DestiladorTab.search:
-        return const _PlaceholderPanel(
-          title: 'Buscar',
-          subtitle:
-              'Busca textual com trechos e referências temporais (PR-08 / Tela 07).',
-          icon: Icons.search,
+        return SearchScreen(
+          apiClient: widget.apiClient,
+          readingApi: _readingApi,
+          onOpenHit: (sourceId, sourceTitle, segmentId, startMs, endMs) {
+            _openTranscriptAt(
+              sourceId: sourceId,
+              sourceTitle: sourceTitle,
+              segmentId: segmentId,
+              startMs: startMs,
+              endMs: endMs,
+              returnTo: _ActivePanel.none,
+            );
+          },
         );
       case DestiladorTab.ask:
-        return const _PlaceholderPanel(
-          title: 'Consultar',
-          subtitle:
-              'Perguntas e respostas fundamentadas com citações verificáveis (PR-08 / Tela 08).',
-          icon: Icons.chat_bubble_outline,
+        return QaScreen(
+          apiClient: widget.apiClient,
+          readingApi: _readingApi,
+          onOpenReference: (sourceId, sourceTitle, segmentId, startMs, endMs) {
+            _openTranscriptAt(
+              sourceId: sourceId,
+              sourceTitle: sourceTitle,
+              segmentId: segmentId,
+              startMs: startMs,
+              endMs: endMs,
+              returnTo: _ActivePanel.none,
+            );
+          },
         );
       case DestiladorTab.settings:
-        return const _PlaceholderPanel(
-          title: 'Ajustes',
-          subtitle:
-              'Motor local, privacidade, backups e pareamento (PR-08 / Tela 10).',
-          icon: Icons.settings_outlined,
+        return SettingsScreen(
+          apiClient: widget.apiClient,
+          readingApi: _readingApi,
+          stateStore: widget.stateStore,
+          onAuthUpdated: () {
+            if (mounted) {
+              setState(() => _libraryRefreshToken += 1);
+            }
+          },
         );
     }
   }
@@ -357,15 +474,81 @@ class _DestiladorShellState extends State<DestiladorShell> {
           onBack: _closePanel,
         );
       case _ActivePanel.sourceDetail:
+        final sourceId = _selectedSourceId ?? '';
         final title = _selectedSourceTitle ?? _selectedSource?.title ?? 'Fonte';
-        return _PlaceholderPanel(
-          title: title,
-          subtitle:
-              'Resultado, transcrição e exportação desta fonte serão exibidos aqui (PR-08 / Telas 05, 06 e 09).',
-          icon: Icons.article_outlined,
+        if (sourceId.isEmpty) {
+          return _PlaceholderPanel(
+            title: title,
+            subtitle: 'Selecione uma fonte na Biblioteca.',
+            icon: Icons.article_outlined,
+            onBack: _closePanel,
+          );
+        }
+        return ResultScreen(
+          key: ValueKey<String>('result-$sourceId'),
+          readingApi: _readingApi,
+          sourceId: sourceId,
+          sourceTitle: title,
+          initialLensKey: _selectedResultLensKey,
+          onLensChanged: (lensKey) {
+            _selectedResultLensKey = lensKey;
+          },
+          onOpenEvidence: (srcId, segId, startMs, endMs) {
+            _openTranscriptAt(
+              sourceId: srcId,
+              sourceTitle: title,
+              segmentId: segId,
+              startMs: startMs,
+              endMs: endMs,
+              returnTo: _ActivePanel.sourceDetail,
+            );
+          },
+          onOpenTranscript: () {
+            _openTranscriptAt(
+              sourceId: sourceId,
+              sourceTitle: title,
+              returnTo: _ActivePanel.sourceDetail,
+            );
+          },
+          onOpenExport: () {
+            setState(() => _panel = _ActivePanel.exportSource);
+          },
+          onChooseLenses: () {
+            setState(() => _panel = _ActivePanel.lenses);
+          },
           onBack: _closePanel,
-          actionLabel: 'Escolher lentes',
-          onAction: () => setState(() => _panel = _ActivePanel.lenses),
+        );
+      case _ActivePanel.transcript:
+        final sourceId = _selectedSourceId ?? '';
+        final title = _selectedSourceTitle ?? _selectedSource?.title ?? 'Fonte';
+        return TranscriptScreen(
+          key: ValueKey<String>(
+            'transcript-$sourceId-${_highlightSegmentId ?? ""}-${_highlightStartMs ?? ""}',
+          ),
+          readingApi: _readingApi,
+          sourceId: sourceId,
+          sourceTitle: title,
+          highlightSegmentId: _highlightSegmentId,
+          highlightStartMs: _highlightStartMs,
+          highlightEndMs: _highlightEndMs,
+          canonicalUrl: _selectedSource?.canonicalUrl,
+          onBack: () {
+            setState(() {
+              _panel = _returnPanel;
+            });
+          },
+        );
+      case _ActivePanel.exportSource:
+        final sourceId = _selectedSourceId ?? '';
+        final title = _selectedSourceTitle ?? _selectedSource?.title ?? 'Fonte';
+        return ExportScreen(
+          key: ValueKey<String>('export-$sourceId'),
+          readingApi: _readingApi,
+          sourceId: sourceId,
+          sourceTitle: title,
+          onBack: () {
+            setState(() => _panel = _ActivePanel.sourceDetail);
+          },
         );
     }
   }
@@ -385,73 +568,81 @@ class _DestiladorShellState extends State<DestiladorShell> {
     final detail = _buildDetailPanel(context);
 
     if (isDesktop) {
-      return Scaffold(
-        body: SafeArea(
-          child: Row(
-            children: [
-              NavigationRail(
-                key: const Key('shell_navigation_rail'),
-                selectedIndex: _tab.index,
-                labelType: NavigationRailLabelType.all,
-                minWidth: 96,
-                onDestinationSelected: (index) {
-                  setState(() {
-                    _tab = DestiladorTab.values[index];
-                    if (_tab != DestiladorTab.library) {
-                      _panel = _ActivePanel.none;
-                    }
-                  });
-                },
-                leading: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 16),
-                  child: IconButton(
-                    tooltip: 'Novo conteúdo',
-                    onPressed: _openImport,
-                    icon: const Icon(
-                      Icons.add_circle_outline,
-                      color: DestiladorColors.action,
+      return PopScope(
+        canPop: _panel == _ActivePanel.none,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop && _panel != _ActivePanel.none) {
+            _handleSystemPop();
+          }
+        },
+        child: Scaffold(
+          body: SafeArea(
+            child: Row(
+              children: [
+                NavigationRail(
+                  key: const Key('shell_navigation_rail'),
+                  selectedIndex: _tab.index,
+                  labelType: NavigationRailLabelType.all,
+                  minWidth: 96,
+                  onDestinationSelected: (index) {
+                    setState(() {
+                      _tab = DestiladorTab.values[index];
+                      if (_tab != DestiladorTab.library) {
+                        _panel = _ActivePanel.none;
+                      }
+                    });
+                  },
+                  leading: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 16),
+                    child: IconButton(
+                      tooltip: 'Novo conteúdo',
+                      onPressed: _openImport,
+                      icon: const Icon(
+                        Icons.add_circle_outline,
+                        color: DestiladorColors.action,
+                      ),
                     ),
                   ),
+                  destinations: const [
+                    NavigationRailDestination(
+                      icon: Icon(Icons.library_books_outlined),
+                      selectedIcon: Icon(Icons.library_books),
+                      label: Text('Biblioteca'),
+                    ),
+                    NavigationRailDestination(
+                      icon: Icon(Icons.search),
+                      selectedIcon: Icon(Icons.search),
+                      label: Text('Buscar'),
+                    ),
+                    NavigationRailDestination(
+                      icon: Icon(Icons.chat_bubble_outline),
+                      selectedIcon: Icon(Icons.chat_bubble),
+                      label: Text('Consultar'),
+                    ),
+                    NavigationRailDestination(
+                      icon: Icon(Icons.settings_outlined),
+                      selectedIcon: Icon(Icons.settings),
+                      label: Text('Ajustes'),
+                    ),
+                  ],
                 ),
-                destinations: const [
-                  NavigationRailDestination(
-                    icon: Icon(Icons.library_books_outlined),
-                    selectedIcon: Icon(Icons.library_books),
-                    label: Text('Biblioteca'),
-                  ),
-                  NavigationRailDestination(
-                    icon: Icon(Icons.search),
-                    selectedIcon: Icon(Icons.search),
-                    label: Text('Buscar'),
-                  ),
-                  NavigationRailDestination(
-                    icon: Icon(Icons.chat_bubble_outline),
-                    selectedIcon: Icon(Icons.chat_bubble),
-                    label: Text('Consultar'),
-                  ),
-                  NavigationRailDestination(
-                    icon: Icon(Icons.settings_outlined),
-                    selectedIcon: Icon(Icons.settings),
-                    label: Text('Ajustes'),
-                  ),
-                ],
-              ),
-              const VerticalDivider(width: 1),
-              SizedBox(
-                width: 360,
-                child: _buildPrimaryTab(),
-              ),
-              const VerticalDivider(width: 1),
-              Expanded(
-                child: detail ??
-                    const _PlaceholderPanel(
-                      title: 'Leitura com origem visível',
-                      subtitle:
-                          'Selecione uma fonte na Biblioteca ou importe um novo conteúdo.',
-                      icon: Icons.menu_book_outlined,
-                    ),
-              ),
-            ],
+                const VerticalDivider(width: 1),
+                SizedBox(
+                  width: 360,
+                  child: _buildPrimaryTab(),
+                ),
+                const VerticalDivider(width: 1),
+                Expanded(
+                  child: detail ??
+                      const _PlaceholderPanel(
+                        title: 'Leitura com origem visível',
+                        subtitle:
+                            'Selecione uma fonte na Biblioteca ou importe um novo conteúdo.',
+                        icon: Icons.menu_book_outlined,
+                      ),
+                ),
+              ],
+            ),
           ),
         ),
       );
@@ -461,12 +652,20 @@ class _DestiladorShellState extends State<DestiladorShell> {
       canPop: _panel == _ActivePanel.none,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop && _panel != _ActivePanel.none) {
-          _closePanel();
+          _handleSystemPop();
         }
       },
       child: Scaffold(
         body: SafeArea(
-          child: detail ?? _buildPrimaryTab(),
+          child: Stack(
+            children: [
+              Offstage(
+                offstage: detail != null,
+                child: _buildPrimaryTab(),
+              ),
+              ?detail,
+            ],
+          ),
         ),
         bottomNavigationBar: detail != null
             ? null
@@ -693,16 +892,12 @@ class _PlaceholderPanel extends StatelessWidget {
     required this.subtitle,
     required this.icon,
     this.onBack,
-    this.actionLabel,
-    this.onAction,
   });
 
   final String title;
   final String subtitle;
   final IconData icon;
   final VoidCallback? onBack;
-  final String? actionLabel;
-  final VoidCallback? onAction;
 
   @override
   Widget build(BuildContext context) {
@@ -739,13 +934,6 @@ class _PlaceholderPanel extends StatelessWidget {
                 ),
                 textAlign: TextAlign.center,
               ),
-              if (actionLabel != null && onAction != null) ...[
-                const SizedBox(height: DestiladorTokens.space4),
-                FilledButton(
-                  onPressed: onAction,
-                  child: Text(actionLabel!),
-                ),
-              ],
             ],
           ),
         ),

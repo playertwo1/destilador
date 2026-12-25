@@ -578,3 +578,48 @@ def test_search_scope_source_ids_max_length_500_l3(tmp_path: Path) -> None:
         json={"query": "SQLite", "scope_source_ids": too_many_ids},
     )
     assert resp.status_code == 422
+
+
+def test_search_language_prefix_and_lens_id_or_key_h2_h3(tmp_path: Path) -> None:
+    db, blobs, client = _make_env(tmp_path)
+    seeded = _seed_source_with_segment_and_insight(
+        db,
+        blobs,
+        title="Arquitetura em Português",
+        language="pt-BR",
+        segment_text="Pipeline determinístico com validação estrita.",
+        insight_title="Validação determinística",
+        insight_claim="Garantir contratos explícitos entre camadas.",
+        insight_kind="technique",
+        lens_key="technical",
+    )
+
+    # Prefixo de idioma 'pt' (e case-insensitive) casa com fonte 'pt-BR'
+    resp_lang = client.post(
+        "/v1/search",
+        json={"query": "determinístico", "filters": {"language": "pt"}},
+    )
+    assert resp_lang.status_code == 200
+    assert resp_lang.json()["total"] >= 1
+    assert all(
+        h["source_id"] == seeded["source_id"] for h in resp_lang.json()["hits"]
+    )
+
+    # lens_id aceita tanto UUID quanto key ('technical')
+    resp_uuid = client.post(
+        "/v1/search",
+        json={"query": "contratos", "filters": {"lens_id": seeded["lens_id"]}},
+    )
+    assert resp_uuid.status_code == 200
+    uuid_hits = resp_uuid.json()["hits"]
+    assert len(uuid_hits) == 1
+    assert uuid_hits[0]["entity_id"] == seeded["insight_id"]
+
+    resp_key = client.post(
+        "/v1/search",
+        json={"query": "contratos", "filters": {"lens_id": "technical"}},
+    )
+    assert resp_key.status_code == 200
+    key_hits = resp_key.json()["hits"]
+    assert len(key_hits) == 1
+    assert key_hits[0]["entity_id"] == seeded["insight_id"]

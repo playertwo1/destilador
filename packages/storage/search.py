@@ -203,16 +203,23 @@ def _build_scope_clauses(
         params.extend(scope_source_ids)
 
     if language is not None:
-        clauses.append("src.language = ?")
-        params.append(language)
+        clean_lang = language.strip().lower()
+        if clean_lang:
+            clauses.append(
+                "(LOWER(src.language) = ? OR LOWER(src.language) LIKE ? ESCAPE '\\')"
+            )
+            params.extend([clean_lang, f"{_escape_like(clean_lang)}-%"])
 
     if entity_type is not None:
         clauses.append(f"{alias_entity_type} = ?")
         params.append(entity_type)
 
     if lens_id is not None:
-        clauses.append(f"({alias_entity_type} = 'insight' AND r.lens_id = ?)")
-        params.append(lens_id)
+        clean_lens = lens_id.strip()
+        clauses.append(
+            f"({alias_entity_type} = 'insight' AND (r.lens_id = ? OR l.key = ?))"
+        )
+        params.extend([clean_lens, clean_lens])
 
     if kind is not None:
         clauses.append(f"({alias_entity_type} = 'insight' AND ins.kind = ?)")

@@ -10,6 +10,7 @@ import 'package:destilador_client/features/import/import_screen.dart';
 import 'package:destilador_client/features/lenses/lenses_screen.dart';
 import 'package:destilador_client/features/library/library_screen.dart';
 import 'package:destilador_client/features/processing/processing_screen.dart';
+import 'package:destilador_client/features/transcript/transcript_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -643,7 +644,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(await store.loadActiveJobId(), 'job-partial-keep');
-      expect(find.text('Escolher lentes'), findsOneWidget);
+      expect(find.byType(TranscriptScreen), findsOneWidget);
     });
 
     testWidgets('M1 — stage partial exibe etapas anteriores como Concluída e extração como Parcial', (
@@ -842,7 +843,10 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.byKey(const Key('retry_job_button')), findsOneWidget);
-        expect(find.text('Processamento em andamento'), findsNothing);
+        expect(
+          find.textContaining('Processamento em andamento'),
+          findsNothing,
+        );
 
         await tester.tap(find.byKey(const Key('retry_job_button')));
         await tester.pump();
@@ -871,7 +875,10 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('retry_job_button')), findsOneWidget);
-        expect(find.text('Processamento em andamento'), findsNothing);
+        expect(
+          find.textContaining('Processamento em andamento'),
+          findsNothing,
+        );
 
         // 3) succeeded mantém botão Ver resultado
         final apiOk = _FakeAuditApiClient(
@@ -893,7 +900,10 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('open_result_button')), findsOneWidget);
-        expect(find.text('Processamento em andamento'), findsNothing);
+        expect(
+          find.textContaining('Processamento em andamento'),
+          findsNothing,
+        );
       },
     );
   });
