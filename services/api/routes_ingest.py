@@ -391,7 +391,7 @@ def create_ingest_router(
     @router.post("/v1/sources/upload", status_code=201)
     async def post_upload(
         request: Request,
-        file: Annotated[UploadFile, File(...)],
+        file: Annotated[UploadFile, File(..., json_schema_extra={"format": "binary"})],
         title: str = Form(...),
         language: str = Form("pt"),
         permission_basis: str = Form("user_confirmed"),
@@ -440,7 +440,19 @@ def create_ingest_router(
 
     @router.post("/v1/sources/upload/batch", status_code=201)
     async def post_upload_batch(
-        files: Annotated[list[UploadFile], File(...)],
+        files: Annotated[
+            list[UploadFile],
+            File(
+                ...,
+                json_schema_extra={
+                    "items": {
+                        "type": "string",
+                        "format": "binary",
+                        "contentMediaType": "application/octet-stream",
+                    }
+                },
+            ),
+        ],
         titles: Annotated[list[str] | None, Form()] = None,
         language: str = Form("pt"),
         permission_basis: str = Form("user_confirmed"),
