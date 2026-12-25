@@ -8,6 +8,7 @@ from typing import Any
 
 from packages.domain.errors import DestiladorError, ErrorCode
 from packages.domain.models import new_uuid, utc_now_iso
+from packages.domain.proof import format_ms_range
 from packages.storage.db import _DEFAULT_LENSES, Database
 
 _DEFAULT_LENS_KEYS: frozenset[str] = frozenset(lens["key"] for lens in _DEFAULT_LENSES)
@@ -596,4 +597,163 @@ class NoteRepository:
     def delete_note(self, note_id: str) -> bool:
         with self.db.connect() as conn:
             cur = conn.execute("DELETE FROM user_notes WHERE id = ?", (note_id,))
+            return cur.rowcount > 0
+
+
+class HighlightRepository:
+    """CRUD de destaques manuais ancorados em segmentos com indexação FTS5."""
+
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    @staticmethod
+    def _row_to_dict(row: Any) -> dict[str, Any]:
+        start_ms = int(row["start_ms"])
+        end_ms = int(row["end_ms"])
+        return {
+            "id": str(row["id"]),
+            "source_id": str(row["source_id"]),
+            "transcript_id": str(row["transcript_id"]),
+            "segment_id": str(row["segment_id"]),
+            "start_ms": start_ms,
+            "end_ms": end_ms,
+            "formatted_range": format_ms_range(start_ms, end_ms),
+            "quote": str(row["quote"]),
+            "note": str(row["note"]) if row["note"] is not None else None,
+            "created_at": str(row["created_at"]),
+        }
+
+    def create_highlight(
+        self,
+        source_id: str,
+        segment_id: str,
+        *,
+        note: str | None = None,
+        quote: str | None = None,
+    ) -> dict[str, Any]:
+        clean_segment_id = segment_id.strip()
+        clean_note = note.strip() if isinstance(note, str) and note.strip() else None
+
+        with self.db.connect() as conn:
+            source_row = conn.execute(
+                "SELECT id FROM sources WHERE id = ? AND deleted_at IS NULL",
+                (source_id,),
+            ).fetchone()
+            if source_row is None:
+                raise DestiladorError(
+                    ErrorCode.NOT_FOUND,
+                    "Fonte não encontrada.",
+                    status_code=404,
+                )
+
+            seg_row = conn.execute(
+                """
+                SELECT s.id, s.transcript_id, s.start_ms, s.end_ms, s.text
+                FROM segments s
+                JOIN transcripts t ON t.id = s.transcript_id
+                WHERE s.id = ? AND t.source_id = ?
+                """,
+                (clean_segment_id, source_id),
+            ).fetchone()
+            if seg_row is None:
+                raise DestiladorError(
+                    ErrorCode.NOT_FOUND,
+                    "Segmento não encontrado para esta fonte.",
+                    status_code=404,
+                )
+
+            transcript_id = str(seg_row["transcript_id"])
+            start_ms = int(seg_row["start_ms"])
+            end_ms = int(seg_row["end_ms"])
+            canonical_text = str(seg_row["text"]).strip()
+            resolved_quote = (
+                quote.strip()
+                if isinstance(quote, str) and quote.strip()
+                else canonical_text
+            )
+            highlight_id = new_uuid()
+            created_at = utc_now_iso()
+
+            conn.execute(
+                """
+                INSERT INTO transcript_highlights (
+                    id, source_id, transcript_id, segment_id,
+                    start_ms, end_ms, quote, note, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    highlight_id,
+                    source_id,
+                    transcript_id,
+                    clean_segment_id,
+                    start_ms,
+                    end_ms,
+                    resolved_quote,
+                    clean_note,
+                    created_at,
+                ),
+            )
+
+            fts_body = f"{resolved_quote}\n{clean_note}" if clean_note else resolved_quote
+            conn.execute(
+                """
+                INSERT INTO search_fts (entity_type, entity_id, source_id, title, body)
+                VALUES ('highlight', ?, ?, ?, ?)
+                """,
+                (highlight_id, source_id, resolved_quote, fts_body),
+            )
+
+        return {
+            "id": highlight_id,
+            "source_id": source_id,
+            "transcript_id": transcript_id,
+            "segment_id": clean_segment_id,
+            "start_ms": start_ms,
+            "end_ms": end_ms,
+            "formatted_range": format_ms_range(start_ms, end_ms),
+            "quote": resolved_quote,
+            "note": clean_note,
+            "created_at": created_at,
+        }
+
+    def list_highlights(self, source_id: str) -> list[dict[str, Any]]:
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    id, source_id, transcript_id, segment_id,
+                    start_ms, end_ms, quote, note, created_at
+                FROM transcript_highlights
+                WHERE source_id = ?
+                ORDER BY start_ms ASC, created_at ASC
+                """,
+                (source_id,),
+            ).fetchall()
+            return [self._row_to_dict(row) for row in rows]
+
+    def get_highlight(self, highlight_id: str) -> dict[str, Any] | None:
+        with self.db.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT
+                    id, source_id, transcript_id, segment_id,
+                    start_ms, end_ms, quote, note, created_at
+                FROM transcript_highlights
+                WHERE id = ?
+                """,
+                (highlight_id,),
+            ).fetchone()
+            return self._row_to_dict(row) if row is not None else None
+
+    def delete_highlight(self, highlight_id: str) -> bool:
+        with self.db.connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM transcript_highlights WHERE id = ?",
+                (highlight_id,),
+            )
+            conn.execute(
+                "DELETE FROM search_fts WHERE entity_type = 'highlight' AND entity_id = ?",
+                (highlight_id,),
+            )
             return cur.rowcount > 0

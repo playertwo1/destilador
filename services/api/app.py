@@ -43,6 +43,7 @@ from packages.storage.blobs import BlobStore
 from packages.storage.search import purge_deleted_source
 from services.api.config import ApiConfig
 from services.api.logging_utils import get_api_logger, is_sensitive_key, redact_text
+from services.api.routes_highlights import create_highlights_router
 from services.api.routes_ingest import create_ingest_router
 from services.api.routes_insights import create_insights_router
 from services.api.routes_jobs import create_jobs_router
@@ -977,6 +978,7 @@ def create_app(
     blobs = BlobStore(rt.config.data_dir / "blobs")
     exports_dir = rt.config.data_dir / "exports"
     application.include_router(create_ingest_router(rt.db, blobs, require_auth))
+    application.include_router(create_highlights_router(rt.db, blobs, require_auth))
     application.include_router(create_jobs_router(rt.db, require_auth))
     application.include_router(create_sources_url_router(rt.db, require_auth))
     application.include_router(create_insights_router(rt.db, require_auth))
