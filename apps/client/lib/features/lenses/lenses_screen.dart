@@ -73,7 +73,9 @@ class LensesScreen extends StatefulWidget {
     required this.stateStore,
     required this.sourceId,
     this.sourceTitle,
+    this.batchSources,
     required this.onJobStarted,
+    this.onBatchJobsStarted,
     this.onBack,
   });
 
@@ -81,7 +83,9 @@ class LensesScreen extends StatefulWidget {
   final ClientStateStore stateStore;
   final String? sourceId;
   final String? sourceTitle;
+  final List<ImportedSourceRef>? batchSources;
   final void Function(String jobId) onJobStarted;
+  final void Function(List<String> jobIds)? onBatchJobsStarted;
   final VoidCallback? onBack;
 
   @override
@@ -101,8 +105,21 @@ class _LensesScreenState extends State<LensesScreen> {
   String? _pendingIdempotencyKey;
   String? _pendingAttemptSignature;
 
-  bool get _hasValidSource =>
-      widget.sourceId != null && widget.sourceId!.trim().isNotEmpty;
+  List<String> get _effectiveSourceIds {
+    final batch = widget.batchSources;
+    if (batch != null && batch.isNotEmpty) {
+      return batch
+          .map((s) => s.sourceId.trim())
+          .where((id) => id.isNotEmpty)
+          .toList(growable: false);
+    }
+    final single = widget.sourceId?.trim() ?? '';
+    return single.isEmpty ? const <String>[] : <String>[single];
+  }
+
+  bool get _isBatch => _effectiveSourceIds.length > 1;
+
+  bool get _hasValidSource => _effectiveSourceIds.isNotEmpty;
 
   bool get _canStart =>
       _hasValidSource && _selectedLensIds.isNotEmpty && !_starting;
@@ -187,7 +204,7 @@ class _LensesScreenState extends State<LensesScreen> {
       _actionError = null;
     });
     try {
-      final sourceId = widget.sourceId!.trim();
+      final sourceIds = _effectiveSourceIds;
       final objective = _objectiveController.text.trim();
       final selectedKeys = _lenses
           .where((l) => _selectedLensIds.contains(l.id))
@@ -195,15 +212,45 @@ class _LensesScreenState extends State<LensesScreen> {
           .toList()
         ..sort();
       final signature =
-          '$sourceId|${selectedKeys.join(",")}|$_modelProfile|$objective';
+          '${sourceIds.join(",")}|${selectedKeys.join(",")}|$_modelProfile|$objective';
       if (_pendingIdempotencyKey == null ||
           _pendingAttemptSignature != signature) {
         _pendingAttemptSignature = signature;
-        _pendingIdempotencyKey =
-            'distill-$sourceId-${selectedKeys.join(",")}-${DateTime.now().millisecondsSinceEpoch}';
+        _pendingIdempotencyKey = _isBatch
+            ? 'distill-batch-${sourceIds.length}-${selectedKeys.join(",")}-${DateTime.now().millisecondsSinceEpoch}'
+            : 'distill-${sourceIds.first}-${selectedKeys.join(",")}-${DateTime.now().millisecondsSinceEpoch}';
       }
+      if (_isBatch) {
+        final batchResult = await widget.api.startDistillBatch(
+          sourceIds: sourceIds,
+          lensIds: _selectedLensIds.toList(growable: false),
+          modelProfile: _modelProfile,
+          objective: objective.isEmpty ? null : objective,
+          idempotencyKey: _pendingIdempotencyKey,
+        );
+        _pendingIdempotencyKey = null;
+        _pendingAttemptSignature = null;
+        if (batchResult.jobIds.isEmpty) {
+          if (!mounted) return;
+          setState(() {
+            _actionError = 'Nenhum job pôde ser enfileirado para este lote.';
+            _starting = false;
+          });
+          return;
+        }
+        await widget.stateStore.saveActiveJobId(batchResult.jobIds.first);
+        if (!mounted) return;
+        setState(() => _starting = false);
+        if (widget.onBatchJobsStarted != null) {
+          widget.onBatchJobsStarted!(batchResult.jobIds);
+        } else {
+          widget.onJobStarted(batchResult.jobIds.first);
+        }
+        return;
+      }
+
       final job = await widget.api.startDistill(
-        sourceId: sourceId,
+        sourceId: sourceIds.first,
         lensIds: _selectedLensIds.toList(growable: false),
         modelProfile: _modelProfile,
         objective: objective.isEmpty ? null : objective,
@@ -281,9 +328,12 @@ class _LensesScreenState extends State<LensesScreen> {
                 ),
                 const SizedBox(height: DestiladorTokens.space1),
                 Text(
-                  _hasValidSource
-                      ? 'Fonte: ${widget.sourceTitle?.trim().isNotEmpty == true ? widget.sourceTitle!.trim() : widget.sourceId}'
-                      : 'Nenhuma fonte selecionada.',
+                  _isBatch
+                      ? 'Lote: ${_effectiveSourceIds.length} fontes selecionadas'
+                      : _hasValidSource
+                          ? 'Fonte: ${widget.sourceTitle?.trim().isNotEmpty == true ? widget.sourceTitle!.trim() : widget.sourceId}'
+                          : 'Nenhuma fonte selecionada.',
+                  key: const Key('lenses_source_summary'),
                   style: theme.textTheme.bodyMedium?.copyWith(
                     color: _hasValidSource
                         ? DestiladorColors.textSecondary
@@ -406,7 +456,11 @@ class _LensesScreenState extends State<LensesScreen> {
                           )
                         : const Icon(Icons.play_arrow_rounded),
                     label: Text(
-                      _starting ? 'Iniciando...' : 'Iniciar destilação',
+                      _starting
+                          ? 'Iniciando...'
+                          : _isBatch
+                              ? 'Iniciar destilação (${_effectiveSourceIds.length} fontes)'
+                              : 'Iniciar destilação',
                     ),
                   ),
                 ),

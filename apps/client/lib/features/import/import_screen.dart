@@ -8,20 +8,22 @@ enum ImportInputMode { file, url }
 
 /// Tela 02 — Importar (`design.md` e §6).
 ///
-/// Uma entrada por vez (Arquivo/Legenda ou URL/RSS), confirmação explícita de
-/// direito de uso, preflight antes do envio, tratamento de duplicata 409 e
-/// alternativa legal para URL recusada.
+/// Suporta entrada única ou em lote (até 50 arquivos/legendas, URLs ou feeds
+/// RSS), confirmação única de direito de uso, preflight por item, tratamento
+/// de duplicatas e alternativa legal para URLs recusadas.
 class ImportScreen extends StatefulWidget {
   const ImportScreen({
     super.key,
     required this.apiClient,
     required this.onImported,
+    this.onBatchImported,
     this.onOpenExistingSource,
     this.onBack,
   });
 
   final DestiladorApiClient apiClient;
   final void Function(String sourceId, String title) onImported;
+  final void Function(List<ImportedSourceRef> sources)? onBatchImported;
   final ValueChanged<String>? onOpenExistingSource;
   final VoidCallback? onBack;
 
@@ -30,10 +32,14 @@ class ImportScreen extends StatefulWidget {
 }
 
 class _ImportScreenState extends State<ImportScreen> {
+  static const int _maxBatchItems = 50;
+
   final TextEditingController _titleController = TextEditingController();
   final TextEditingController _filePathController = TextEditingController();
   final TextEditingController _urlController = TextEditingController();
   final TextEditingController _sizeBytesController = TextEditingController();
+  final TextEditingController _maxEpisodesController =
+      TextEditingController(text: '10');
 
   ImportInputMode _mode = ImportInputMode.file;
   String _language = 'pt-BR';
@@ -42,6 +48,8 @@ class _ImportScreenState extends State<ImportScreen> {
   bool _isSubmitting = false;
 
   PreflightResult? _preflight;
+  BatchPreflightResult? _batchPreflight;
+  BatchImportResult? _batchResult;
   String? _errorMessage;
   List<String> _rejectedAlternatives = const <String>[];
 
@@ -51,6 +59,7 @@ class _ImportScreenState extends State<ImportScreen> {
     _filePathController.dispose();
     _urlController.dispose();
     _sizeBytesController.dispose();
+    _maxEpisodesController.dispose();
     super.dispose();
   }
 
@@ -59,22 +68,50 @@ class _ImportScreenState extends State<ImportScreen> {
     setState(() {
       _mode = mode;
       _preflight = null;
+      _batchPreflight = null;
+      _batchResult = null;
       _errorMessage = null;
       _rejectedAlternatives = const <String>[];
     });
   }
 
-  bool get _hasRequiredInput {
-    final target = _mode == ImportInputMode.file
-        ? _filePathController.text.trim()
-        : _urlController.text.trim();
-    return target.isNotEmpty;
+  List<String> get _parsedEntries {
+    final raw = _mode == ImportInputMode.file
+        ? _filePathController.text
+        : _urlController.text;
+    return raw
+        .split(RegExp(r'[\r\n]+'))
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty)
+        .toList(growable: false);
   }
+
+  bool get _isMultiEntry => _parsedEntries.length > 1;
+
+  bool get _exceedsBatchLimit => _parsedEntries.length > _maxBatchItems;
+
+  bool get _hasRssEntry =>
+      _mode == ImportInputMode.url &&
+      _parsedEntries.any((entry) => _inferKindFor(entry) == 'rss');
+
+  int get _resolvedMaxEpisodes {
+    final parsed = int.tryParse(_maxEpisodesController.text.trim()) ?? 10;
+    return parsed.clamp(1, _maxBatchItems);
+  }
+
+  bool get _hasRequiredInput => _parsedEntries.isNotEmpty;
 
   bool get _canImport {
     if (!_permissionConfirmed || _isSubmitting || _isChecking) return false;
-    if (!_hasRequiredInput) return false;
-    if (_preflight != null && !_preflight!.supported) return false;
+    if (!_hasRequiredInput || _exceedsBatchLimit) return false;
+    if (!_isMultiEntry && _preflight != null && !_preflight!.supported) {
+      return false;
+    }
+    if (_isMultiEntry &&
+        _batchPreflight != null &&
+        _batchPreflight!.supportedCount == 0) {
+      return false;
+    }
     return true;
   }
 
@@ -92,19 +129,25 @@ class _ImportScreenState extends State<ImportScreen> {
     return (uri != null && uri.host.isNotEmpty) ? uri.host : url;
   }
 
-  String _inferKind() {
+  String _inferKindFor(String entry) {
+    final lower = entry.trim().toLowerCase();
     if (_mode == ImportInputMode.file) {
-      final lower = _filePathController.text.trim().toLowerCase();
       if (lower.endsWith('.srt') || lower.endsWith('.vtt')) {
         return 'subtitle';
       }
       return 'media';
     }
-    final lower = _urlController.text.trim().toLowerCase();
-    if (lower.endsWith('.xml') || lower.contains('rss') || lower.contains('feed')) {
+    if (lower.endsWith('.xml') ||
+        lower.contains('rss') ||
+        lower.contains('feed')) {
       return 'rss';
     }
     return 'url';
+  }
+
+  String _inferKind() {
+    final entries = _parsedEntries;
+    return _inferKindFor(entries.isEmpty ? '' : entries.first);
   }
 
   String _translatePermissionText(String raw) {
@@ -112,6 +155,12 @@ class _ImportScreenState extends State<ImportScreen> {
     if (trimmed == 'confirm_permission' ||
         trimmed.toLowerCase().contains('confirm_permission')) {
       return 'Confirme que você tem direito de processar esta fonte.';
+    }
+    if (trimmed == 'upload_file') {
+      return 'Envie um arquivo de áudio ou vídeo local autorizado.';
+    }
+    if (trimmed == 'upload_subtitle') {
+      return 'Ou importe a legenda em formato SRT ou VTT.';
     }
     return trimmed;
   }
@@ -139,29 +188,80 @@ class _ImportScreenState extends State<ImportScreen> {
             _rejectedAlternatives = const <String>[];
           }
         }
+        if (_batchPreflight != null && _batchPreflight!.supportedCount == 0) {
+          _batchPreflight = null;
+        }
       }
     });
   }
 
   Future<void> _runPreflight() async {
+    final entries = _parsedEntries;
+    if (entries.isEmpty || _exceedsBatchLimit) return;
+
     setState(() {
       _isChecking = true;
       _errorMessage = null;
       _rejectedAlternatives = const <String>[];
       _preflight = null;
+      _batchPreflight = null;
     });
 
     try {
+      if (entries.length > 1) {
+        final items = entries.map((entry) {
+          final kind = _inferKindFor(entry);
+          if (_mode == ImportInputMode.file) {
+            return <String, dynamic>{
+              'kind': kind,
+              'filename': entry.split(RegExp(r'[/\\]')).last,
+            };
+          }
+          return <String, dynamic>{
+            'kind': kind,
+            'url': entry,
+          };
+        }).toList(growable: false);
+
+        final batchResult = await widget.apiClient.preflightBatch(
+          items: items,
+          language: _language,
+          permissionConfirmed: _permissionConfirmed,
+        );
+        if (!mounted) return;
+        final collectedAlternatives = <String>{};
+        for (final item in batchResult.items) {
+          if (!item.supported) {
+            for (final alt in item.alternatives) {
+              collectedAlternatives.add(_translatePermissionText(alt));
+            }
+          }
+        }
+        setState(() {
+          _batchPreflight = batchResult;
+          _isChecking = false;
+          if (batchResult.unsupportedCount > 0) {
+            _rejectedAlternatives = collectedAlternatives.isNotEmpty
+                ? collectedAlternatives.toList(growable: false)
+                : const <String>[
+                    'Envie um arquivo de áudio ou vídeo local que você possui direito de uso.',
+                    'Ou importe a legenda em formato SRT ou VTT.',
+                  ];
+          }
+        });
+        return;
+      }
+
       final sizeBytes = int.tryParse(_sizeBytesController.text.trim());
       final result = await widget.apiClient.preflight(
         kind: _inferKind(),
         filename: _mode == ImportInputMode.file
-            ? _filePathController.text.trim().split(RegExp(r'[/\\]')).last
+            ? entries.first.split(RegExp(r'[/\\]')).last
             : null,
         sizeBytes: _mode == ImportInputMode.file ? sizeBytes : null,
         language: _language,
         permissionConfirmed: _permissionConfirmed,
-        url: _mode == ImportInputMode.url ? _urlController.text.trim() : null,
+        url: _mode == ImportInputMode.url ? entries.first : null,
       );
       if (!mounted) return;
       setState(() {
@@ -197,19 +297,74 @@ class _ImportScreenState extends State<ImportScreen> {
     }
   }
 
+  void _finishWithBatchSources(List<ImportedSourceRef> sources) {
+    if (sources.isEmpty) return;
+    if (widget.onBatchImported != null) {
+      widget.onBatchImported!(sources);
+      return;
+    }
+    widget.onImported(sources.first.sourceId, sources.first.title);
+  }
+
   Future<void> _submitImport() async {
     if (!_canImport) return;
+    final entries = _parsedEntries;
+    if (entries.isEmpty) return;
+
     setState(() {
       _isSubmitting = true;
       _errorMessage = null;
+      _batchResult = null;
       _rejectedAlternatives = const <String>[];
     });
 
+    final useBatch = entries.length > 1 || _hasRssEntry;
     final title = _resolvedTitle();
     try {
+      if (useBatch) {
+        final BatchImportResult result;
+        if (_mode == ImportInputMode.file) {
+          result = await widget.apiClient.uploadFilesBatch(
+            filePaths: entries,
+            language: _language,
+            permissionConfirmed: _permissionConfirmed,
+          );
+        } else {
+          final items = entries.map((entry) {
+            final kind = _inferKindFor(entry);
+            return <String, dynamic>{
+              'kind': kind,
+              'url': entry,
+              if (entries.length == 1 && _titleController.text.trim().isNotEmpty)
+                'title': _titleController.text.trim(),
+            };
+          }).toList(growable: false);
+          result = await widget.apiClient.createUrlSourcesBatch(
+            items: items,
+            language: _language,
+            permissionConfirmed: _permissionConfirmed,
+            maxEpisodes: _resolvedMaxEpisodes,
+            expandRss: true,
+          );
+        }
+        if (!mounted) return;
+        setState(() {
+          _isSubmitting = false;
+          _batchResult = result;
+        });
+
+        final created = result.createdSources;
+        if (created.isNotEmpty &&
+            result.duplicateCount == 0 &&
+            result.errorCount == 0) {
+          _finishWithBatchSources(created);
+        }
+        return;
+      }
+
       if (_mode == ImportInputMode.file) {
         final result = await widget.apiClient.uploadFile(
-          filePath: _filePathController.text.trim(),
+          filePath: entries.first,
           title: title,
           language: _language,
           permissionConfirmed: _permissionConfirmed,
@@ -220,7 +375,7 @@ class _ImportScreenState extends State<ImportScreen> {
       } else {
         final source = await widget.apiClient.createUrlSource(
           kind: _inferKind(),
-          url: _urlController.text.trim(),
+          url: entries.first,
           title: title,
           language: _language,
           permissionConfirmed: _permissionConfirmed,
@@ -322,8 +477,7 @@ class _ImportScreenState extends State<ImportScreen> {
               ),
               const SizedBox(height: DestiladorTokens.space2),
               Text(
-                'Envie uma entrada por vez e confirme que você possui direito '
-                'de uso sobre o material.',
+                'Envie arquivos ou URLs (1 por linha, até 50) e confirme o direito de uso.',
                 style: textTheme.bodyMedium?.copyWith(
                   color: DestiladorColors.textSecondary,
                 ),
@@ -333,6 +487,7 @@ class _ImportScreenState extends State<ImportScreen> {
               Wrap(
                 spacing: DestiladorTokens.space2,
                 runSpacing: DestiladorTokens.space2,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   ChoiceChip(
                     key: const Key('import_mode_file'),
@@ -346,6 +501,37 @@ class _ImportScreenState extends State<ImportScreen> {
                     selected: _mode == ImportInputMode.url,
                     onSelected: (_) => _switchMode(ImportInputMode.url),
                   ),
+                  if (_isMultiEntry)
+                    Container(
+                      key: const Key('import_batch_count_badge'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: DestiladorTokens.space2,
+                        vertical: DestiladorTokens.space1,
+                      ),
+                      decoration: BoxDecoration(
+                        color: _exceedsBatchLimit
+                            ? DestiladorColors.danger.withValues(alpha: 0.16)
+                            : DestiladorColors.surface,
+                        borderRadius: BorderRadius.circular(
+                          DestiladorTokens.radiusSm,
+                        ),
+                        border: Border.all(
+                          color: _exceedsBatchLimit
+                              ? DestiladorColors.danger
+                              : DestiladorColors.border,
+                        ),
+                      ),
+                      child: Text(
+                        _exceedsBatchLimit
+                            ? '${_parsedEntries.length} itens (limite: $_maxBatchItems)'
+                            : '${_parsedEntries.length} ${_parsedEntries.length == 1 ? 'item' : 'itens'} (máx. $_maxBatchItems)',
+                        style: textTheme.bodySmall?.copyWith(
+                          color: _exceedsBatchLimit
+                              ? DestiladorColors.danger
+                              : DestiladorColors.textSecondary,
+                        ),
+                      ),
+                    ),
                 ],
               ),
               const SizedBox(height: DestiladorTokens.space4),
@@ -354,47 +540,75 @@ class _ImportScreenState extends State<ImportScreen> {
                 TextField(
                   key: const Key('import_file_path_field'),
                   controller: _filePathController,
-                  onChanged: (_) => setState(() => _preflight = null),
+                  minLines: 1,
+                  maxLines: 6,
+                  onChanged: (_) => setState(() {
+                    _preflight = null;
+                    _batchPreflight = null;
+                    _batchResult = null;
+                  }),
                   decoration: const InputDecoration(
-                    labelText: 'Caminho do arquivo ou legenda (.mp3, .mp4, .wav, .srt, .vtt)',
+                    labelText:
+                        'Caminho(s) de arquivo ou legenda — um por linha (.mp3, .mp4, .wav, .srt, .vtt)',
                     hintText: r'C:\midia\aula-01.srt',
                   ),
                 ),
-                const SizedBox(height: DestiladorTokens.space3),
-                TextField(
-                  key: const Key('import_size_bytes_field'),
-                  controller: _sizeBytesController,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'Tamanho em bytes (opcional para preflight)',
-                    hintText: 'Ex.: 2048000',
+                if (!_isMultiEntry) ...[
+                  const SizedBox(height: DestiladorTokens.space3),
+                  TextField(
+                    key: const Key('import_size_bytes_field'),
+                    controller: _sizeBytesController,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Tamanho em bytes (opcional para preflight)',
+                      hintText: 'Ex.: 2048000',
+                    ),
                   ),
-                ),
+                ],
               ] else ...[
                 TextField(
                   key: const Key('import_url_field'),
                   controller: _urlController,
-                  keyboardType: TextInputType.url,
+                  keyboardType: TextInputType.multiline,
+                  minLines: 1,
+                  maxLines: 6,
                   onChanged: (_) => setState(() {
                     _preflight = null;
+                    _batchPreflight = null;
+                    _batchResult = null;
                     _rejectedAlternatives = const <String>[];
                   }),
                   decoration: const InputDecoration(
-                    labelText: 'URL direta de áudio/vídeo ou feed RSS autorizado',
+                    labelText:
+                        'URL(s) de áudio/vídeo ou feed RSS autorizado — uma por linha',
                     hintText: 'https://exemplo.com/podcast/feed.xml',
                   ),
                 ),
+                if (_hasRssEntry) ...[
+                  const SizedBox(height: DestiladorTokens.space3),
+                  TextField(
+                    key: const Key('import_max_episodes_field'),
+                    controller: _maxEpisodesController,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Máximo de episódios por feed RSS (1 a 50)',
+                      hintText: '10',
+                    ),
+                  ),
+                ],
               ],
 
-              const SizedBox(height: DestiladorTokens.space3),
-              TextField(
-                key: const Key('import_title_field'),
-                controller: _titleController,
-                decoration: const InputDecoration(
-                  labelText: 'Título (opcional)',
-                  hintText: 'Se vazio, usa o nome do arquivo ou domínio',
+              if (!_isMultiEntry) ...[
+                const SizedBox(height: DestiladorTokens.space3),
+                TextField(
+                  key: const Key('import_title_field'),
+                  controller: _titleController,
+                  decoration: const InputDecoration(
+                    labelText: 'Título (opcional)',
+                    hintText: 'Se vazio, usa o nome do arquivo ou domínio',
+                  ),
                 ),
-              ),
+              ],
               const SizedBox(height: DestiladorTokens.space3),
 
               DropdownButtonFormField<String>(
@@ -457,6 +671,26 @@ class _ImportScreenState extends State<ImportScreen> {
                 const SizedBox(height: DestiladorTokens.space3),
               ],
 
+              if (_batchPreflight != null) ...[
+                _BatchPreflightCard(
+                  result: _batchPreflight!,
+                  onOpenExistingSource: widget.onOpenExistingSource,
+                ),
+                const SizedBox(height: DestiladorTokens.space3),
+              ],
+
+              if (_batchResult != null) ...[
+                _BatchResultCard(
+                  result: _batchResult!,
+                  onOpenExistingSource: widget.onOpenExistingSource,
+                  onContinueToLenses: _batchResult!.createdSources.isNotEmpty
+                      ? () =>
+                          _finishWithBatchSources(_batchResult!.createdSources)
+                      : null,
+                ),
+                const SizedBox(height: DestiladorTokens.space3),
+              ],
+
               if (_rejectedAlternatives.isNotEmpty) ...[
                 _RejectedUrlCard(
                   alternatives: _rejectedAlternatives,
@@ -489,8 +723,11 @@ class _ImportScreenState extends State<ImportScreen> {
                 children: [
                   OutlinedButton.icon(
                     key: const Key('import_preflight_button'),
-                    onPressed:
-                        (_isChecking || !_hasRequiredInput) ? null : _runPreflight,
+                    onPressed: (_isChecking ||
+                            !_hasRequiredInput ||
+                            _exceedsBatchLimit)
+                        ? null
+                        : _runPreflight,
                     icon: _isChecking
                         ? const SizedBox(
                             width: 16,
@@ -498,7 +735,11 @@ class _ImportScreenState extends State<ImportScreen> {
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
                         : const Icon(Icons.fact_check_outlined),
-                    label: const Text('Verificar (Preflight)'),
+                    label: Text(
+                      _isMultiEntry
+                          ? 'Verificar lote (Preflight)'
+                          : 'Verificar (Preflight)',
+                    ),
                   ),
                   FilledButton.icon(
                     key: const Key('import_submit_button'),
@@ -513,7 +754,11 @@ class _ImportScreenState extends State<ImportScreen> {
                             ),
                           )
                         : const Icon(Icons.file_upload_outlined),
-                    label: const Text('Importar'),
+                    label: Text(
+                      _isMultiEntry
+                          ? 'Importar (${_parsedEntries.length})'
+                          : 'Importar',
+                    ),
                   ),
                 ],
               ),
@@ -652,6 +897,209 @@ class _RejectedUrlCard extends StatelessWidget {
             icon: const Icon(Icons.upload_file),
             label: const Text('Alternar para Arquivo / Legenda'),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+class _BatchPreflightCard extends StatelessWidget {
+  const _BatchPreflightCard({
+    required this.result,
+    this.onOpenExistingSource,
+  });
+
+  final BatchPreflightResult result;
+  final ValueChanged<String>? onOpenExistingSource;
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+    final hasIssues = result.unsupportedCount > 0 || result.duplicateCount > 0;
+    final borderColor =
+        hasIssues ? DestiladorColors.warning : DestiladorColors.action;
+
+    return Container(
+      key: const Key('import_batch_preflight_card'),
+      padding: const EdgeInsets.all(DestiladorTokens.space4),
+      decoration: BoxDecoration(
+        color: DestiladorColors.surface,
+        borderRadius: BorderRadius.circular(DestiladorTokens.radiusMd),
+        border: Border.all(color: borderColor),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Preflight do lote: ${result.supportedCount} prontos, '
+            '${result.duplicateCount} duplicados, '
+            '${result.unsupportedCount} recusados',
+            style: textTheme.titleMedium?.copyWith(color: borderColor),
+          ),
+          const SizedBox(height: DestiladorTokens.space2),
+          for (final item in result.items) ...[
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    !item.supported
+                        ? Icons.error_outline
+                        : item.duplicate
+                            ? Icons.copy_all_outlined
+                            : Icons.check_circle_outline,
+                    size: 18,
+                    color: !item.supported
+                        ? DestiladorColors.danger
+                        : item.duplicate
+                            ? DestiladorColors.warning
+                            : DestiladorColors.action,
+                  ),
+                  const SizedBox(width: DestiladorTokens.space2),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          item.displayLabel,
+                          style: textTheme.bodyMedium,
+                        ),
+                        if (item.duplicate)
+                          Text(
+                            'Duplicata detectada',
+                            style: textTheme.bodySmall?.copyWith(
+                              color: DestiladorColors.warning,
+                            ),
+                          ),
+                        for (final warning in item.warnings)
+                          Text(
+                            '• $warning',
+                            style: textTheme.bodySmall?.copyWith(
+                              color: DestiladorColors.warning,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  if (item.existingSourceId != null &&
+                      item.existingSourceId!.isNotEmpty &&
+                      onOpenExistingSource != null)
+                    TextButton(
+                      onPressed: () =>
+                          onOpenExistingSource!(item.existingSourceId!),
+                      child: const Text('Abrir existente'),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _BatchResultCard extends StatelessWidget {
+  const _BatchResultCard({
+    required this.result,
+    this.onOpenExistingSource,
+    this.onContinueToLenses,
+  });
+
+  final BatchImportResult result;
+  final ValueChanged<String>? onOpenExistingSource;
+  final VoidCallback? onContinueToLenses;
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+    final hasWarnings = result.duplicateCount > 0 || result.errorCount > 0;
+    final borderColor =
+        hasWarnings ? DestiladorColors.warning : DestiladorColors.action;
+
+    return Container(
+      key: const Key('import_batch_result_card'),
+      padding: const EdgeInsets.all(DestiladorTokens.space4),
+      decoration: BoxDecoration(
+        color: DestiladorColors.surface,
+        borderRadius: BorderRadius.circular(DestiladorTokens.radiusMd),
+        border: Border.all(color: borderColor),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Resultado do lote: ${result.createdCount} criadas, '
+            '${result.duplicateCount} duplicadas, '
+            '${result.errorCount} erros',
+            style: textTheme.titleMedium?.copyWith(color: borderColor),
+          ),
+          const SizedBox(height: DestiladorTokens.space2),
+          for (final item in result.items) ...[
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    item.isCreated
+                        ? Icons.check_circle_outline
+                        : item.isDuplicate
+                            ? Icons.copy_all_outlined
+                            : Icons.error_outline,
+                    size: 18,
+                    color: item.isCreated
+                        ? DestiladorColors.action
+                        : item.isDuplicate
+                            ? DestiladorColors.warning
+                            : DestiladorColors.danger,
+                  ),
+                  const SizedBox(width: DestiladorTokens.space2),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(item.displayLabel, style: textTheme.bodyMedium),
+                        if (item.errorMessage != null &&
+                            item.errorMessage!.isNotEmpty)
+                          Text(
+                            item.errorMessage!,
+                            style: textTheme.bodySmall?.copyWith(
+                              color: item.isError
+                                  ? DestiladorColors.danger
+                                  : DestiladorColors.warning,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  if (item.isDuplicate &&
+                      item.existingSourceId != null &&
+                      item.existingSourceId!.isNotEmpty &&
+                      onOpenExistingSource != null)
+                    TextButton(
+                      key: Key('batch_open_existing_${item.existingSourceId}'),
+                      onPressed: () =>
+                          onOpenExistingSource!(item.existingSourceId!),
+                      child: const Text('Abrir existente'),
+                    ),
+                ],
+              ),
+            ),
+          ],
+          if (onContinueToLenses != null) ...[
+            const SizedBox(height: DestiladorTokens.space3),
+            FilledButton.icon(
+              key: const Key('import_continue_to_lenses_button'),
+              onPressed: onContinueToLenses,
+              icon: const Icon(Icons.arrow_forward),
+              label: Text(
+                'Continuar para lentes (${result.createdSources.length} '
+                '${result.createdSources.length == 1 ? 'fonte' : 'fontes'})',
+              ),
+            ),
+          ],
         ],
       ),
     );

@@ -28,6 +28,12 @@ abstract class DestiladorApiClient {
     String? url,
   });
 
+  Future<BatchPreflightResult> preflightBatch({
+    required List<Map<String, dynamic>> items,
+    String language = 'pt-BR',
+    bool permissionConfirmed = false,
+  });
+
   Future<UploadResult> uploadFile({
     required String filePath,
     required String title,
@@ -38,6 +44,14 @@ abstract class DestiladorApiClient {
     String? filename,
   });
 
+  Future<BatchImportResult> uploadFilesBatch({
+    required List<String> filePaths,
+    List<String>? titles,
+    String language = 'pt-BR',
+    bool permissionConfirmed = true,
+    String permissionBasis = 'user_confirmed',
+  });
+
   Future<SourceItem> createUrlSource({
     required String kind,
     required String url,
@@ -45,6 +59,15 @@ abstract class DestiladorApiClient {
     String language = 'pt-BR',
     bool permissionConfirmed = true,
     String permissionBasis = 'user_confirmed',
+  });
+
+  Future<BatchImportResult> createUrlSourcesBatch({
+    required List<Map<String, dynamic>> items,
+    String language = 'pt-BR',
+    bool permissionConfirmed = true,
+    String permissionBasis = 'user_confirmed',
+    int maxEpisodes = 10,
+    bool expandRss = true,
   });
 
   Future<List<LensItem>> listLenses();
@@ -58,6 +81,15 @@ abstract class DestiladorApiClient {
 
   Future<JobStatus> startDistill({
     required String sourceId,
+    List<String> lensIds = const <String>[],
+    String modelProfile = 'local_default',
+    bool reuseTranscript = true,
+    String? objective,
+    String? idempotencyKey,
+  });
+
+  Future<BatchDistillResult> startDistillBatch({
+    required List<String> sourceIds,
     List<String> lensIds = const <String>[],
     String modelProfile = 'local_default',
     bool reuseTranscript = true,
@@ -366,6 +398,27 @@ class HttpDestiladorApiClient
   }
 
   @override
+  Future<BatchPreflightResult> preflightBatch({
+    required List<Map<String, dynamic>> items,
+    String language = 'pt-BR',
+    bool permissionConfirmed = false,
+  }) async {
+    final res = await _sendJson(
+      'POST',
+      '/v1/sources/preflight/batch',
+      body: <String, dynamic>{
+        'items': items,
+        'language': language,
+        'permission_confirmed': permissionConfirmed,
+      },
+    );
+    if (res is Map<String, dynamic>) {
+      return BatchPreflightResult.fromJson(res);
+    }
+    throw const ApiException(500, 'INVALID_RESPONSE', 'Resposta inválida.');
+  }
+
+  @override
   Future<UploadResult> uploadFile({
     required String filePath,
     required String title,
@@ -444,6 +497,89 @@ class HttpDestiladorApiClient
   }
 
   @override
+  Future<BatchImportResult> uploadFilesBatch({
+    required List<String> filePaths,
+    List<String>? titles,
+    String language = 'pt-BR',
+    bool permissionConfirmed = true,
+    String permissionBasis = 'user_confirmed',
+  }) async {
+    final boundary = '----destilador-batch-${DateTime.now().microsecondsSinceEpoch}';
+    final uri = _buildUri('/v1/sources/upload/batch');
+    HttpClientResponse response;
+    try {
+      final request = await _httpClient.openUrl('POST', uri).timeout(timeout);
+      _applyHeaders(request, json: false);
+      request.headers.set(
+        HttpHeaders.contentTypeHeader,
+        'multipart/form-data; boundary=$boundary',
+      );
+
+      final builder = BytesBuilder(copy: false);
+      void addField(String name, String value) {
+        builder.add(utf8.encode('--$boundary\r\n'));
+        builder.add(
+          utf8.encode('Content-Disposition: form-data; name="$name"\r\n\r\n'),
+        );
+        builder.add(utf8.encode('$value\r\n'));
+      }
+
+      addField('language', language);
+      addField('permission_basis', permissionBasis);
+      addField('permission_confirmed', permissionConfirmed ? 'true' : 'false');
+      if (titles != null) {
+        for (final t in titles) {
+          addField('titles', t);
+        }
+      }
+
+      for (final filePath in filePaths) {
+        final resolvedBytes = await File(filePath).readAsBytes();
+        final resolvedName = filePath.split(RegExp(r'[/\\]')).last;
+        builder.add(utf8.encode('--$boundary\r\n'));
+        builder.add(
+          utf8.encode(
+            'Content-Disposition: form-data; name="files"; filename="$resolvedName"\r\n'
+            'Content-Type: application/octet-stream\r\n\r\n',
+          ),
+        );
+        builder.add(resolvedBytes);
+        builder.add(utf8.encode('\r\n'));
+      }
+      builder.add(utf8.encode('--$boundary--\r\n'));
+
+      final payloadBytes = builder.takeBytes();
+      request.contentLength = payloadBytes.length;
+      request.add(payloadBytes);
+      response = await request.close().timeout(timeout);
+    } on SocketException catch (e) {
+      throw ApiException(
+        0,
+        'CONNECTION_ERROR',
+        'Sem conexão com o motor local: ${e.message}',
+        retryable: true,
+      );
+    } on Exception catch (e) {
+      throw ApiException(
+        0,
+        'NETWORK_ERROR',
+        'Falha ao enviar lote de arquivos: $e',
+        retryable: true,
+      );
+    }
+
+    final raw = await response.transform(utf8.decoder).join().timeout(timeout);
+    final decoded = _tryDecode(raw);
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      if (decoded is Map<String, dynamic>) {
+        return BatchImportResult.fromJson(decoded);
+      }
+      throw const ApiException(500, 'INVALID_RESPONSE', 'Resposta inválida.');
+    }
+    throw _parseError(response.statusCode, decoded, raw);
+  }
+
+  @override
   Future<SourceItem> createUrlSource({
     required String kind,
     required String url,
@@ -466,6 +602,33 @@ class HttpDestiladorApiClient
     );
     if (res is Map<String, dynamic>) {
       return SourceItem.fromJson(res);
+    }
+    throw const ApiException(500, 'INVALID_RESPONSE', 'Resposta inválida.');
+  }
+
+  @override
+  Future<BatchImportResult> createUrlSourcesBatch({
+    required List<Map<String, dynamic>> items,
+    String language = 'pt-BR',
+    bool permissionConfirmed = true,
+    String permissionBasis = 'user_confirmed',
+    int maxEpisodes = 10,
+    bool expandRss = true,
+  }) async {
+    final res = await _sendJson(
+      'POST',
+      '/v1/sources/batch',
+      body: <String, dynamic>{
+        'items': items,
+        'language': language,
+        'permission_basis': permissionBasis,
+        'permission_confirmed': permissionConfirmed,
+        'max_episodes': maxEpisodes,
+        'expand_rss': expandRss,
+      },
+    );
+    if (res is Map<String, dynamic>) {
+      return BatchImportResult.fromJson(res);
     }
     throw const ApiException(500, 'INVALID_RESPONSE', 'Resposta inválida.');
   }
@@ -539,6 +702,37 @@ class HttpDestiladorApiClient
       final merged = Map<String, dynamic>.from(res);
       merged.putIfAbsent('source_id', () => sourceId);
       return JobStatus.fromJson(merged);
+    }
+    throw const ApiException(500, 'INVALID_RESPONSE', 'Resposta inválida.');
+  }
+
+  @override
+  Future<BatchDistillResult> startDistillBatch({
+    required List<String> sourceIds,
+    List<String> lensIds = const <String>[],
+    String modelProfile = 'local_default',
+    bool reuseTranscript = true,
+    String? objective,
+    String? idempotencyKey,
+  }) async {
+    final body = <String, dynamic>{
+      'source_ids': sourceIds,
+      'lens_ids': lensIds,
+      'model_profile': modelProfile,
+      'reuse_transcript': reuseTranscript,
+      if (objective != null && objective.trim().isNotEmpty)
+        'objective': objective.trim(),
+    };
+    final res = await _sendJson(
+      'POST',
+      '/v1/sources/distill/batch',
+      body: body,
+      extraHeaders: idempotencyKey != null
+          ? <String, String>{'Idempotency-Key': idempotencyKey}
+          : null,
+    );
+    if (res is Map<String, dynamic>) {
+      return BatchDistillResult.fromJson(res);
     }
     throw const ApiException(500, 'INVALID_RESPONSE', 'Resposta inválida.');
   }

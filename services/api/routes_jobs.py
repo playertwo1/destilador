@@ -20,6 +20,7 @@ from packages.storage.jobs import TERMINAL_STATES, JobRepository
 SUPPORTED_MODEL_PROFILES: frozenset[str] = frozenset(
     {"local_default", "local", "ollama", "mock", "remote_openai", "remote_gemini"}
 )
+MAX_BATCH_DISTILL_ITEMS = 50
 
 
 class DistillRequestIn(BaseModel):
@@ -45,6 +46,56 @@ class DistillRequestIn(BaseModel):
                 f"model_profile inválido: {value!r}. Valores suportados: {allowed}."
             )
         return normalized
+
+
+class BatchDistillRequestIn(BaseModel):
+    """Payload para disparar destilação em lote com lentes e perfil compartilhados."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source_ids: list[str] = Field(min_length=1, max_length=MAX_BATCH_DISTILL_ITEMS)
+    kind: str = Field(default="distill", min_length=1, max_length=64)
+    params: dict[str, Any] = Field(default_factory=dict)
+    lens_ids: list[str] | None = None
+    lenses: list[str] | None = None
+    model_profile: str = Field(default="local_default", min_length=1, max_length=64)
+    reuse_transcript: bool = True
+    objective: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("model_profile")
+    @classmethod
+    def _validate_model_profile(cls, value: str) -> str:
+        normalized = value.strip()
+        if normalized not in SUPPORTED_MODEL_PROFILES:
+            allowed = ", ".join(sorted(SUPPORTED_MODEL_PROFILES))
+            raise ValueError(
+                f"model_profile inválido: {value!r}. Valores suportados: {allowed}."
+            )
+        return normalized
+
+
+def _build_distill_job_params(req: DistillRequestIn | BatchDistillRequestIn) -> dict[str, Any]:
+    job_params = dict(req.params)
+    if req.lens_ids is not None:
+        job_params["lens_ids"] = list(req.lens_ids)
+    if req.lenses is not None:
+        job_params["lenses"] = list(req.lenses)
+    if "model_profile" in req.model_fields_set:
+        job_params["model_profile"] = req.model_profile
+    elif (
+        "model_profile" in job_params
+        and str(job_params["model_profile"]).strip() not in SUPPORTED_MODEL_PROFILES
+    ):
+        raise DestiladorError(
+            ErrorCode.VALIDATION_ERROR,
+            f"model_profile inválido: {job_params['model_profile']!r}.",
+            status_code=422,
+        )
+    if "reuse_transcript" in req.model_fields_set:
+        job_params["reuse_transcript"] = req.reuse_transcript
+    if req.objective is not None:
+        job_params["objective"] = req.objective
+    return job_params
 
 
 def _public_job(job: dict[str, Any]) -> dict[str, Any]:
@@ -82,6 +133,81 @@ def create_jobs_router(db: Database, auth_dep: Any) -> APIRouter:
     )
     repo = JobRepository(db)
 
+    @router.post("/sources/distill/batch", status_code=202)
+    def distill_sources_batch(
+        payload: BatchDistillRequestIn,
+        idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    ) -> dict[str, Any]:
+        job_params = _build_distill_job_params(payload)
+        base_key = idempotency_key.strip() if idempotency_key and idempotency_key.strip() else None
+
+        items_out: list[dict[str, Any]] = []
+        job_ids: list[str] = []
+        queued_count = 0
+        error_count = 0
+
+        for idx, raw_source_id in enumerate(payload.source_ids):
+            source_id = raw_source_id.strip()
+            if not source_id:
+                error_count += 1
+                items_out.append(
+                    {
+                        "index": idx,
+                        "source_id": raw_source_id,
+                        "status": "error",
+                        "error": {
+                            "code": ErrorCode.VALIDATION_ERROR,
+                            "message": "source_id vazio.",
+                        },
+                    }
+                )
+                continue
+
+            item_key = f"{base_key}:{idx}:{source_id}" if base_key else new_uuid()
+            try:
+                job, _created = repo.enqueue_job(
+                    source_id=source_id,
+                    kind=payload.kind,
+                    params=job_params,
+                    idempotency_key=item_key,
+                )
+            except DestiladorError as exc:
+                error_count += 1
+                items_out.append(
+                    {
+                        "index": idx,
+                        "source_id": source_id,
+                        "status": "error",
+                        "error": {
+                            "code": exc.code,
+                            "message": exc.message,
+                        },
+                    }
+                )
+                continue
+
+            queued_count += 1
+            job_ids.append(str(job["id"]))
+            items_out.append(
+                {
+                    "index": idx,
+                    "source_id": source_id,
+                    "status": "queued",
+                    "job_id": job["id"],
+                    "state": job["state"],
+                    "stage": job["stage"],
+                    "idempotency_key": job["idempotency_key"],
+                }
+            )
+
+        return {
+            "total": len(items_out),
+            "queued_count": queued_count,
+            "error_count": error_count,
+            "job_ids": job_ids,
+            "items": items_out,
+        }
+
     @router.post("/sources/{source_id}/distill", status_code=202)
     def distill_source(
         source_id: str,
@@ -89,26 +215,7 @@ def create_jobs_router(db: Database, auth_dep: Any) -> APIRouter:
         idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
     ) -> dict[str, Any]:
         req = payload or DistillRequestIn()
-        job_params = dict(req.params)
-        if req.lens_ids is not None:
-            job_params["lens_ids"] = list(req.lens_ids)
-        if req.lenses is not None:
-            job_params["lenses"] = list(req.lenses)
-        if "model_profile" in req.model_fields_set:
-            job_params["model_profile"] = req.model_profile
-        elif (
-            "model_profile" in job_params
-            and str(job_params["model_profile"]).strip() not in SUPPORTED_MODEL_PROFILES
-        ):
-            raise DestiladorError(
-                ErrorCode.VALIDATION_ERROR,
-                f"model_profile inválido: {job_params['model_profile']!r}.",
-                status_code=422,
-            )
-        if "reuse_transcript" in req.model_fields_set:
-            job_params["reuse_transcript"] = req.reuse_transcript
-        if req.objective is not None:
-            job_params["objective"] = req.objective
+        job_params = _build_distill_job_params(req)
         key = idempotency_key.strip() if idempotency_key and idempotency_key.strip() else new_uuid()
         job, _created = repo.enqueue_job(
             source_id=source_id,
