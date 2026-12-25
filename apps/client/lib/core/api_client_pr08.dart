@@ -50,6 +50,8 @@ abstract class DestiladorReadingApi {
   Future<SearchResponse> searchLibrary({
     required String query,
     List<String>? scopeSourceIds,
+    String? collectionId,
+    List<String>? tagIds,
     String? language,
     String? lensId,
     String? kind,
@@ -60,6 +62,8 @@ abstract class DestiladorReadingApi {
   Future<QaResponse> askQa({
     required String question,
     List<String>? scopeSourceIds,
+    String? collectionId,
+    List<String>? tagIds,
     String? sessionId,
   });
 
@@ -468,6 +472,8 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
   Future<SearchResponse> searchLibrary({
     required String query,
     List<String>? scopeSourceIds,
+    String? collectionId,
+    List<String>? tagIds,
     String? language,
     String? lensId,
     String? kind,
@@ -486,6 +492,9 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
       body: <String, dynamic>{
         'query': query,
         'scope_source_ids': ?scopeSourceIds,
+        if (collectionId != null && collectionId.trim().isNotEmpty)
+          'collection_id': collectionId.trim(),
+        if (tagIds != null && tagIds.isNotEmpty) 'tag_ids': tagIds,
         if (filters.isNotEmpty) 'filters': filters,
         'limit': limit,
         'vector_enabled': vectorEnabled,
@@ -505,6 +514,8 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
   Future<QaResponse> askQa({
     required String question,
     List<String>? scopeSourceIds,
+    String? collectionId,
+    List<String>? tagIds,
     String? sessionId,
   }) async {
     final res = await _sendJson(
@@ -513,6 +524,9 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
       body: <String, dynamic>{
         'question': question,
         'scope_source_ids': ?scopeSourceIds,
+        if (collectionId != null && collectionId.trim().isNotEmpty)
+          'collection_id': collectionId.trim(),
+        if (tagIds != null && tagIds.isNotEmpty) 'tag_ids': tagIds,
         if (sessionId != null && sessionId.trim().isNotEmpty)
           'session_id': sessionId.trim(),
       },

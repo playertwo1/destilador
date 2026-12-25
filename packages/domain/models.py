@@ -34,6 +34,41 @@ class ErrorEnvelope(BaseModel):
     error: ErrorDetail
 
 
+class CollectionSummaryOut(BaseModel):
+    """Resumo compacto de uma coleção vinculada a uma fonte."""
+
+    id: str
+    name: str
+
+
+class TagSummaryOut(BaseModel):
+    """Resumo compacto de uma tag vinculada a uma fonte."""
+
+    id: str
+    name: str
+
+
+class CollectionOut(BaseModel):
+    """Representação pública de uma coleção salva."""
+
+    id: str
+    name: str
+    description: str = ""
+    source_count: int = 0
+    created_at: str
+    updated_at: str
+
+
+class TagOut(BaseModel):
+    """Representação pública de uma tag leve."""
+
+    id: str
+    name: str
+    source_count: int = 0
+    created_at: str
+    updated_at: str
+
+
 class SourceOut(BaseModel):
     """Representação pública de uma fonte."""
 
@@ -50,6 +85,8 @@ class SourceOut(BaseModel):
     status: str = "ready"
     insights_count: int = 0
     progress: float | None = None
+    collections: list[CollectionSummaryOut] = Field(default_factory=list)
+    tags: list[TagSummaryOut] = Field(default_factory=list)
 
 
 class LensOut(BaseModel):

@@ -13,6 +13,8 @@ abstract class DestiladorApiClient {
     String? language,
     String? status,
     String? lens,
+    String? collectionId,
+    String? tag,
   });
 
   Future<void> deleteSource(String sourceId);
@@ -72,11 +74,52 @@ abstract class DestiladorApiClient {
   Future<String> exchangePairingCode(String code, String deviceName);
 }
 
+/// Contrato opcional de coleções salvas e tags leves.
+abstract class DestiladorCollectionsApi {
+  Future<List<CollectionItem>> listCollections();
+
+  Future<CollectionItem> createCollection({
+    required String name,
+    String description = '',
+  });
+
+  Future<CollectionItem> renameCollection(
+    String collectionId, {
+    required String name,
+    String? description,
+  });
+
+  Future<void> deleteCollection(String collectionId);
+
+  Future<void> attachSourcesToCollection(
+    String collectionId,
+    List<String> sourceIds,
+  );
+
+  Future<void> detachSourcesFromCollection(
+    String collectionId,
+    List<String> sourceIds,
+  );
+
+  Future<List<TagItem>> listTags();
+
+  Future<TagItem> createTag({required String name});
+
+  Future<TagItem> renameTag(String tagId, {required String name});
+
+  Future<void> deleteTag(String tagId);
+
+  Future<void> attachSourcesToTag(String tagId, List<String> sourceIds);
+
+  Future<void> detachSourcesFromTag(String tagId, List<String> sourceIds);
+}
+
 /// Implementação usando `dart:io` `HttpClient` sem dependências extras.
 ///
 /// Autenticação sempre no header `Authorization: Bearer <token>` (nunca em
 /// query string).
-class HttpDestiladorApiClient implements DestiladorApiClient {
+class HttpDestiladorApiClient
+    implements DestiladorApiClient, DestiladorCollectionsApi {
   HttpDestiladorApiClient({
     String baseUrl = 'http://127.0.0.1:8765',
     String? token,
@@ -238,6 +281,8 @@ class HttpDestiladorApiClient implements DestiladorApiClient {
     String? language,
     String? status,
     String? lens,
+    String? collectionId,
+    String? tag,
   }) async {
     const int maxPages = 25;
     const int maxSources = 500;
@@ -253,6 +298,8 @@ class HttpDestiladorApiClient implements DestiladorApiClient {
           'language': language,
           'status': status,
           'lens': lens,
+          'collection_id': collectionId,
+          'tag': tag,
           if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
         },
       );
@@ -547,6 +594,154 @@ class HttpDestiladorApiClient implements DestiladorApiClient {
       500,
       'INVALID_RESPONSE',
       'Token de sessão não retornado pelo motor local.',
+    );
+  }
+
+  @override
+  Future<List<CollectionItem>> listCollections() async {
+    final res = await _sendJson('GET', '/v1/collections');
+    if (res is List) {
+      return res
+          .whereType<Map<String, dynamic>>()
+          .map(CollectionItem.fromJson)
+          .toList(growable: false);
+    }
+    return const <CollectionItem>[];
+  }
+
+  @override
+  Future<CollectionItem> createCollection({
+    required String name,
+    String description = '',
+  }) async {
+    final res = await _sendJson(
+      'POST',
+      '/v1/collections',
+      body: <String, dynamic>{
+        'name': name.trim(),
+        'description': description.trim(),
+      },
+    );
+    if (res is Map<String, dynamic>) {
+      return CollectionItem.fromJson(res);
+    }
+    throw const ApiException(500, 'INVALID_RESPONSE', 'Resposta inválida.');
+  }
+
+  @override
+  Future<CollectionItem> renameCollection(
+    String collectionId, {
+    required String name,
+    String? description,
+  }) async {
+    final res = await _sendJson(
+      'PATCH',
+      '/v1/collections/$collectionId',
+      body: <String, dynamic>{
+        'name': name.trim(),
+        if (description != null) 'description': description.trim(),
+      },
+    );
+    if (res is Map<String, dynamic>) {
+      return CollectionItem.fromJson(res);
+    }
+    throw const ApiException(500, 'INVALID_RESPONSE', 'Resposta inválida.');
+  }
+
+  @override
+  Future<void> deleteCollection(String collectionId) async {
+    await _sendJson('DELETE', '/v1/collections/$collectionId');
+  }
+
+  @override
+  Future<void> attachSourcesToCollection(
+    String collectionId,
+    List<String> sourceIds,
+  ) async {
+    if (sourceIds.isEmpty) return;
+    await _sendJson(
+      'POST',
+      '/v1/collections/$collectionId/sources',
+      body: <String, dynamic>{'source_ids': sourceIds},
+    );
+  }
+
+  @override
+  Future<void> detachSourcesFromCollection(
+    String collectionId,
+    List<String> sourceIds,
+  ) async {
+    if (sourceIds.isEmpty) return;
+    await _sendJson(
+      'POST',
+      '/v1/collections/$collectionId/sources/detach',
+      body: <String, dynamic>{'source_ids': sourceIds},
+    );
+  }
+
+  @override
+  Future<List<TagItem>> listTags() async {
+    final res = await _sendJson('GET', '/v1/tags');
+    if (res is List) {
+      return res
+          .whereType<Map<String, dynamic>>()
+          .map(TagItem.fromJson)
+          .toList(growable: false);
+    }
+    return const <TagItem>[];
+  }
+
+  @override
+  Future<TagItem> createTag({required String name}) async {
+    final res = await _sendJson(
+      'POST',
+      '/v1/tags',
+      body: <String, dynamic>{'name': name.trim()},
+    );
+    if (res is Map<String, dynamic>) {
+      return TagItem.fromJson(res);
+    }
+    throw const ApiException(500, 'INVALID_RESPONSE', 'Resposta inválida.');
+  }
+
+  @override
+  Future<TagItem> renameTag(String tagId, {required String name}) async {
+    final res = await _sendJson(
+      'PATCH',
+      '/v1/tags/$tagId',
+      body: <String, dynamic>{'name': name.trim()},
+    );
+    if (res is Map<String, dynamic>) {
+      return TagItem.fromJson(res);
+    }
+    throw const ApiException(500, 'INVALID_RESPONSE', 'Resposta inválida.');
+  }
+
+  @override
+  Future<void> deleteTag(String tagId) async {
+    await _sendJson('DELETE', '/v1/tags/$tagId');
+  }
+
+  @override
+  Future<void> attachSourcesToTag(String tagId, List<String> sourceIds) async {
+    if (sourceIds.isEmpty) return;
+    await _sendJson(
+      'POST',
+      '/v1/tags/$tagId/sources',
+      body: <String, dynamic>{'source_ids': sourceIds},
+    );
+  }
+
+  @override
+  Future<void> detachSourcesFromTag(
+    String tagId,
+    List<String> sourceIds,
+  ) async {
+    if (sourceIds.isEmpty) return;
+    await _sendJson(
+      'POST',
+      '/v1/tags/$tagId/sources/detach',
+      body: <String, dynamic>{'source_ids': sourceIds},
     );
   }
 
