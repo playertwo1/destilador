@@ -1,0 +1,444 @@
+"""Repositório persistente de jobs com fila, lease, heartbeat, checkpoint e idempotência."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from packages.domain.errors import DestiladorError, ErrorCode
+from packages.domain.models import new_uuid, utc_now_iso
+from packages.storage.db import Database
+
+PIPELINE_STAGES: tuple[str, ...] = (
+    "ingesting",
+    "transcribing",
+    "segmenting",
+    "extracting",
+    "indexing",
+)
+
+ACTIVE_STATES: frozenset[str] = frozenset(PIPELINE_STAGES)
+TERMINAL_STATES: frozenset[str] = frozenset({"succeeded", "partial", "failed", "canceled"})
+RETRYABLE_STATES: frozenset[str] = frozenset({"failed", "canceled", "partial"})
+JOB_STATES: frozenset[str] = frozenset({"queued", *PIPELINE_STAGES, *TERMINAL_STATES})
+
+_META_KEY = "_meta"
+
+
+def _parse_iso(ts: str) -> datetime:
+    return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+
+
+def _iso(dt: datetime) -> str:
+    return dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+def compute_params_hash(params: dict[str, Any] | None) -> str:
+    """Calcula SHA-256 canônico dos parâmetros de entrada do job."""
+    clean = {k: v for k, v in (params or {}).items() if k != _META_KEY}
+    canonical = json.dumps(clean, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _split_params_and_meta(raw_json: str | None) -> tuple[dict[str, Any], dict[str, Any]]:
+    if not raw_json:
+        return {}, {}
+    try:
+        parsed = json.loads(raw_json)
+    except json.JSONDecodeError:
+        return {}, {}
+    if not isinstance(parsed, dict):
+        return {}, {}
+    meta = parsed.get(_META_KEY)
+    meta_dict = dict(meta) if isinstance(meta, dict) else {}
+    user_params = {k: v for k, v in parsed.items() if k != _META_KEY}
+    return user_params, meta_dict
+
+
+def _merge_params_and_meta(user_params: dict[str, Any], meta: dict[str, Any]) -> str:
+    payload = {k: v for k, v in user_params.items() if k != _META_KEY}
+    payload[_META_KEY] = meta
+    return json.dumps(payload, sort_keys=True, ensure_ascii=False)
+
+
+def _row_to_job(row: sqlite3.Row) -> dict[str, Any]:
+    data = dict(row)
+    user_params, meta = _split_params_and_meta(data.get("params_json"))
+    params_hash = meta.get("params_hash") or compute_params_hash(user_params)
+    checkpoint = meta.get("checkpoint") if isinstance(meta.get("checkpoint"), dict) else {}
+    completed_stages = (
+        list(meta.get("completed_stages"))
+        if isinstance(meta.get("completed_stages"), list)
+        else []
+    )
+    data["params"] = user_params
+    data["params_hash"] = params_hash
+    data["checkpoint"] = checkpoint
+    data["completed_stages"] = completed_stages
+    data["worker_id"] = meta.get("worker_id")
+    data["parent_job_id"] = meta.get("parent_job_id")
+    data["can_retry"] = data["state"] in RETRYABLE_STATES
+    return data
+
+
+class JobRepository:
+    """Gerencia ciclo de vida completo de jobs no SQLite."""
+
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def enqueue_job(
+        self,
+        source_id: str,
+        kind: str,
+        params: dict[str, Any] | None,
+        idempotency_key: str,
+        parent_job_id: str | None = None,
+    ) -> tuple[dict[str, Any], bool]:
+        """Enfileira um novo job ou retorna o existente se idempotente.
+
+        Retorna ``(job, created)``. Se ``idempotency_key`` já existir com
+        ``source_id``, ``kind`` ou ``params_hash`` divergentes, lança ``CONFLICT`` (409).
+        """
+        if not idempotency_key or not idempotency_key.strip():
+            raise DestiladorError(
+                ErrorCode.VALIDATION_ERROR,
+                "idempotency_key é obrigatório.",
+                status_code=400,
+            )
+
+        clean_params = {k: v for k, v in (params or {}).items() if k != _META_KEY}
+        params_hash = compute_params_hash(clean_params)
+        now = utc_now_iso()
+        job_id = new_uuid()
+        meta: dict[str, Any] = {
+            "params_hash": params_hash,
+            "completed_stages": [],
+            "checkpoint": {},
+            "worker_id": None,
+            "parent_job_id": parent_job_id,
+        }
+        params_json = _merge_params_and_meta(clean_params, meta)
+
+        with self.db.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute(
+                "SELECT * FROM jobs WHERE idempotency_key = ? LIMIT 1",
+                (idempotency_key,),
+            ).fetchone()
+            if existing is not None:
+                existing_job = _row_to_job(existing)
+                if (
+                    existing_job["source_id"] == source_id
+                    and existing_job["kind"] == kind
+                    and existing_job["params_hash"] == params_hash
+                ):
+                    return existing_job, False
+                raise DestiladorError(
+                    ErrorCode.CONFLICT,
+                    "Idempotency-Key já utilizada com parâmetros diferentes.",
+                    status_code=409,
+                )
+
+            source_row = conn.execute(
+                "SELECT id FROM sources WHERE id = ? AND deleted_at IS NULL",
+                (source_id,),
+            ).fetchone()
+            if source_row is None:
+                raise DestiladorError(
+                    ErrorCode.NOT_FOUND,
+                    f"Fonte não encontrada: {source_id}.",
+                    status_code=404,
+                )
+
+            conn.execute(
+                """
+                INSERT INTO jobs (
+                    id, source_id, kind, params_json, state, stage,
+                    work_done, work_total, attempts, lease_until,
+                    heartbeat_at, error_code, idempotency_key,
+                    created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, 'queued', 'queued', 0, NULL, 0, NULL, NULL, NULL, ?, ?, ?)
+                """,
+                (job_id, source_id, kind, params_json, idempotency_key, now, now),
+            )
+            row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            assert row is not None
+            return _row_to_job(row), True
+
+    def get_job(self, job_id: str) -> dict[str, Any] | None:
+        """Retorna um job por ID ou ``None`` se não existir."""
+        with self.db.connect() as conn:
+            row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            return _row_to_job(row) if row is not None else None
+
+    def list_jobs(
+        self,
+        source_id: str | None = None,
+        state: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Lista jobs com filtros opcionais por fonte e estado."""
+        clauses: list[str] = []
+        args: list[Any] = []
+        if source_id is not None:
+            clauses.append("source_id = ?")
+            args.append(source_id)
+        if state is not None:
+            clauses.append("state = ?")
+            args.append(state)
+
+        sql = "SELECT * FROM jobs"
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY created_at ASC"
+
+        with self.db.connect() as conn:
+            rows = conn.execute(sql, tuple(args)).fetchall()
+            return [_row_to_job(row) for row in rows]
+
+    def acquire_next_job(self, worker_id: str, lease_seconds: int = 30) -> dict[str, Any] | None:
+        """Adquire atomicamente o próximo job elegível ou com lease expirado."""
+        now_dt = datetime.now(UTC)
+        now = _iso(now_dt)
+        lease_until = _iso(now_dt + timedelta(seconds=lease_seconds))
+        active_placeholders = ", ".join("?" for _ in PIPELINE_STAGES)
+
+        with self.db.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                f"""
+                SELECT * FROM jobs
+                WHERE state = 'queued'
+                   OR (
+                        state IN ({active_placeholders})
+                        AND (lease_until IS NULL OR lease_until < ?)
+                   )
+                ORDER BY created_at ASC
+                LIMIT 1
+                """,
+                (*PIPELINE_STAGES, now),
+            ).fetchone()
+            if row is None:
+                return None
+
+            user_params, meta = _split_params_and_meta(row["params_json"])
+            meta["worker_id"] = worker_id
+            meta.setdefault("params_hash", compute_params_hash(user_params))
+            meta.setdefault("completed_stages", [])
+            meta.setdefault("checkpoint", {})
+            updated_params_json = _merge_params_and_meta(user_params, meta)
+
+            conn.execute(
+                """
+                UPDATE jobs
+                SET attempts = attempts + 1,
+                    lease_until = ?,
+                    heartbeat_at = ?,
+                    params_json = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (lease_until, now, updated_params_json, now, row["id"]),
+            )
+            updated = conn.execute("SELECT * FROM jobs WHERE id = ?", (row["id"],)).fetchone()
+            assert updated is not None
+            return _row_to_job(updated)
+
+    def heartbeat(self, job_id: str, lease_seconds: int = 30) -> bool:
+        """Renova o lease do job; retorna ``False`` se cancelado ou terminal."""
+        now_dt = datetime.now(UTC)
+        now = _iso(now_dt)
+        lease_until = _iso(now_dt + timedelta(seconds=lease_seconds))
+        terminal_placeholders = ", ".join("?" for _ in TERMINAL_STATES)
+
+        with self.db.connect() as conn:
+            cur = conn.execute(
+                f"""
+                UPDATE jobs
+                SET lease_until = ?,
+                    heartbeat_at = ?,
+                    updated_at = ?
+                WHERE id = ?
+                  AND state NOT IN ({terminal_placeholders})
+                """,
+                (lease_until, now, now, job_id, *sorted(TERMINAL_STATES)),
+            )
+            return cur.rowcount == 1
+
+    def save_checkpoint(
+        self,
+        job_id: str,
+        stage: str,
+        work_done: int,
+        work_total: int | None = None,
+        checkpoint_data: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Persiste checkpoint e estágio atomicamente sem regredir job cancelado."""
+        if stage not in JOB_STATES:
+            raise DestiladorError(
+                ErrorCode.VALIDATION_ERROR,
+                f"Estado de job inválido: {stage}.",
+                status_code=400,
+            )
+
+        now = utc_now_iso()
+        with self.db.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            if row is None:
+                raise DestiladorError(
+                    ErrorCode.NOT_FOUND,
+                    f"Job não encontrado: {job_id}.",
+                    status_code=404,
+                )
+            if row["state"] == "canceled":
+                return _row_to_job(row)
+
+            user_params, meta = _split_params_and_meta(row["params_json"])
+            existing_checkpoint = (
+                dict(meta.get("checkpoint")) if isinstance(meta.get("checkpoint"), dict) else {}
+            )
+            if checkpoint_data:
+                if "completed_stages" in checkpoint_data and isinstance(
+                    checkpoint_data["completed_stages"], list
+                ):
+                    meta["completed_stages"] = list(checkpoint_data["completed_stages"])
+                existing_checkpoint.update(checkpoint_data)
+            meta["checkpoint"] = existing_checkpoint
+            meta.setdefault("params_hash", compute_params_hash(user_params))
+            meta.setdefault("completed_stages", [])
+            updated_params_json = _merge_params_and_meta(user_params, meta)
+
+            conn.execute(
+                """
+                UPDATE jobs
+                SET state = ?,
+                    stage = ?,
+                    work_done = ?,
+                    work_total = ?,
+                    params_json = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    stage,
+                    stage,
+                    max(0, int(work_done)),
+                    work_total,
+                    updated_params_json,
+                    now,
+                    job_id,
+                ),
+            )
+            updated = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            assert updated is not None
+            return _row_to_job(updated)
+
+    def request_cancel(self, job_id: str) -> dict[str, Any]:
+        """Marca o job como cancelado, libera lease e preserva dados já persistidos."""
+        now = utc_now_iso()
+        with self.db.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            if row is None:
+                raise DestiladorError(
+                    ErrorCode.NOT_FOUND,
+                    f"Job não encontrado: {job_id}.",
+                    status_code=404,
+                )
+            if row["state"] in ("succeeded", "partial", "failed", "canceled"):
+                return _row_to_job(row)
+
+            conn.execute(
+                """
+                UPDATE jobs
+                SET state = 'canceled',
+                    lease_until = NULL,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (now, job_id),
+            )
+            updated = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            assert updated is not None
+            return _row_to_job(updated)
+
+    def complete_job(
+        self,
+        job_id: str,
+        final_state: str = "succeeded",
+        error_code: str | None = None,
+    ) -> dict[str, Any]:
+        """Finaliza job como ``succeeded``, ``partial`` ou ``failed``."""
+        if final_state not in ("succeeded", "partial", "failed"):
+            raise DestiladorError(
+                ErrorCode.VALIDATION_ERROR,
+                f"Estado final inválido: {final_state}.",
+                status_code=400,
+            )
+
+        now = utc_now_iso()
+        with self.db.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            if row is None:
+                raise DestiladorError(
+                    ErrorCode.NOT_FOUND,
+                    f"Job não encontrado: {job_id}.",
+                    status_code=404,
+                )
+            if row["state"] == "canceled":
+                return _row_to_job(row)
+
+            next_stage = row["stage"] if final_state == "failed" else final_state
+            conn.execute(
+                """
+                UPDATE jobs
+                SET state = ?,
+                    stage = ?,
+                    lease_until = NULL,
+                    error_code = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (final_state, next_stage, error_code, now, job_id),
+            )
+            updated = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            assert updated is not None
+            return _row_to_job(updated)
+
+    def retry_job(self, job_id: str, max_attempts: int = 3) -> dict[str, Any]:
+        """Cria um novo job ligado ao anterior se estiver em estado retentável."""
+        existing = self.get_job(job_id)
+        if existing is None:
+            raise DestiladorError(
+                ErrorCode.NOT_FOUND,
+                f"Job não encontrado: {job_id}.",
+                status_code=404,
+            )
+        if existing["state"] not in RETRYABLE_STATES:
+            raise DestiladorError(
+                ErrorCode.CONFLICT,
+                f"Job no estado '{existing['state']}' não pode ser retentado.",
+                status_code=409,
+            )
+        if existing["attempts"] >= max_attempts:
+            raise DestiladorError(
+                ErrorCode.CONFLICT,
+                f"Job atingiu o limite máximo de tentativas ({max_attempts}).",
+                status_code=409,
+            )
+
+        new_key = f"retry:{job_id}:{new_uuid()}"
+        retried, _ = self.enqueue_job(
+            source_id=existing["source_id"],
+            kind=existing["kind"],
+            params=existing["params"],
+            idempotency_key=new_key,
+            parent_job_id=job_id,
+        )
+        return retried

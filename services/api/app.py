@@ -36,8 +36,11 @@ from packages.domain.models import (
     SourceOut,
 )
 from packages.domain.version import API_VERSION, APP_VERSION
+from packages.storage.blobs import BlobStore
 from services.api.config import ApiConfig
 from services.api.logging_utils import get_api_logger, is_sensitive_key, redact_text
+from services.api.routes_ingest import create_ingest_router
+from services.api.routes_jobs import create_jobs_router
 
 logger = get_api_logger("destilador.api")
 
@@ -842,6 +845,11 @@ def create_app(
             "integrity_check": raw.get("integrity_check"),
             "sha256": raw.get("db_sha256") or raw.get("sha256"),
         }
+
+    rt = get_runtime()
+    blobs = BlobStore(rt.config.data_dir / "blobs")
+    application.include_router(create_ingest_router(rt.db, blobs, require_auth))
+    application.include_router(create_jobs_router(rt.db, require_auth))
 
     return application
 

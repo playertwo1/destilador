@@ -1,0 +1,168 @@
+"""Rotas de fila de jobs, cancelamento, retry e SSE do Destilador (F1 / PR-03)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Body, Depends, Header, Query
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field
+
+from packages.domain.errors import DestiladorError, ErrorCode
+from packages.domain.models import new_uuid
+from packages.domain.version import API_VERSION
+from packages.storage.db import Database
+from packages.storage.jobs import TERMINAL_STATES, JobRepository
+
+
+class DistillRequestIn(BaseModel):
+    """Payload opcional para disparar destilação de uma fonte."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: str = Field(default="distill", min_length=1, max_length=64)
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+def _public_job(job: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "job_id": job["id"],
+        "source_id": job["source_id"],
+        "kind": job["kind"],
+        "state": job["state"],
+        "stage": job["stage"],
+        "work_done": job["work_done"],
+        "work_total": job["work_total"],
+        "error_code": job["error_code"],
+        "can_retry": job["can_retry"],
+        "attempts": job["attempts"],
+        "lease_until": job["lease_until"],
+        "heartbeat_at": job["heartbeat_at"],
+        "idempotency_key": job["idempotency_key"],
+        "parent_job_id": job.get("parent_job_id"),
+        "created_at": job["created_at"],
+        "updated_at": job["updated_at"],
+    }
+
+
+def _format_sse(event_id: str, event_name: str, payload: dict[str, Any]) -> str:
+    data = json.dumps(payload, ensure_ascii=False)
+    return f"id: {event_id}\nevent: {event_name}\ndata: {data}\n\n"
+
+
+def create_jobs_router(db: Database, auth_dep: Any) -> APIRouter:
+    """Cria router autenticado para submissão, acompanhamento, SSE, cancel e retry de jobs."""
+    router = APIRouter(
+        prefix=f"/{API_VERSION}",
+        tags=["jobs"],
+        dependencies=[Depends(auth_dep)],
+    )
+    repo = JobRepository(db)
+
+    @router.post("/sources/{source_id}/distill", status_code=202)
+    def distill_source(
+        source_id: str,
+        payload: Annotated[DistillRequestIn | None, Body()] = None,
+        idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    ) -> dict[str, Any]:
+        req = payload or DistillRequestIn()
+        key = idempotency_key.strip() if idempotency_key and idempotency_key.strip() else new_uuid()
+        job, _created = repo.enqueue_job(
+            source_id=source_id,
+            kind=req.kind,
+            params=req.params,
+            idempotency_key=key,
+        )
+        return {
+            "job_id": job["id"],
+            "state": job["state"],
+            "stage": job["stage"],
+            "idempotency_key": job["idempotency_key"],
+        }
+
+    @router.get("/jobs/{job_id}")
+    def get_job(job_id: str) -> dict[str, Any]:
+        job = repo.get_job(job_id)
+        if job is None:
+            raise DestiladorError(
+                ErrorCode.NOT_FOUND,
+                f"Job não encontrado: {job_id}.",
+                status_code=404,
+            )
+        return _public_job(job)
+
+    @router.get("/jobs/{job_id}/events")
+    async def job_events(
+        job_id: str,
+        last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
+        follow: Annotated[bool, Query()] = False,
+    ) -> StreamingResponse:
+        initial = repo.get_job(job_id)
+        if initial is None:
+            raise DestiladorError(
+                ErrorCode.NOT_FOUND,
+                f"Job não encontrado: {job_id}.",
+                status_code=404,
+            )
+
+        async def event_stream() -> AsyncIterator[str]:
+            seq = 1
+            if last_event_id and last_event_id.isdigit():
+                seq = int(last_event_id) + 1
+
+            current = repo.get_job(job_id)
+            if current is None:
+                return
+            yield _format_sse(str(seq), "job_status", _public_job(current))
+            last_signature = (
+                current["state"],
+                current["stage"],
+                current["work_done"],
+                current["updated_at"],
+            )
+
+            if not follow or current["state"] in TERMINAL_STATES:
+                return
+
+            for _ in range(60):
+                await asyncio.sleep(0.25)
+                current = repo.get_job(job_id)
+                if current is None:
+                    return
+                sig = (
+                    current["state"],
+                    current["stage"],
+                    current["work_done"],
+                    current["updated_at"],
+                )
+                if sig != last_signature:
+                    seq += 1
+                    last_signature = sig
+                    yield _format_sse(str(seq), "job_status", _public_job(current))
+                if current["state"] in TERMINAL_STATES:
+                    return
+
+        return StreamingResponse(
+            event_stream(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    @router.post("/jobs/{job_id}/cancel", status_code=202)
+    def cancel_job(job_id: str) -> dict[str, Any]:
+        job = repo.request_cancel(job_id)
+        return _public_job(job)
+
+    @router.post("/jobs/{job_id}/retry", status_code=202)
+    def retry_job(job_id: str) -> dict[str, Any]:
+        job = repo.retry_job(job_id)
+        return _public_job(job)
+
+    return router

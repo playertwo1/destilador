@@ -1,0 +1,274 @@
+"""Validação de mídia, magic bytes, limites de upload e preflight."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+from packages.domain.errors import DestiladorError, ErrorCode
+
+DEFAULT_MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB
+DEFAULT_MAX_DURATION_MS = 10_800_000  # 3 horas
+
+MEDIA_EXTENSIONS: frozenset[str] = frozenset({".mp3", ".mp4", ".m4a", ".wav", ".ogg", ".webm"})
+SUBTITLE_EXTENSIONS: frozenset[str] = frozenset({".srt", ".vtt"})
+ALLOWED_EXTENSIONS: frozenset[str] = MEDIA_EXTENSIONS | SUBTITLE_EXTENSIONS
+
+_MIME_BY_EXT: dict[str, str] = {
+    ".mp3": "audio/mpeg",
+    ".mp4": "video/mp4",
+    ".m4a": "audio/mp4",
+    ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+    ".webm": "video/webm",
+    ".srt": "application/x-subrip",
+    ".vtt": "text/vtt",
+}
+
+_DISGUISED_SCRIPT_RE = re.compile(
+    rb"^\s*(?:<!doctype\s+html|<html|<script|<\?php|#!/)",
+    re.IGNORECASE,
+)
+_BINARY_MAGIC_PREFIXES: tuple[bytes, ...] = (
+    b"MZ",  # PE / Windows executable
+    b"\x7fELF",  # ELF executable
+    b"PK\x03\x04",  # ZIP / JAR / Office
+    b"\x1f\x8b",  # GZIP
+    b"%PDF-",  # PDF
+)
+
+
+def validate_filename_and_extension(filename: str | None) -> tuple[str, str]:
+    """Valida segurança do nome do arquivo e extensão permitida.
+
+    Retorna `(safe_filename, normalized_ext)`.
+    """
+    if not filename or "\x00" in filename:
+        raise DestiladorError(
+            ErrorCode.VALIDATION_ERROR,
+            "Nome de arquivo ausente ou inválido.",
+            status_code=422,
+        )
+    if "/" in filename or "\\" in filename or ".." in filename or ":" in filename:
+        raise DestiladorError(
+            ErrorCode.VALIDATION_ERROR,
+            "Nome de arquivo contém sequência de path traversal não permitida.",
+            status_code=422,
+        )
+    clean_name = Path(filename).name.strip()
+    if not clean_name or clean_name in {".", ".."}:
+        raise DestiladorError(
+            ErrorCode.VALIDATION_ERROR,
+            "Nome de arquivo inválido.",
+            status_code=422,
+        )
+    ext = Path(clean_name).suffix.lower()
+    if ext not in ALLOWED_EXTENSIONS:
+        raise DestiladorError(
+            ErrorCode.VALIDATION_ERROR,
+            f"Extensão '{ext or '(sem extensão)'}' não é suportada.",
+            status_code=422,
+        )
+    return clean_name, ext
+
+
+def _is_mp3_magic(data: bytes) -> bool:
+    if len(data) < 3:
+        return False
+    if data[:3] == b"ID3":
+        return True
+    return len(data) >= 2 and data[0] == 0xFF and (data[1] & 0xE0) == 0xE0
+
+
+def _is_mp4_or_m4a_magic(data: bytes) -> bool:
+    return len(data) >= 12 and data[4:8] == b"ftyp"
+
+
+def _is_wav_magic(data: bytes) -> bool:
+    return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WAVE"
+
+
+def _is_ogg_magic(data: bytes) -> bool:
+    return len(data) >= 4 and data[:4] == b"OggS"
+
+
+def _is_webm_magic(data: bytes) -> bool:
+    return len(data) >= 4 and data[:4] == b"\x1a\x45\xdf\xa3"
+
+
+def validate_magic_bytes(data: bytes, ext: str) -> str:
+    """Valida magic bytes reais do arquivo contra a extensão declarada.
+
+    Retorna o MIME type normalizado quando válido.
+    """
+    normalized_ext = ext.lower() if ext.startswith(".") else f".{ext.lower()}"
+    if normalized_ext not in ALLOWED_EXTENSIONS:
+        raise DestiladorError(
+            ErrorCode.VALIDATION_ERROR,
+            f"Extensão '{normalized_ext}' não é permitida.",
+            status_code=422,
+        )
+    if not data:
+        raise DestiladorError(
+            ErrorCode.VALIDATION_ERROR,
+            "Arquivo vazio não é permitido.",
+            status_code=422,
+        )
+
+    head = data[:512]
+    if any(head.startswith(prefix) for prefix in _BINARY_MAGIC_PREFIXES):
+        raise DestiladorError(
+            ErrorCode.VALIDATION_ERROR,
+            "Assinatura binária proibida ou incompatível com mídia/legenda.",
+            status_code=422,
+        )
+    if _DISGUISED_SCRIPT_RE.match(head):
+        raise DestiladorError(
+            ErrorCode.VALIDATION_ERROR,
+            "Conteúdo HTML/script disfarçado rejeitado.",
+            status_code=422,
+        )
+
+    if normalized_ext == ".mp3":
+        valid = _is_mp3_magic(head)
+    elif normalized_ext in {".mp4", ".m4a"}:
+        valid = _is_mp4_or_m4a_magic(head)
+    elif normalized_ext == ".wav":
+        valid = _is_wav_magic(head)
+    elif normalized_ext == ".ogg":
+        valid = _is_ogg_magic(head)
+    elif normalized_ext == ".webm":
+        valid = _is_webm_magic(head)
+    elif normalized_ext in SUBTITLE_EXTENSIONS:
+        if b"\x00" in data:
+            valid = False
+        else:
+            try:
+                decoded = data.decode("utf-8").lstrip("\ufeff")
+            except UnicodeDecodeError:
+                valid = False
+            else:
+                valid = bool(decoded.strip())
+                if valid and normalized_ext == ".vtt":
+                    first_line = decoded.splitlines()[0].strip()
+                    valid = first_line.startswith("WEBVTT")
+    else:
+        valid = False
+
+    if not valid:
+        raise DestiladorError(
+            ErrorCode.VALIDATION_ERROR,
+            f"Magic bytes não correspondem ao formato declarado ({normalized_ext}).",
+            status_code=422,
+        )
+    return _MIME_BY_EXT[normalized_ext]
+
+
+async def read_upload_limited(
+    upload_file: Any,
+    max_bytes: int = DEFAULT_MAX_UPLOAD_BYTES,
+    chunk_size: int = 1024 * 1024,
+) -> bytes:
+    """Lê um stream de upload em chunks aplicando limite estrito sem estourar memória."""
+    buffer = bytearray()
+    total = 0
+    while True:
+        chunk = await upload_file.read(chunk_size)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise DestiladorError(
+                ErrorCode.PAYLOAD_TOO_LARGE,
+                f"Upload excede o limite máximo de {max_bytes} bytes.",
+                status_code=413,
+            )
+        buffer.extend(chunk)
+    return bytes(buffer)
+
+
+def preflight_check(
+    kind: str,
+    filename: str | None = None,
+    size_bytes: int | None = None,
+    language: str = "pt-BR",
+    permission_confirmed: bool = False,
+    url: str | None = None,
+    max_bytes: int = DEFAULT_MAX_UPLOAD_BYTES,
+    max_duration_ms: int = DEFAULT_MAX_DURATION_MS,
+) -> dict[str, Any]:
+    """Executa verificação prévia sem download integral de mídia (AC-01)."""
+    warnings: list[str] = []
+    alternatives: list[str] = []
+    supported = True
+    requires_asr = False
+    ext: str | None = None
+
+    if not permission_confirmed:
+        supported = False
+        warnings.append("Confirmação explícita de permissão de uso da fonte é obrigatória.")
+        alternatives.append("confirm_permission")
+
+    normalized_kind = kind.strip().lower()
+    if normalized_kind == "url" or url is not None:
+        parsed = urlparse((url or "").strip())
+        if parsed.scheme.lower() != "https" or not parsed.netloc:
+            supported = False
+            warnings.append("Apenas URLs com esquema https válido são aceitas para preflight.")
+            alternatives.extend(["upload_file", "upload_subtitle"])
+        else:
+            supported = False
+            warnings.append(
+                "Ingestão direta por URL não é suportada neste modo local; "
+                "envie o arquivo de mídia ou a legenda."
+            )
+            alternatives.extend(["upload_file", "upload_subtitle"])
+        return {
+            "supported": supported,
+            "kind": normalized_kind,
+            "extension": None,
+            "language": language,
+            "warnings": warnings,
+            "requires_asr": False,
+            "alternatives": list(dict.fromkeys(alternatives)),
+            "estimated_cost": 0.0,
+            "max_bytes": max_bytes,
+            "max_duration_ms": max_duration_ms,
+        }
+
+    try:
+        _, ext = validate_filename_and_extension(filename)
+    except DestiladorError as exc:
+        supported = False
+        warnings.append(exc.message)
+        alternatives.extend(["upload_file", "upload_subtitle"])
+    else:
+        requires_asr = ext in MEDIA_EXTENSIONS
+        if ext in SUBTITLE_EXTENSIONS:
+            warnings.append("Legenda fornecida diretamente: etapa de ASR será ignorada.")
+
+    if size_bytes is not None:
+        if size_bytes < 0:
+            supported = False
+            warnings.append("Tamanho de arquivo inválido.")
+        elif size_bytes > max_bytes:
+            supported = False
+            warnings.append(
+                f"Arquivo ({size_bytes} bytes) excede o limite máximo ({max_bytes} bytes)."
+            )
+            alternatives.extend(["compress_media", "split_media", "upload_subtitle"])
+
+    return {
+        "supported": supported,
+        "kind": normalized_kind,
+        "extension": ext,
+        "language": language,
+        "warnings": warnings,
+        "requires_asr": requires_asr,
+        "alternatives": list(dict.fromkeys(alternatives)),
+        "estimated_cost": 0.0,
+        "max_bytes": max_bytes,
+        "max_duration_ms": max_duration_ms,
+    }
