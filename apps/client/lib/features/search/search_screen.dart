@@ -615,6 +615,25 @@ class _SearchHitCard extends StatelessWidget {
                       ),
                     ),
                   ),
+                  if (hit.entityType == 'highlight')
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF332D1E),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: DestiladorColors.warning),
+                      ),
+                      child: Text(
+                        'Destaque',
+                        style: textTheme.labelSmall?.copyWith(
+                          color: DestiladorColors.warning,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
                   Text(
                     hit.sourceTitle,
                     style: textTheme.titleMedium,

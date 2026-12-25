@@ -231,6 +231,56 @@ class _FakeReadingApi implements DestiladorReadingApi {
             : _exportContent,
       );
 
+  final List<HighlightItem> _highlights = <HighlightItem>[];
+
+  @override
+  Future<List<HighlightItem>> listHighlights(String sourceId) async =>
+      List<HighlightItem>.unmodifiable(
+        _highlights.where((h) => h.sourceId == sourceId),
+      );
+
+  @override
+  Future<HighlightItem> createHighlight(
+    String sourceId, {
+    required String segmentId,
+    String? note,
+    String? quote,
+  }) async {
+    final seg = _segments.firstWhere(
+      (s) => s.id == segmentId,
+      orElse: () => SegmentItem(
+        id: segmentId,
+        transcriptId: 'tr-1',
+        ordinal: 0,
+        startMs: 0,
+        endMs: 1000,
+        text: quote ?? '',
+      ),
+    );
+    final item = HighlightItem(
+      id: 'hl-${_highlights.length + 1}',
+      sourceId: sourceId,
+      transcriptId: seg.transcriptId,
+      segmentId: segmentId,
+      startMs: seg.startMs,
+      endMs: seg.endMs,
+      formattedRange: seg.formattedRange,
+      quote: (quote != null && quote.trim().isNotEmpty) ? quote.trim() : seg.text,
+      note: (note != null && note.trim().isNotEmpty) ? note.trim() : null,
+      createdAt: '2026-12-25T10:00:00Z',
+    );
+    _highlights.add(item);
+    return item;
+  }
+
+  @override
+  Future<void> deleteHighlight(String highlightId) async {
+    _highlights.removeWhere((h) => h.id == highlightId);
+  }
+
+  @override
+  Future<List<int>?> fetchSourceMediaBytes(String sourceId) async => null;
+
   @override
   Future<SearchResponse> searchLibrary({
     required String query,
