@@ -529,6 +529,10 @@ class ExportResult {
     required this.bytes,
     required this.includeTranscript,
     this.subtitleOrigin,
+    this.suggestedFilename,
+    this.markdownPreset,
+    this.includeFrontmatter,
+    this.filenamePattern,
   });
 
   final String exportId;
@@ -537,8 +541,14 @@ class ExportResult {
   final int bytes;
   final bool includeTranscript;
   final String? subtitleOrigin;
+  final String? suggestedFilename;
+  final String? markdownPreset;
+  final bool? includeFrontmatter;
+  final String? filenamePattern;
 
   factory ExportResult.fromJson(Map<String, dynamic> json) {
+    final rawFrontmatter =
+        json['include_frontmatter'] ?? json['includeFrontmatter'];
     return ExportResult(
       exportId: (json['export_id'] ?? json['exportId'] ?? '').toString(),
       format: (json['format'] ?? 'md').toString(),
@@ -550,6 +560,14 @@ class ExportResult {
       ),
       subtitleOrigin:
           (json['subtitle_origin'] ?? json['subtitleOrigin'])?.toString(),
+      suggestedFilename:
+          (json['suggested_filename'] ?? json['suggestedFilename'])?.toString(),
+      markdownPreset:
+          (json['markdown_preset'] ?? json['markdownPreset'])?.toString(),
+      includeFrontmatter:
+          rawFrontmatter == null ? null : _asBool(rawFrontmatter),
+      filenamePattern:
+          (json['filename_pattern'] ?? json['filenamePattern'])?.toString(),
     );
   }
 }

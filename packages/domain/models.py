@@ -1,6 +1,7 @@
 """Schemas Pydantic v2 e helpers de domínio do Destilador."""
 
 from datetime import UTC, datetime
+from typing import Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -91,6 +92,9 @@ class SettingsOut(BaseModel):
     max_duration_minutes: int = 180
     remote_enabled: bool = False
     integrations_enabled: bool = False
+    export_markdown_preset: str = "default"
+    export_include_frontmatter: bool = False
+    export_filename_pattern: str = "title_slug"
     updated_at: str | None = None
 
 
@@ -106,6 +110,9 @@ class SettingsPatch(BaseModel):
     max_duration_minutes: int | None = Field(default=None, ge=1)
     remote_enabled: bool | None = None
     integrations_enabled: bool | None = None
+    export_markdown_preset: Literal["default", "obsidian", "logseq", "minimal"] | None = None
+    export_include_frontmatter: bool | None = None
+    export_filename_pattern: Literal["export_id", "title_slug", "date_title_slug"] | None = None
 
 
 class BackupOut(BaseModel):

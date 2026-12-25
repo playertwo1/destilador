@@ -226,6 +226,9 @@ class _FakeReadingApi implements DestiladorReadingApi {
     bool includeTranscript = false,
     bool includeTimestamps = true,
     bool includeInsights = true,
+    String? markdownPreset,
+    bool? includeFrontmatter,
+    String? filenamePattern,
   }) =>
       throw UnimplementedError();
 
