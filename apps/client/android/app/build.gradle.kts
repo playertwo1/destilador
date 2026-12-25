@@ -29,11 +29,43 @@ android {
         versionName = flutter.versionName
     }
 
+    val releaseKeystorePath = System.getenv("DESTILADOR_ANDROID_KEYSTORE")?.takeIf { it.isNotBlank() }
+    val releaseStorePassword = System.getenv("DESTILADOR_ANDROID_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
+    val releaseKeyAlias = System.getenv("DESTILADOR_ANDROID_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+    val releaseKeyPassword = System.getenv("DESTILADOR_ANDROID_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+    val hasReleaseSigning = releaseKeystorePath != null &&
+        releaseStorePassword != null &&
+        releaseKeyAlias != null &&
+        releaseKeyPassword != null &&
+        file(releaseKeystorePath).isFile
+
+    val requestedReleaseTask = gradle.startParameter.taskNames.any {
+        it.contains("Release", ignoreCase = true)
+    }
+    if (requestedReleaseTask && !hasReleaseSigning) {
+        throw GradleException(
+            "Build release abortado (§15): configure DESTILADOR_ANDROID_KEYSTORE, " +
+                "DESTILADOR_ANDROID_KEYSTORE_PASSWORD, DESTILADOR_ANDROID_KEY_ALIAS e " +
+                "DESTILADOR_ANDROID_KEY_PASSWORD com um keystore válido."
+        )
+    }
+
+    signingConfigs {
+        create("release") {
+            if (hasReleaseSigning) {
+                storeFile = file(releaseKeystorePath!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 }
