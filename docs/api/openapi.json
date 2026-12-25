@@ -1871,7 +1871,6 @@
         "properties": {
           "file": {
             "type": "string",
-            "format": "binary",
             "contentMediaType": "application/octet-stream",
             "title": "File"
           },
@@ -2022,6 +2021,29 @@
             "type": "boolean",
             "title": "Include Insights",
             "default": true
+          },
+          "markdown_preset": {
+            "type": "string",
+            "maxLength": 32,
+            "title": "Markdown Preset",
+            "default": "default"
+          },
+          "include_frontmatter": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Include Frontmatter"
+          },
+          "filename_pattern": {
+            "type": "string",
+            "maxLength": 32,
+            "title": "Filename Pattern",
+            "default": "export_id"
           }
         },
         "additionalProperties": false,
@@ -2796,6 +2818,21 @@
             "title": "Integrations Enabled",
             "default": false
           },
+          "export_markdown_preset": {
+            "type": "string",
+            "title": "Export Markdown Preset",
+            "default": "default"
+          },
+          "export_include_frontmatter": {
+            "type": "boolean",
+            "title": "Export Include Frontmatter",
+            "default": false
+          },
+          "export_filename_pattern": {
+            "type": "string",
+            "title": "Export Filename Pattern",
+            "default": "title_slug"
+          },
           "updated_at": {
             "anyOf": [
               {
@@ -2898,6 +2935,50 @@
               }
             ],
             "title": "Integrations Enabled"
+          },
+          "export_markdown_preset": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "default",
+                  "obsidian",
+                  "logseq",
+                  "minimal"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Export Markdown Preset"
+          },
+          "export_include_frontmatter": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Export Include Frontmatter"
+          },
+          "export_filename_pattern": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "export_id",
+                  "title_slug",
+                  "date_title_slug"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Export Filename Pattern"
           }
         },
         "additionalProperties": false,

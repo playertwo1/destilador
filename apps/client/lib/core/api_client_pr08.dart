@@ -57,6 +57,9 @@ abstract class DestiladorReadingApi {
     bool includeTranscript = false,
     bool includeTimestamps = true,
     bool includeInsights = true,
+    String? markdownPreset,
+    bool? includeFrontmatter,
+    String? filenamePattern,
   });
 
   Future<List<int>> downloadExportBytes(String exportId);
@@ -458,6 +461,9 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
     bool includeTranscript = false,
     bool includeTimestamps = true,
     bool includeInsights = true,
+    String? markdownPreset,
+    bool? includeFrontmatter,
+    String? filenamePattern,
   }) async {
     final res = await _sendJson(
       'POST',
@@ -470,6 +476,11 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
         'include_transcript': includeTranscript,
         'include_timestamps': includeTimestamps,
         'include_insights': includeInsights,
+        if (markdownPreset != null && markdownPreset.trim().isNotEmpty)
+          'markdown_preset': markdownPreset.trim(),
+        'include_frontmatter': ?includeFrontmatter,
+        if (filenamePattern != null && filenamePattern.trim().isNotEmpty)
+          'filename_pattern': filenamePattern.trim(),
       },
     );
     if (res is Map<String, dynamic>) {
