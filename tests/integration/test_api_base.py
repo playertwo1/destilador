@@ -455,3 +455,253 @@ def test_unauthenticated_upload_rejected_before_reading_body_m8(tmp_path: Path) 
     )
     assert resp.status_code == 401
     assert resp.json()["error"]["code"] == "UNAUTHORIZED"
+
+
+def test_list_and_get_sources_return_real_status_insights_count_and_progress_h1(
+    tmp_path: Path,
+) -> None:
+    bootstrap = "boot-secret-sources-h1"
+    client = _make_client(tmp_path, bootstrap_token=bootstrap)
+    runtime = client.app.state.runtime
+
+    src_no_job = runtime.sources.create_source(
+        kind="local_file",
+        title="Sem Job",
+        permission_basis="owned",
+        language="pt-BR",
+    )
+    src_active = runtime.sources.create_source(
+        kind="local_file",
+        title="Em Transcricao",
+        permission_basis="owned",
+        language="pt-BR",
+    )
+    src_partial = runtime.sources.create_source(
+        kind="local_file",
+        title="Parcial",
+        permission_basis="owned",
+        language="pt-BR",
+    )
+    src_succeeded = runtime.sources.create_source(
+        kind="local_file",
+        title="Concluida",
+        permission_basis="owned",
+        language="en-US",
+    )
+
+    lenses = runtime.lenses.list_lenses()
+    tech_lens = next(item for item in lenses if item["key"] == "technical")
+
+    with runtime.db.connect() as conn:
+        # Active job: transcribing with 3/8 -> progress 0.375
+        conn.execute(
+            """
+            INSERT INTO jobs (
+                id, source_id, kind, params_json, state, stage,
+                work_done, work_total, attempts, created_at, updated_at
+            ) VALUES (?, ?, 'distill', '{}', 'transcribing', 'transcribe', 3, 8, 1,
+                      '2026-01-01T00:01:00Z', '2026-01-01T00:01:00Z')
+            """,
+            ("job-active", src_active["id"]),
+        )
+        # Partial job: latest state is partial -> progress None
+        conn.execute(
+            """
+            INSERT INTO jobs (
+                id, source_id, kind, params_json, state, stage,
+                work_done, work_total, attempts, created_at, updated_at
+            ) VALUES (?, ?, 'distill', '{}', 'partial', 'extract', 2, 5, 1,
+                      '2026-01-01T00:02:00Z', '2026-01-01T00:02:00Z')
+            """,
+            ("job-partial", src_partial["id"]),
+        )
+        # Succeeded job after an older failed job -> status must be "ready"
+        conn.execute(
+            """
+            INSERT INTO jobs (
+                id, source_id, kind, params_json, state, stage,
+                work_done, work_total, attempts, created_at, updated_at
+            ) VALUES (?, ?, 'distill', '{}', 'failed', 'extract', 0, 5, 1,
+                      '2026-01-01T00:01:00Z', '2026-01-01T00:01:00Z')
+            """,
+            ("job-old-fail", src_succeeded["id"]),
+        )
+        conn.execute(
+            """
+            INSERT INTO jobs (
+                id, source_id, kind, params_json, state, stage,
+                work_done, work_total, attempts, created_at, updated_at
+            ) VALUES (?, ?, 'distill', '{}', 'succeeded', 'index', 5, 5, 1,
+                      '2026-01-01T00:03:00Z', '2026-01-01T00:03:00Z')
+            """,
+            ("job-new-ok", src_succeeded["id"]),
+        )
+
+        # Transcript + run + 2 valid insights + 1 rejected insight on src_partial
+        conn.execute(
+            """
+            INSERT INTO transcripts (
+                id, source_id, method, language, content_hash, created_at
+            ) VALUES (?, ?, 'asr', 'pt-BR', 'hash-h1', '2026-01-01T00:00:00Z')
+            """,
+            ("tr-h1", src_partial["id"]),
+        )
+        conn.execute(
+            """
+            INSERT INTO runs (
+                id, source_id, transcript_id, lens_id, lens_version,
+                provider, model, prompt_hash, status, created_at
+            ) VALUES (?, ?, ?, ?, 1, 'local', 'llama', 'ph-1', 'succeeded', '2026-01-01T00:02:00Z')
+            """,
+            ("run-h1", src_partial["id"], "tr-h1", tech_lens["id"]),
+        )
+        conn.execute(
+            """
+            INSERT INTO insights (
+                id, run_id, title, claim, kind, support_kind, relevance, status, created_at
+            ) VALUES
+                ('ins-1', 'run-h1', 'I1', 'Claim 1', 'concept', 'direct', 3, 'valid',
+                 '2026-01-01T00:02:01Z'),
+                ('ins-2', 'run-h1', 'I2', 'Claim 2', 'concept', 'direct', 2, 'valid',
+                 '2026-01-01T00:02:02Z'),
+                ('ins-3', 'run-h1', 'I3', 'Claim 3', 'concept', 'direct', 1, 'rejected',
+                 '2026-01-01T00:02:03Z')
+            """
+        )
+
+    list_resp = client.get("/v1/sources", headers=_auth_header(bootstrap))
+    assert list_resp.status_code == 200
+    by_id = {item["id"]: item for item in list_resp.json()["items"]}
+
+    assert by_id[src_no_job["id"]]["status"] == "ready"
+    assert by_id[src_no_job["id"]]["insights_count"] == 0
+    assert by_id[src_no_job["id"]]["progress"] is None
+
+    assert by_id[src_active["id"]]["status"] == "transcribing"
+    assert by_id[src_active["id"]]["progress"] == 0.375
+    assert by_id[src_active["id"]]["insights_count"] == 0
+
+    assert by_id[src_partial["id"]]["status"] == "partial"
+    assert by_id[src_partial["id"]]["progress"] is None
+    assert by_id[src_partial["id"]]["insights_count"] == 2
+
+    assert by_id[src_succeeded["id"]]["status"] == "ready"
+    assert by_id[src_succeeded["id"]]["progress"] is None
+
+    # GET /v1/sources/{id} deve refletir os mesmos campos calculados
+    detail_resp = client.get(
+        f"/v1/sources/{src_partial['id']}",
+        headers=_auth_header(bootstrap),
+    )
+    assert detail_resp.status_code == 200
+    detail = detail_resp.json()
+    assert detail["status"] == "partial"
+    assert detail["insights_count"] == 2
+    assert detail["progress"] is None
+
+
+def test_list_sources_filters_language_status_and_lens_h2(tmp_path: Path) -> None:
+    bootstrap = "boot-secret-sources-h2"
+    client = _make_client(tmp_path, bootstrap_token=bootstrap)
+    runtime = client.app.state.runtime
+
+    src_pt_ready = runtime.sources.create_source(
+        kind="local_file",
+        title="PT Ready",
+        permission_basis="owned",
+        language="pt-BR",
+    )
+    src_pt_proc = runtime.sources.create_source(
+        kind="local_file",
+        title="PT Processing",
+        permission_basis="owned",
+        language="pt",
+    )
+    src_en_partial = runtime.sources.create_source(
+        kind="local_file",
+        title="EN Partial",
+        permission_basis="owned",
+        language="en-US",
+    )
+
+    lenses = runtime.lenses.list_lenses()
+    tech_lens = next(item for item in lenses if item["key"] == "technical")
+    practical_lens = next(item for item in lenses if item["key"] == "practical")
+
+    with runtime.db.connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO jobs (
+                id, source_id, kind, params_json, state, stage,
+                work_done, work_total, attempts, created_at, updated_at
+            ) VALUES
+                ('j-proc', ?, 'distill', '{}', 'extracting', 'extract', 1, 4, 1,
+                 '2026-01-01T00:01:00Z', '2026-01-01T00:01:00Z'),
+                ('j-part', ?, 'distill', '{}', 'partial', 'extract', 1, 2, 1,
+                 '2026-01-01T00:01:00Z', '2026-01-01T00:01:00Z')
+            """,
+            (src_pt_proc["id"], src_en_partial["id"]),
+        )
+        conn.execute(
+            """
+            INSERT INTO transcripts (
+                id, source_id, method, language, content_hash, created_at
+            ) VALUES
+                ('tr-1', ?, 'asr', 'pt-BR', 'h1', '2026-01-01T00:00:00Z'),
+                ('tr-2', ?, 'asr', 'en-US', 'h2', '2026-01-01T00:00:00Z')
+            """,
+            (src_pt_ready["id"], src_en_partial["id"]),
+        )
+        conn.execute(
+            """
+            INSERT INTO runs (
+                id, source_id, transcript_id, lens_id, lens_version,
+                provider, model, prompt_hash, status, created_at
+            ) VALUES
+                ('r-tech', ?, 'tr-1', ?, 1, 'local', 'llama', 'ph-1', 'succeeded',
+                 '2026-01-01T00:01:00Z'),
+                ('r-prac', ?, 'tr-2', ?, 1, 'local', 'llama', 'ph-2', 'succeeded',
+                 '2026-01-01T00:01:00Z')
+            """,
+            (
+                src_pt_ready["id"],
+                tech_lens["id"],
+                src_en_partial["id"],
+                practical_lens["id"],
+            ),
+        )
+
+    # language=pt casa com pt-BR e pt (case-insensitive)
+    r_pt = client.get("/v1/sources?language=pt", headers=_auth_header(bootstrap))
+    assert r_pt.status_code == 200
+    assert {item["id"] for item in r_pt.json()["items"]} == {
+        src_pt_ready["id"],
+        src_pt_proc["id"],
+    }
+
+    # status=processing casa com último job ativo
+    r_proc = client.get("/v1/sources?status=processing", headers=_auth_header(bootstrap))
+    assert r_proc.status_code == 200
+    assert [item["id"] for item in r_proc.json()["items"]] == [src_pt_proc["id"]]
+
+    # status=ready casa com fonte sem job (ou succeeded)
+    r_ready = client.get("/v1/sources?status=ready", headers=_auth_header(bootstrap))
+    assert r_ready.status_code == 200
+    assert [item["id"] for item in r_ready.json()["items"]] == [src_pt_ready["id"]]
+
+    # status=partial casa com último job partial
+    r_partial = client.get("/v1/sources?status=partial", headers=_auth_header(bootstrap))
+    assert r_partial.status_code == 200
+    assert [item["id"] for item in r_partial.json()["items"]] == [src_en_partial["id"]]
+
+    # lens=technical filtra apenas fontes com run dessa lente (por key ou id)
+    r_lens_key = client.get("/v1/sources?lens=technical", headers=_auth_header(bootstrap))
+    assert r_lens_key.status_code == 200
+    assert [item["id"] for item in r_lens_key.json()["items"]] == [src_pt_ready["id"]]
+
+    r_lens_id = client.get(
+        f"/v1/sources?lens={tech_lens['id']}",
+        headers=_auth_header(bootstrap),
+    )
+    assert r_lens_id.status_code == 200
+    assert [item["id"] for item in r_lens_id.json()["items"]] == [src_pt_ready["id"]]

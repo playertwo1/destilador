@@ -397,6 +397,22 @@
               ],
               "title": "Language"
             }
+          },
+          {
+            "name": "lens",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Lens"
+            }
           }
         ],
         "responses": {
@@ -3006,6 +3022,27 @@
               }
             ],
             "title": "Deleted At"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "default": "ready"
+          },
+          "insights_count": {
+            "type": "integer",
+            "title": "Insights Count",
+            "default": 0
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Progress"
           }
         },
         "type": "object",

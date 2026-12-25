@@ -1,0 +1,654 @@
+import 'package:flutter/material.dart';
+
+import '../../core/api_client.dart';
+import '../../core/models.dart';
+import '../../core/session_store.dart';
+import '../../core/theme.dart';
+import 'custom_lens_dialog.dart';
+
+/// Perfis de modelo disponíveis para seleção na Tela 03.
+class _ModelProfileOption {
+  const _ModelProfileOption({
+    required this.id,
+    required this.label,
+    required this.description,
+    this.isRemote = false,
+  });
+
+  final String id;
+  final String label;
+  final String description;
+  final bool isRemote;
+}
+
+const List<_ModelProfileOption> _modelProfiles = <_ModelProfileOption>[
+  _ModelProfileOption(
+    id: 'local_default',
+    label: 'local_default (Padrão local)',
+    description: 'Execução local sem envio de dados para fora do dispositivo.',
+  ),
+  _ModelProfileOption(
+    id: 'ollama',
+    label: 'ollama (LLM local)',
+    description: 'Usa o servidor Ollama configurado localmente.',
+  ),
+  _ModelProfileOption(
+    id: 'mock',
+    label: 'mock (Simulação offline)',
+    description: 'Gera resposta simulada para testes sem consumir modelo.',
+  ),
+  _ModelProfileOption(
+    id: 'remote_openai',
+    label: 'remote_openai (Remoto)',
+    description: 'Envia trechos da transcrição para provedor externo.',
+    isRemote: true,
+  ),
+  _ModelProfileOption(
+    id: 'remote_gemini',
+    label: 'remote_gemini (Remoto)',
+    description: 'Envia trechos da transcrição para provedor externo.',
+    isRemote: true,
+  ),
+];
+
+/// Exemplos objetivos curtos caso a API não envie `example_short`.
+const Map<String, String> _defaultLensExamples = <String, String>{
+  'technical': 'Ex.: Validar argumentos contra schema antes de executar.',
+  'tecnica': 'Ex.: Validar argumentos contra schema antes de executar.',
+  'practical': 'Ex.: Passo a passo acionável com pré-requisitos claros.',
+  'pratica': 'Ex.: Passo a passo acionável com pré-requisitos claros.',
+  'knowledge': 'Ex.: Conceito central, definição e relação com o tema.',
+  'conhecimento': 'Ex.: Conceito central, definição e relação com o tema.',
+  'critical': 'Ex.: Apontar premissa sem prova ou lacuna argumentativa.',
+  'critica': 'Ex.: Apontar premissa sem prova ou lacuna argumentativa.',
+  'opportunities': 'Ex.: Ideia aplicável a produto, estudo ou automação.',
+  'oportunidades': 'Ex.: Ideia aplicável a produto, estudo ou automação.',
+};
+
+/// Tela 03 — Seleção de lentes, objetivo, modelo e criação de lente personalizada.
+class LensesScreen extends StatefulWidget {
+  const LensesScreen({
+    super.key,
+    required this.api,
+    required this.stateStore,
+    required this.sourceId,
+    this.sourceTitle,
+    required this.onJobStarted,
+    this.onBack,
+  });
+
+  final DestiladorApiClient api;
+  final ClientStateStore stateStore;
+  final String? sourceId;
+  final String? sourceTitle;
+  final void Function(String jobId) onJobStarted;
+  final VoidCallback? onBack;
+
+  @override
+  State<LensesScreen> createState() => _LensesScreenState();
+}
+
+class _LensesScreenState extends State<LensesScreen> {
+  final TextEditingController _objectiveController = TextEditingController();
+
+  List<LensItem> _lenses = const <LensItem>[];
+  final Set<String> _selectedLensIds = <String>{};
+  String _modelProfile = 'local_default';
+  bool _loading = true;
+  bool _starting = false;
+  String? _loadError;
+  String? _actionError;
+  String? _pendingIdempotencyKey;
+  String? _pendingAttemptSignature;
+
+  bool get _hasValidSource =>
+      widget.sourceId != null && widget.sourceId!.trim().isNotEmpty;
+
+  bool get _canStart =>
+      _hasValidSource && _selectedLensIds.isNotEmpty && !_starting;
+
+  _ModelProfileOption get _activeProfile => _modelProfiles.firstWhere(
+        (p) => p.id == _modelProfile,
+        orElse: () => _modelProfiles.first,
+      );
+
+  @override
+  void initState() {
+    super.initState();
+    _loadLenses();
+  }
+
+  @override
+  void dispose() {
+    _objectiveController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadLenses() async {
+    setState(() {
+      _loading = true;
+      _loadError = null;
+    });
+    try {
+      final items = await widget.api.listLenses();
+      if (!mounted) return;
+      setState(() {
+        _lenses = items.where((l) => l.enabled).toList(growable: false);
+        _selectedLensIds
+            .removeWhere((id) => !_lenses.any((lens) => lens.id == id));
+        _loading = false;
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loadError = e.message;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loadError = 'Não foi possível carregar as lentes: $e';
+        _loading = false;
+      });
+    }
+  }
+
+  void _toggleLens(String lensId) {
+    setState(() {
+      _actionError = null;
+      if (_selectedLensIds.contains(lensId)) {
+        _selectedLensIds.remove(lensId);
+      } else {
+        _selectedLensIds.add(lensId);
+      }
+    });
+  }
+
+  Future<void> _openCreateCustomLensDialog() async {
+    final created = await showDialog<LensItem>(
+      context: context,
+      builder: (_) => CustomLensDialog(api: widget.api),
+    );
+    if (created == null || !mounted) return;
+    setState(() {
+      _actionError = null;
+      final alreadyExists = _lenses.any((l) => l.id == created.id);
+      if (!alreadyExists) {
+        _lenses = <LensItem>[..._lenses, created];
+      }
+      _selectedLensIds.add(created.id);
+    });
+  }
+
+  Future<void> _startDistill() async {
+    if (!_canStart) return;
+    setState(() {
+      _starting = true;
+      _actionError = null;
+    });
+    try {
+      final sourceId = widget.sourceId!.trim();
+      final objective = _objectiveController.text.trim();
+      final selectedKeys = _lenses
+          .where((l) => _selectedLensIds.contains(l.id))
+          .map((l) => l.key)
+          .toList()
+        ..sort();
+      final signature =
+          '$sourceId|${selectedKeys.join(",")}|$_modelProfile|$objective';
+      if (_pendingIdempotencyKey == null ||
+          _pendingAttemptSignature != signature) {
+        _pendingAttemptSignature = signature;
+        _pendingIdempotencyKey =
+            'distill-$sourceId-${selectedKeys.join(",")}-${DateTime.now().millisecondsSinceEpoch}';
+      }
+      final job = await widget.api.startDistill(
+        sourceId: sourceId,
+        lensIds: _selectedLensIds.toList(growable: false),
+        modelProfile: _modelProfile,
+        objective: objective.isEmpty ? null : objective,
+        idempotencyKey: _pendingIdempotencyKey,
+      );
+      _pendingIdempotencyKey = null;
+      _pendingAttemptSignature = null;
+      await widget.stateStore.saveActiveJobId(job.jobId);
+      if (!mounted) return;
+      setState(() => _starting = false);
+      widget.onJobStarted(job.jobId);
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _actionError = e.message;
+        _starting = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _actionError = 'Não foi possível iniciar a destilação: $e';
+        _starting = false;
+      });
+    }
+  }
+
+  String _blockedReason() {
+    if (!_hasValidSource) {
+      return 'Selecione ou importe uma fonte antes de iniciar a destilação.';
+    }
+    if (_selectedLensIds.isEmpty) {
+      return 'Selecione pelo menos uma lente para iniciar a destilação.';
+    }
+    return '';
+  }
+
+  String _exampleFor(LensItem lens) {
+    if (lens.exampleShort.trim().isNotEmpty) return lens.exampleShort.trim();
+    return _defaultLensExamples[lens.key.toLowerCase()] ??
+        'Ex.: Destaca trechos verificáveis com intervalo de tempo.';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+
+    return Scaffold(
+      body: SafeArea(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 760),
+            child: ListView(
+              padding: const EdgeInsets.all(DestiladorTokens.space4),
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    if (widget.onBack != null)
+                      IconButton(
+                        key: const Key('lenses_back_button'),
+                        tooltip: 'Voltar',
+                        constraints: const BoxConstraints(
+                          minWidth: DestiladorTokens.minTouchTarget,
+                          minHeight: DestiladorTokens.minTouchTarget,
+                        ),
+                        onPressed: widget.onBack,
+                        icon: const Icon(Icons.arrow_back),
+                      ),
+                    Expanded(
+                      child: Text(
+                        'Lentes',
+                        style: theme.textTheme.headlineMedium,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: DestiladorTokens.space1),
+                Text(
+                  _hasValidSource
+                      ? 'Fonte: ${widget.sourceTitle?.trim().isNotEmpty == true ? widget.sourceTitle!.trim() : widget.sourceId}'
+                      : 'Nenhuma fonte selecionada.',
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: _hasValidSource
+                        ? DestiladorColors.textSecondary
+                        : DestiladorColors.warning,
+                  ),
+                ),
+                const SizedBox(height: DestiladorTokens.space4),
+                Wrap(
+                  spacing: DestiladorTokens.space2,
+                  runSpacing: DestiladorTokens.space2,
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: <Widget>[
+                    Text(
+                      'Selecione uma ou mais lentes',
+                      style: theme.textTheme.titleMedium,
+                    ),
+                    OutlinedButton.icon(
+                      key: const Key('new_custom_lens_button'),
+                      onPressed: _openCreateCustomLensDialog,
+                      icon: const Icon(Icons.add, size: 18),
+                      label: const Text('Nova lente personalizada'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: DestiladorTokens.space3),
+                if (_loading)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: DestiladorTokens.space6),
+                    child: Center(child: CircularProgressIndicator()),
+                  )
+                else if (_loadError != null)
+                  _buildLoadError(theme)
+                else if (_lenses.isEmpty)
+                  _buildEmptyLenses(theme)
+                else
+                  ..._lenses.map((lens) => _buildLensTile(theme, lens)),
+                const SizedBox(height: DestiladorTokens.space4),
+                TextField(
+                  key: const Key('distill_objective_field'),
+                  controller: _objectiveController,
+                  enabled: !_starting,
+                  maxLines: 2,
+                  decoration: const InputDecoration(
+                    labelText: 'Objetivo da destilação (opcional)',
+                    hintText: 'Ex.: Focar em decisões arquiteturais e riscos.',
+                  ),
+                ),
+                const SizedBox(height: DestiladorTokens.space4),
+                _buildModelProfileSection(theme),
+                if (_actionError != null) ...<Widget>[
+                  const SizedBox(height: DestiladorTokens.space3),
+                  Container(
+                    padding: const EdgeInsets.all(DestiladorTokens.space3),
+                    decoration: BoxDecoration(
+                      color: DestiladorColors.danger.withValues(alpha: 0.12),
+                      borderRadius:
+                          BorderRadius.circular(DestiladorTokens.radiusSm),
+                      border: Border.all(color: DestiladorColors.danger),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        const Icon(
+                          Icons.error_outline,
+                          color: DestiladorColors.danger,
+                          size: 18,
+                        ),
+                        const SizedBox(width: DestiladorTokens.space2),
+                        Expanded(
+                          child: Text(
+                            _actionError!,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: DestiladorColors.text,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                const SizedBox(height: DestiladorTokens.space4),
+                if (!_canStart && !_starting)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: DestiladorTokens.space2),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        const Icon(
+                          Icons.info_outline,
+                          size: 18,
+                          color: DestiladorColors.warning,
+                        ),
+                        const SizedBox(width: DestiladorTokens.space2),
+                        Expanded(
+                          child: Text(
+                            _blockedReason(),
+                            key: const Key('start_distill_blocked_reason'),
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: DestiladorColors.textSecondary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    key: const Key('start_distill_button'),
+                    onPressed: _canStart ? _startDistill : null,
+                    icon: _starting
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: DestiladorColors.bg,
+                            ),
+                          )
+                        : const Icon(Icons.play_arrow_rounded),
+                    label: Text(
+                      _starting ? 'Iniciando...' : 'Iniciar destilação',
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLoadError(ThemeData theme) {
+    return Container(
+      padding: const EdgeInsets.all(DestiladorTokens.space4),
+      decoration: BoxDecoration(
+        color: DestiladorColors.surface,
+        borderRadius: BorderRadius.circular(DestiladorTokens.radiusLg),
+        border: Border.all(color: DestiladorColors.danger),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              const Icon(Icons.error_outline, color: DestiladorColors.danger),
+              const SizedBox(width: DestiladorTokens.space2),
+              Expanded(
+                child: Text(
+                  'Falha ao carregar lentes',
+                  style: theme.textTheme.titleMedium,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: DestiladorTokens.space2),
+          Text(_loadError!, style: theme.textTheme.bodySmall),
+          const SizedBox(height: DestiladorTokens.space3),
+          OutlinedButton(
+            onPressed: _loadLenses,
+            child: const Text('Tentar novamente'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildEmptyLenses(ThemeData theme) {
+    return Container(
+      padding: const EdgeInsets.all(DestiladorTokens.space4),
+      decoration: BoxDecoration(
+        color: DestiladorColors.surface,
+        borderRadius: BorderRadius.circular(DestiladorTokens.radiusLg),
+        border: Border.all(color: DestiladorColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            'Nenhuma lente disponível',
+            style: theme.textTheme.titleMedium,
+          ),
+          const SizedBox(height: DestiladorTokens.space1),
+          Text(
+            'Crie uma lente personalizada para começar a destilação.',
+            style: theme.textTheme.bodySmall,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLensTile(ThemeData theme, LensItem lens) {
+    final selected = _selectedLensIds.contains(lens.id);
+    final example = _exampleFor(lens);
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: DestiladorTokens.space2),
+      child: Semantics(
+        checked: selected,
+        label: '${lens.title}. ${lens.description}',
+        button: true,
+        child: Material(
+          color: selected
+              ? const Color(0xFF1F3327)
+              : DestiladorColors.surface,
+          borderRadius: BorderRadius.circular(DestiladorTokens.radiusMd),
+          child: InkWell(
+            key: Key('lens_item_${lens.id}'),
+            borderRadius: BorderRadius.circular(DestiladorTokens.radiusMd),
+            onTap: _starting ? null : () => _toggleLens(lens.id),
+            child: Container(
+              constraints: const BoxConstraints(
+                minHeight: DestiladorTokens.minTouchTarget,
+              ),
+              padding: const EdgeInsets.all(DestiladorTokens.space3),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(DestiladorTokens.radiusMd),
+                border: Border.all(
+                  color: selected
+                      ? DestiladorColors.action
+                      : DestiladorColors.border,
+                  width: selected ? 1.5 : 1,
+                ),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  SizedBox(
+                    width: 24,
+                    height: 24,
+                    child: Checkbox(
+                      value: selected,
+                      onChanged: _starting ? null : (_) => _toggleLens(lens.id),
+                    ),
+                  ),
+                  const SizedBox(width: DestiladorTokens.space3),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Wrap(
+                          spacing: DestiladorTokens.space2,
+                          runSpacing: DestiladorTokens.space1,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: <Widget>[
+                            Text(
+                              lens.title,
+                              style: theme.textTheme.titleMedium?.copyWith(
+                                decoration: selected
+                                    ? TextDecoration.underline
+                                    : TextDecoration.none,
+                                decorationColor: DestiladorColors.action,
+                              ),
+                            ),
+                            if (selected)
+                              Text(
+                                'Selecionada',
+                                style: theme.textTheme.labelMedium?.copyWith(
+                                  color: DestiladorColors.action,
+                                ),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: DestiladorTokens.space1),
+                        Text(
+                          lens.description,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: DestiladorColors.textSecondary,
+                          ),
+                        ),
+                        const SizedBox(height: DestiladorTokens.space1),
+                        Text(
+                          example,
+                          style: theme.textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildModelProfileSection(ThemeData theme) {
+    final active = _activeProfile;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text(
+          'Perfil de modelo',
+          style: theme.textTheme.titleMedium,
+        ),
+        const SizedBox(height: DestiladorTokens.space2),
+        DropdownButtonFormField<String>(
+          key: const Key('model_profile_dropdown'),
+          initialValue: _modelProfile,
+          isExpanded: true,
+          decoration: const InputDecoration(
+            labelText: 'Motor de extração',
+          ),
+          items: _modelProfiles
+              .map(
+                (profile) => DropdownMenuItem<String>(
+                  value: profile.id,
+                  child: Text(
+                    profile.label,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              )
+              .toList(growable: false),
+          onChanged: _starting
+              ? null
+              : (value) {
+                  if (value != null) {
+                    setState(() => _modelProfile = value);
+                  }
+                },
+        ),
+        const SizedBox(height: DestiladorTokens.space2),
+        Text(
+          active.description,
+          style: theme.textTheme.bodySmall,
+        ),
+        if (active.isRemote) ...<Widget>[
+          const SizedBox(height: DestiladorTokens.space2),
+          Container(
+            key: const Key('remote_profile_warning'),
+            padding: const EdgeInsets.all(DestiladorTokens.space3),
+            decoration: BoxDecoration(
+              color: DestiladorColors.warning.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(DestiladorTokens.radiusSm),
+              border: Border.all(color: DestiladorColors.warning),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                const Icon(
+                  Icons.warning_amber_rounded,
+                  color: DestiladorColors.warning,
+                  size: 18,
+                ),
+                const SizedBox(width: DestiladorTokens.space2),
+                Expanded(
+                  child: Text(
+                    'Aviso de privacidade: este perfil é remoto e envia trechos '
+                    'da transcrição para fora do dispositivo. Exige consentimento '
+                    'explícito.',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: DestiladorColors.text,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}

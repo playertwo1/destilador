@@ -46,6 +46,9 @@ class SourceOut(BaseModel):
     permission_basis: str
     created_at: str
     deleted_at: str | None = None
+    status: str = "ready"
+    insights_count: int = 0
+    progress: float | None = None
 
 
 class LensOut(BaseModel):

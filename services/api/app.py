@@ -783,6 +783,7 @@ def create_app(
         status: str | None = Query(default=None),
         q: str | None = Query(default=None),
         language: str | None = Query(default=None),
+        lens: str | None = Query(default=None),
         _session: dict[str, Any] = auth_dep,
     ) -> dict[str, Any]:
         runtime = get_runtime()
@@ -792,6 +793,7 @@ def create_app(
             status=status,
             q=q,
             language=language,
+            lens=lens,
         )
         items, next_cursor = _extract_source_list(raw)
         return {"items": items, "next_cursor": next_cursor}

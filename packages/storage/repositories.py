@@ -318,11 +318,79 @@ class LensRepository:
         }
 
 
+_ACTIVE_JOB_STATES: tuple[str, ...] = (
+    "queued",
+    "ingesting",
+    "transcribing",
+    "segmenting",
+    "extracting",
+    "indexing",
+)
+
+
 class SourceRepository:
     """CRUD e listagem paginada de fontes."""
 
     def __init__(self, db: Database) -> None:
         self.db = db
+
+    def _enrich_sources(self, conn: Any, rows: list[Any]) -> list[dict[str, Any]]:
+        if not rows:
+            return []
+
+        source_ids = [row["id"] for row in rows]
+        placeholders = ",".join("?" for _ in source_ids)
+
+        job_rows = conn.execute(
+            f"""
+            SELECT j.source_id, j.state, j.work_done, j.work_total
+            FROM jobs j
+            WHERE j.source_id IN ({placeholders})
+            ORDER BY j.created_at DESC, j.rowid DESC
+            """,
+            source_ids,
+        ).fetchall()
+        latest_jobs: dict[str, Any] = {}
+        for job_row in job_rows:
+            sid = job_row["source_id"]
+            if sid not in latest_jobs:
+                latest_jobs[sid] = job_row
+
+        insight_rows = conn.execute(
+            f"""
+            SELECT r.source_id, COUNT(*) AS cnt
+            FROM insights i
+            JOIN runs r ON r.id = i.run_id
+            WHERE r.source_id IN ({placeholders}) AND i.status = 'valid'
+            GROUP BY r.source_id
+            """,
+            source_ids,
+        ).fetchall()
+        insights_map = {row["source_id"]: int(row["cnt"]) for row in insight_rows}
+
+        enriched: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            sid = item["id"]
+            job = latest_jobs.get(sid)
+            if job is None:
+                item["status"] = "ready"
+                item["progress"] = None
+            else:
+                raw_state = job["state"]
+                item["status"] = "ready" if raw_state == "succeeded" else raw_state
+                work_total = job["work_total"]
+                if (
+                    raw_state in _ACTIVE_JOB_STATES
+                    and work_total is not None
+                    and work_total > 0
+                ):
+                    item["progress"] = round(job["work_done"] / work_total, 4)
+                else:
+                    item["progress"] = None
+            item["insights_count"] = insights_map.get(sid, 0)
+            enriched.append(item)
+        return enriched
 
     def create_source(
         self,
@@ -388,7 +456,9 @@ class SourceRepository:
             query += " AND deleted_at IS NULL"
         with self.db.connect() as conn:
             row = conn.execute(query, (source_id,)).fetchone()
-            return dict(row) if row else None
+            if row is None:
+                return None
+            return self._enrich_sources(conn, [row])[0]
 
     def list_sources(
         self,
@@ -397,22 +467,41 @@ class SourceRepository:
         status: str | None = None,
         q: str | None = None,
         language: str | None = None,
+        lens: str | None = None,
     ) -> dict[str, Any]:
         safe_limit = max(1, min(limit, 100))
         clauses = ["s.deleted_at IS NULL"]
         params: list[Any] = []
 
         if language:
-            clauses.append("s.language = ?")
-            params.append(language)
+            lang_lower = language.strip().lower()
+            clauses.append("(LOWER(s.language) = ? OR LOWER(s.language) LIKE ?)")
+            params.extend([lang_lower, f"{lang_lower}-%"])
         if q:
             clauses.append("s.title LIKE ?")
             params.append(f"%{q}%")
         if status:
-            clauses.append(
-                "EXISTS (SELECT 1 FROM jobs j WHERE j.source_id = s.id AND j.state = ?)"
+            latest_job_state_sql = (
+                "(SELECT j.state FROM jobs j WHERE j.source_id = s.id "
+                "ORDER BY j.created_at DESC, j.rowid DESC LIMIT 1)"
             )
-            params.append(status)
+            if status == "processing":
+                placeholders = ",".join("?" for _ in _ACTIVE_JOB_STATES)
+                clauses.append(f"{latest_job_state_sql} IN ({placeholders})")
+                params.extend(_ACTIVE_JOB_STATES)
+            elif status == "ready":
+                clauses.append(
+                    f"COALESCE({latest_job_state_sql}, 'succeeded') = 'succeeded'"
+                )
+            else:
+                clauses.append(f"{latest_job_state_sql} = ?")
+                params.append(status)
+        if lens:
+            clauses.append(
+                "EXISTS (SELECT 1 FROM runs r JOIN lenses l ON l.id = r.lens_id "
+                "WHERE r.source_id = s.id AND (l.key = ? OR l.id = ?))"
+            )
+            params.extend([lens, lens])
         if cursor:
             if "|" in cursor:
                 cursor_created_at, cursor_id = cursor.rsplit("|", 1)
@@ -439,8 +528,8 @@ class SourceRepository:
 
         with self.db.connect() as conn:
             rows = conn.execute(sql, params).fetchall()
+            items = self._enrich_sources(conn, rows[:safe_limit])
 
-        items = [dict(row) for row in rows[:safe_limit]]
         next_cursor = (
             f"{items[-1]['created_at']}|{items[-1]['id']}"
             if len(rows) > safe_limit and items
