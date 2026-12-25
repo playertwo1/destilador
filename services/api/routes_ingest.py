@@ -97,7 +97,7 @@ def create_ingest_router(
     @router.post("/v1/sources/upload", status_code=201)
     async def post_upload(
         request: Request,
-        file: Annotated[UploadFile, File(...)],
+        file: Annotated[UploadFile, File(..., json_schema_extra={"format": "binary"})],
         title: str = Form(...),
         language: str = Form("pt"),
         permission_basis: str = Form("user_confirmed"),
