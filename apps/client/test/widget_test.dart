@@ -46,6 +46,8 @@ class _SmokeFakeApiClient implements DestiladorApiClient {
     String? language,
     String? status,
     String? lens,
+    String? collectionId,
+    String? tag,
   }) async =>
       const <SourceItem>[];
 

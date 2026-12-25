@@ -7,6 +7,7 @@ import json
 import os
 import re
 import tempfile
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,19 @@ from packages.domain.proof import derive_precision, format_ms_range
 from packages.storage.db import Database
 
 SUPPORTED_EXPORT_FORMATS: tuple[str, ...] = ("md", "txt", "json", "srt")
+SUPPORTED_MARKDOWN_PRESETS: tuple[str, ...] = ("default", "obsidian", "logseq", "minimal")
+SUPPORTED_FILENAME_PATTERNS: tuple[str, ...] = ("export_id", "title_slug", "date_title_slug")
+_MAX_FILENAME_STEM_LENGTH = 120
+_WINDOWS_RESERVED_NAMES: frozenset[str] = frozenset(
+    {
+        "con",
+        "prn",
+        "aux",
+        "nul",
+        *(f"com{i}" for i in range(1, 10)),
+        *(f"lpt{i}" for i in range(1, 10)),
+    }
+)
 
 _MEDIA_TYPES: dict[str, str] = {
     "md": "text/markdown; charset=utf-8",
@@ -60,6 +74,176 @@ def _render_canonical_url_md(url: str) -> str:
         return f"[{cleaned}]({cleaned})"
     safe = _sanitize_markdown_text(cleaned, collapse_newlines=True).replace("`", "\\`")
     return f"`{safe}`"
+
+
+def _yaml_quote(value: str) -> str:
+    """Escapa escalar YAML 1.2 como string com aspas duplas (subset JSON válido em YAML)."""
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _sanitize_frontmatter_url(url: str | None) -> str:
+    """Retorna URL HTTP(S) limpa para YAML ou string vazia se ausente ou com esquema inseguro."""
+    if not url:
+        return ""
+    cleaned = url.strip()
+    if _HTTP_URL_RE.match(cleaned) and "(" not in cleaned and ")" not in cleaned:
+        return cleaned
+    return ""
+
+
+def _sanitize_tag(value: str) -> str:
+    """Normaliza um rótulo para tag YAML segura em minúsculas ASCII."""
+    normalized = unicodedata.normalize("NFKD", value)
+    ascii_only = normalized.encode("ascii", "ignore").decode("ascii").lower()
+    slug = re.sub(r"[^a-z0-9_-]+", "-", ascii_only).strip("-_")
+    return slug[:64]
+
+
+def _slugify_title(title: str) -> str:
+    """Gera slug ASCII seguro a partir de um título arbitrário."""
+    without_ctrl = "".join(ch for ch in title if ord(ch) >= 32 and ord(ch) != 127)
+    normalized = unicodedata.normalize("NFKD", without_ctrl)
+    ascii_only = normalized.encode("ascii", "ignore").decode("ascii").lower()
+    slug = re.sub(r"[^a-z0-9]+", "-", ascii_only).strip("-.")
+    return slug
+
+
+def _clamp_filename_stem(stem: str, fallback_stem: str) -> str:
+    """Remove caracteres inseguros/reservados e limita o stem a 120 caracteres."""
+    cleaned = "".join(ch for ch in stem if ord(ch) >= 32 and ord(ch) != 127)
+    cleaned = re.sub(r'[<>:"/\\|?*\';]+', "-", cleaned)
+    cleaned = re.sub(r"\s+", "-", cleaned)
+    cleaned = re.sub(r"-{2,}", "-", cleaned)
+    cleaned = cleaned.lstrip(".").strip("-.")
+    if len(cleaned) > _MAX_FILENAME_STEM_LENGTH:
+        cleaned = cleaned[:_MAX_FILENAME_STEM_LENGTH].rstrip("-.")
+    if not cleaned or cleaned.lower() in _WINDOWS_RESERVED_NAMES:
+        cleaned = fallback_stem[:_MAX_FILENAME_STEM_LENGTH].rstrip("-.")
+    return cleaned
+
+
+def _build_suggested_filename(
+    bundle: list[dict[str, Any]],
+    *,
+    export_id: str,
+    fmt: str,
+    filename_pattern: str,
+    exported_at: str,
+) -> str:
+    """Gera nome de arquivo sanitizado conforme o padrão solicitado (<= 120 chars no stem)."""
+    default_stem = f"destilador-{export_id}"
+    if filename_pattern == "export_id":
+        return f"{default_stem}.{fmt}"
+
+    short_id = export_id[:8]
+    date_prefix = exported_at[:10] if re.match(r"^\d{4}-\d{2}-\d{2}", exported_at) else "export"
+
+    if len(bundle) == 1:
+        title_slug = _slugify_title(str(bundle[0]["source"]["title"]))
+        if title_slug and title_slug.lower() not in _WINDOWS_RESERVED_NAMES:
+            base_stem = title_slug
+        else:
+            base_stem = f"destilador-{short_id}"
+    else:
+        base_stem = f"destilador-{len(bundle)}-fontes-{short_id}"
+
+    if filename_pattern == "date_title_slug":
+        max_slug = _MAX_FILENAME_STEM_LENGTH - len(date_prefix) - 1
+        trimmed_base = base_stem[:max_slug].rstrip("-.")
+        if not trimmed_base:
+            trimmed_base = f"destilador-{short_id}"[:max_slug].rstrip("-.")
+        stem = _clamp_filename_stem(f"{date_prefix}-{trimmed_base}", f"{date_prefix}-{short_id}")
+    else:
+        stem = _clamp_filename_stem(base_stem, default_stem)
+
+    return f"{stem}.{fmt}"
+
+
+def _sanitize_download_filename(candidate: str, *, fmt: str, fallback: str) -> str:
+    """Re-sanitiza nome de arquivo para uso seguro em Content-Disposition."""
+    if not isinstance(candidate, str) or not candidate.strip():
+        return fallback
+    raw = candidate.strip()
+    expected_suffix = f".{fmt}"
+    if raw.lower().endswith(expected_suffix.lower()):
+        raw_stem = raw[: -len(expected_suffix)]
+    else:
+        raw_stem = raw
+    fallback_stem = (
+        fallback[: -len(expected_suffix)] if fallback.endswith(expected_suffix) else fallback
+    )
+    safe_stem = _clamp_filename_stem(raw_stem, fallback_stem)
+    if not safe_stem:
+        return fallback
+    return f"{safe_stem}.{fmt}"
+
+
+def _render_yaml_frontmatter(
+    bundle: list[dict[str, Any]],
+    *,
+    exported_at: str,
+) -> str:
+    """Renderiza bloco YAML frontmatter válido com escaping estrito e sanitização AC-12."""
+    if len(bundle) == 1:
+        src = bundle[0]["source"]
+        title_val = _sanitize_markdown_text(str(src["title"]), collapse_newlines=True)
+        source_id_line = f"source_id: {_yaml_quote(str(src['id']))}"
+        source_kind_val = _sanitize_markdown_text(str(src["kind"]), collapse_newlines=True)
+        source_url_val = _sanitize_frontmatter_url(src.get("canonical_url"))
+        language_val = _sanitize_markdown_text(str(src["language"]), collapse_newlines=True)
+    else:
+        title_val = "Exportação Destilador"
+        source_id_line = "source_id:\n" + "\n".join(
+            f"  - {_yaml_quote(str(entry['source']['id']))}" for entry in bundle
+        )
+        kinds = {
+            _sanitize_markdown_text(str(entry["source"]["kind"]), collapse_newlines=True)
+            for entry in bundle
+        }
+        source_kind_val = next(iter(kinds)) if len(kinds) == 1 else "multi"
+        source_url_val = ""
+        langs = {
+            _sanitize_markdown_text(str(entry["source"]["language"]), collapse_newlines=True)
+            for entry in bundle
+        }
+        language_val = next(iter(langs)) if len(langs) == 1 else "mixed"
+
+    subtitle_origin = _resolve_overall_subtitle_origin(bundle)
+    subtitle_origin_line = (
+        f"subtitle_origin: {_yaml_quote(subtitle_origin)}"
+        if subtitle_origin
+        else "subtitle_origin: null"
+    )
+
+    tags: list[str] = ["destilador"]
+    for entry in bundle:
+        kind_tag = _sanitize_tag(str(entry["source"]["kind"]))
+        if kind_tag and kind_tag not in tags:
+            tags.append(kind_tag)
+        for ins in entry["insights"]:
+            lens_tag = _sanitize_tag(str(ins.get("lens_key", "")))
+            if lens_tag and lens_tag not in tags:
+                tags.append(lens_tag)
+
+    lines = [
+        "---",
+        f"title: {_yaml_quote(title_val)}",
+        source_id_line,
+        f"source_kind: {_yaml_quote(source_kind_val)}",
+        f"source_url: {_yaml_quote(source_url_val)}",
+        f"language: {_yaml_quote(language_val)}",
+        f"exported_at: {_yaml_quote(exported_at)}",
+        subtitle_origin_line,
+        "tags:",
+        *(f"  - {_yaml_quote(tag)}" for tag in tags),
+        "---",
+    ]
+    return "\n".join(lines)
+
+
+def _format_callout_lines(text: str) -> list[str]:
+    """Prefixa cada linha de um texto sanitizado com `> ` para callouts Obsidian."""
+    return [f"> {line}" if line else ">" for line in text.splitlines() or [""]]
 
 
 def _format_srt_timestamp(ms: int) -> str:
@@ -324,7 +508,7 @@ def _load_export_bundle(
     return bundle
 
 
-def _render_markdown(
+def _render_markdown_default(
     bundle: list[dict[str, Any]],
     *,
     include_transcript: bool,
@@ -391,6 +575,246 @@ def _render_markdown(
             lines.append("")
 
     return "\n".join(lines).rstrip() + "\n"
+
+
+def _render_markdown_obsidian(
+    bundle: list[dict[str, Any]],
+    *,
+    include_transcript: bool,
+    include_timestamps: bool,
+    include_insights: bool,
+) -> str:
+    lines: list[str] = []
+    multi = len(bundle) > 1
+    if multi:
+        lines.extend(["# Exportação Destilador", ""])
+
+    for entry in bundle:
+        src = entry["source"]
+        title = _sanitize_markdown_text(src["title"], collapse_newlines=True)
+        safe_kind = _sanitize_markdown_text(src["kind"], collapse_newlines=True)
+        safe_lang = _sanitize_markdown_text(src["language"], collapse_newlines=True)
+        heading_prefix = "##" if multi else "#"
+        section_prefix = "###" if multi else "##"
+        item_prefix = "####" if multi else "###"
+
+        lines.append(f"{heading_prefix} {title}")
+        lines.append("")
+        lines.append("> [!info] Source Metadata")
+        lines.append(f"> - **source_id**: `{src['id']}`")
+        lines.append(f"> - **source_kind**: `{safe_kind}`")
+        lines.append(f"> - **language**: `{safe_lang}`")
+        if src["canonical_url"]:
+            lines.append(f"> - **source_url**: {_render_canonical_url_md(src['canonical_url'])}")
+        if entry["subtitle_origin"]:
+            lines.append(f"> - **subtitle_origin**: `{entry['subtitle_origin']}`")
+        lines.append("")
+
+        if include_insights:
+            lines.append(f"{section_prefix} Insights")
+            lines.append("")
+            if not entry["insights"]:
+                lines.append("Nenhum insight válido registrado para esta fonte.")
+                lines.append("")
+            for ins in entry["insights"]:
+                ins_title = _sanitize_markdown_text(ins["title"], collapse_newlines=True)
+                ins_claim = _sanitize_markdown_text(ins["claim"], collapse_newlines=True)
+                lines.append(f"{item_prefix} {ins_title}")
+                lines.append("")
+                lines.append(f"> [!note] {ins_title}")
+                lines.extend(_format_callout_lines(ins_claim))
+                lines.append("")
+                for ref in ins["references"]:
+                    quote = _sanitize_markdown_text(ref["quote"])
+                    if include_timestamps:
+                        header = (
+                            f'> [!quote] [{ref["formatted_range"]}] '
+                            f'`source_id={ref["source_id"]}` '
+                            f'`segment_id={ref["segment_id"]}` '
+                            f'(`{ref["start_ms"]}-{ref["end_ms"]}ms`)'
+                        )
+                    else:
+                        header = (
+                            f'> [!quote] `source_id={ref["source_id"]}` '
+                            f'`segment_id={ref["segment_id"]}`'
+                        )
+                    lines.append(header)
+                    lines.extend(_format_callout_lines(f'"{quote}"'))
+                    lines.append("")
+
+        if include_transcript:
+            lines.append(f"{section_prefix} Transcript")
+            lines.append("")
+            for seg in entry["segments"]:
+                seg_text = _sanitize_markdown_text(seg["text"], collapse_newlines=True)
+                if include_timestamps:
+                    lines.append(
+                        f'- [{seg["formatted_range"]}] `{seg["segment_id"]}`: {seg_text}'
+                    )
+                else:
+                    lines.append(f'- `{seg["segment_id"]}`: {seg_text}')
+            lines.append("")
+
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _render_markdown_logseq(
+    bundle: list[dict[str, Any]],
+    *,
+    include_transcript: bool,
+    include_timestamps: bool,
+    include_insights: bool,
+) -> str:
+    lines: list[str] = []
+    for entry in bundle:
+        src = entry["source"]
+        title = _sanitize_markdown_text(src["title"], collapse_newlines=True)
+        safe_kind = _sanitize_markdown_text(src["kind"], collapse_newlines=True)
+        safe_lang = _sanitize_markdown_text(src["language"], collapse_newlines=True)
+
+        lines.append(f"- # {title}")
+        lines.append(f"  source-id:: `{src['id']}`")
+        lines.append(f"  source-kind:: `{safe_kind}`")
+        lines.append(f"  language:: `{safe_lang}`")
+        if src["canonical_url"]:
+            lines.append(f"  source-url:: {_render_canonical_url_md(src['canonical_url'])}")
+        if entry["subtitle_origin"]:
+            lines.append(f"  subtitle-origin:: `{entry['subtitle_origin']}`")
+
+        if include_insights:
+            lines.append("  - ## Insights")
+            if not entry["insights"]:
+                lines.append("    - Nenhum insight válido registrado para esta fonte.")
+            for ins in entry["insights"]:
+                ins_title = _sanitize_markdown_text(ins["title"], collapse_newlines=True)
+                ins_claim = _sanitize_markdown_text(ins["claim"], collapse_newlines=True)
+                lines.append(f"    - **{ins_title}**")
+                lines.append(f"      - {ins_claim}")
+                for ref in ins["references"]:
+                    quote = _sanitize_markdown_text(ref["quote"], collapse_newlines=True)
+                    if include_timestamps:
+                        lines.append(
+                            f'      - [{ref["formatted_range"]}] '
+                            f'`source_id={ref["source_id"]}` '
+                            f'`segment_id={ref["segment_id"]}` '
+                            f'(`{ref["start_ms"]}-{ref["end_ms"]}ms`): "{quote}"'
+                        )
+                    else:
+                        lines.append(
+                            f'      - `source_id={ref["source_id"]}` '
+                            f'`segment_id={ref["segment_id"]}`: "{quote}"'
+                        )
+
+        if include_transcript:
+            lines.append("  - ## Transcript")
+            for seg in entry["segments"]:
+                seg_text = _sanitize_markdown_text(seg["text"], collapse_newlines=True)
+                if include_timestamps:
+                    lines.append(
+                        f'    - [{seg["formatted_range"]}] `{seg["segment_id"]}`: {seg_text}'
+                    )
+                else:
+                    lines.append(f'    - `{seg["segment_id"]}`: {seg_text}')
+
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _render_markdown_minimal(
+    bundle: list[dict[str, Any]],
+    *,
+    include_transcript: bool,
+    include_timestamps: bool,
+    include_insights: bool,
+) -> str:
+    lines: list[str] = []
+    for entry in bundle:
+        src = entry["source"]
+        title = _sanitize_markdown_text(src["title"], collapse_newlines=True)
+        lines.append(f"# {title}")
+        lines.append("")
+        if src["canonical_url"]:
+            lines.append(_render_canonical_url_md(src["canonical_url"]))
+            lines.append("")
+
+        if include_insights:
+            if not entry["insights"]:
+                lines.append("Nenhum insight válido registrado para esta fonte.")
+                lines.append("")
+            for ins in entry["insights"]:
+                ins_title = _sanitize_markdown_text(ins["title"], collapse_newlines=True)
+                ins_claim = _sanitize_markdown_text(ins["claim"], collapse_newlines=True)
+                lines.append(f"## {ins_title}")
+                lines.append("")
+                lines.append(ins_claim)
+                lines.append("")
+                for ref in ins["references"]:
+                    quote = _sanitize_markdown_text(ref["quote"])
+                    if include_timestamps:
+                        lines.append(f'- [{ref["formatted_range"]}] "{quote}"')
+                    else:
+                        lines.append(f'- "{quote}"')
+                lines.append("")
+
+        if include_transcript:
+            lines.append("## Transcript")
+            lines.append("")
+            for seg in entry["segments"]:
+                seg_text = _sanitize_markdown_text(seg["text"])
+                if include_timestamps:
+                    lines.append(f'- [{seg["formatted_range"]}] {seg_text}')
+                else:
+                    lines.append(f"- {seg_text}")
+            lines.append("")
+
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _render_markdown(
+    bundle: list[dict[str, Any]],
+    *,
+    include_transcript: bool,
+    include_timestamps: bool,
+    include_insights: bool,
+    markdown_preset: str = "default",
+    include_frontmatter: bool = False,
+    exported_at: str = "",
+) -> str:
+    if markdown_preset == "obsidian":
+        body = _render_markdown_obsidian(
+            bundle,
+            include_transcript=include_transcript,
+            include_timestamps=include_timestamps,
+            include_insights=include_insights,
+        )
+    elif markdown_preset == "logseq":
+        body = _render_markdown_logseq(
+            bundle,
+            include_transcript=include_transcript,
+            include_timestamps=include_timestamps,
+            include_insights=include_insights,
+        )
+    elif markdown_preset == "minimal":
+        body = _render_markdown_minimal(
+            bundle,
+            include_transcript=include_transcript,
+            include_timestamps=include_timestamps,
+            include_insights=include_insights,
+        )
+    else:
+        body = _render_markdown_default(
+            bundle,
+            include_transcript=include_transcript,
+            include_timestamps=include_timestamps,
+            include_insights=include_insights,
+        )
+
+    if include_frontmatter:
+        frontmatter = _render_yaml_frontmatter(
+            bundle,
+            exported_at=exported_at or utc_now_iso(),
+        )
+        return f"{frontmatter}\n\n{body}"
+    return body
 
 
 def _render_txt(
@@ -569,6 +993,9 @@ def create_export(
     include_transcript: bool = False,
     include_timestamps: bool = True,
     include_insights: bool = True,
+    markdown_preset: str = "default",
+    include_frontmatter: bool | None = None,
+    filename_pattern: str = "export_id",
 ) -> dict[str, Any]:
     """Gera exportação UTF-8 segura (`md`/`txt`/`json`/`srt`) e persiste metadados (AC-12)."""
     normalized_fmt = fmt.strip().lower() if isinstance(fmt, str) else ""
@@ -579,6 +1006,35 @@ def create_export(
             f"Formato de exportação inválido '{fmt}'. Use um de: {supported}.",
             status_code=422,
         )
+
+    normalized_preset = (
+        markdown_preset.strip().lower() if isinstance(markdown_preset, str) else ""
+    )
+    if normalized_preset not in SUPPORTED_MARKDOWN_PRESETS:
+        supported_presets = ", ".join(SUPPORTED_MARKDOWN_PRESETS)
+        raise DestiladorError(
+            ErrorCode.VALIDATION_ERROR,
+            f"Preset Markdown inválido '{markdown_preset}'. Use um de: {supported_presets}.",
+            status_code=422,
+        )
+
+    normalized_pattern = (
+        filename_pattern.strip().lower() if isinstance(filename_pattern, str) else ""
+    )
+    if normalized_pattern not in SUPPORTED_FILENAME_PATTERNS:
+        supported_patterns = ", ".join(SUPPORTED_FILENAME_PATTERNS)
+        raise DestiladorError(
+            ErrorCode.VALIDATION_ERROR,
+            f"Padrão de nome de arquivo inválido '{filename_pattern}'. "
+            f"Use um de: {supported_patterns}.",
+            status_code=422,
+        )
+
+    resolved_include_frontmatter = (
+        bool(include_frontmatter)
+        if include_frontmatter is not None
+        else normalized_preset in ("obsidian", "logseq")
+    )
 
     require_transcript = normalized_fmt == "srt"
     bundle = _load_export_bundle(
@@ -597,6 +1053,9 @@ def create_export(
             include_transcript=include_transcript,
             include_timestamps=include_timestamps,
             include_insights=include_insights,
+            markdown_preset=normalized_preset,
+            include_frontmatter=resolved_include_frontmatter,
+            exported_at=exported_at,
         )
     elif normalized_fmt == "txt":
         content = _render_txt(
@@ -618,10 +1077,23 @@ def create_export(
 
     export_id = new_uuid()
     safe_rel_name = f"{export_id}.{normalized_fmt}"
+    suggested_filename = _build_suggested_filename(
+        bundle,
+        export_id=export_id,
+        fmt=normalized_fmt,
+        filename_pattern=normalized_pattern,
+        exported_at=exported_at,
+    )
     resolved_exports_dir = Path(exports_dir).resolve()
     target_path = resolved_exports_dir / safe_rel_name
 
     content_hash, byte_count = _atomic_write_utf8(target_path, content)
+    if suggested_filename != f"destilador-{export_id}.{normalized_fmt}":
+        meta_path = resolved_exports_dir / f"{safe_rel_name}.meta.json"
+        _atomic_write_utf8(
+            meta_path,
+            json.dumps({"suggested_filename": suggested_filename}, ensure_ascii=False),
+        )
     subtitle_origin = _resolve_overall_subtitle_origin(bundle)
     db_source_id = source_id if source_id is not None else (
         bundle[0]["source"]["id"] if len(bundle) == 1 else None
@@ -645,6 +1117,10 @@ def create_export(
         "include_transcript": include_transcript,
         "subtitle_origin": subtitle_origin,
         "exported_at": exported_at,
+        "suggested_filename": suggested_filename,
+        "markdown_preset": normalized_preset,
+        "include_frontmatter": resolved_include_frontmatter,
+        "filename_pattern": normalized_pattern,
     }
 
 
@@ -698,6 +1174,20 @@ def resolve_export_file(
             status_code=404,
         )
 
-    safe_filename = f"destilador-{export_id}.{fmt}"
+    fallback_filename = f"destilador-{export_id}.{fmt}"
+    safe_filename = fallback_filename
+    meta_path = (root_dir / f"{safe_path}.meta.json").resolve()
+    if meta_path.parent == root_dir and meta_path.is_file():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if isinstance(meta, dict) and isinstance(meta.get("suggested_filename"), str):
+                safe_filename = _sanitize_download_filename(
+                    meta["suggested_filename"],
+                    fmt=fmt,
+                    fallback=fallback_filename,
+                )
+        except (OSError, json.JSONDecodeError):
+            safe_filename = fallback_filename
+
     media_type = _MEDIA_TYPES.get(fmt, "application/octet-stream")
     return resolved_file, safe_filename, media_type

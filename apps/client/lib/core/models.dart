@@ -71,6 +71,109 @@ List<String> _asStringList(Object? value) {
   return const <String>[];
 }
 
+/// Resumo compacto de uma coleção vinculada a uma fonte.
+class CollectionSummary {
+  const CollectionSummary({
+    required this.id,
+    required this.name,
+  });
+
+  final String id;
+  final String name;
+
+  factory CollectionSummary.fromJson(Map<String, dynamic> json) {
+    return CollectionSummary(
+      id: (json['id'] ?? '').toString(),
+      name: (json['name'] ?? '').toString(),
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'name': name,
+      };
+}
+
+/// Resumo compacto de uma tag vinculada a uma fonte.
+class TagSummary {
+  const TagSummary({
+    required this.id,
+    required this.name,
+  });
+
+  final String id;
+  final String name;
+
+  factory TagSummary.fromJson(Map<String, dynamic> json) {
+    return TagSummary(
+      id: (json['id'] ?? '').toString(),
+      name: (json['name'] ?? '').toString(),
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'name': name,
+      };
+}
+
+/// Coleção salva para agrupar fontes e reutilizar escopos.
+class CollectionItem {
+  const CollectionItem({
+    required this.id,
+    required this.name,
+    this.description = '',
+    this.sourceCount = 0,
+    this.createdAt,
+    this.updatedAt,
+  });
+
+  final String id;
+  final String name;
+  final String description;
+  final int sourceCount;
+  final String? createdAt;
+  final String? updatedAt;
+
+  factory CollectionItem.fromJson(Map<String, dynamic> json) {
+    return CollectionItem(
+      id: (json['id'] ?? '').toString(),
+      name: (json['name'] ?? '').toString(),
+      description: (json['description'] ?? '').toString(),
+      sourceCount: _asInt(json['source_count'] ?? json['sourceCount']) ?? 0,
+      createdAt: (json['created_at'] ?? json['createdAt'])?.toString(),
+      updatedAt: (json['updated_at'] ?? json['updatedAt'])?.toString(),
+    );
+  }
+}
+
+/// Tag leve para categorizar fontes e filtrar Biblioteca, Busca e Q&A.
+class TagItem {
+  const TagItem({
+    required this.id,
+    required this.name,
+    this.sourceCount = 0,
+    this.createdAt,
+    this.updatedAt,
+  });
+
+  final String id;
+  final String name;
+  final int sourceCount;
+  final String? createdAt;
+  final String? updatedAt;
+
+  factory TagItem.fromJson(Map<String, dynamic> json) {
+    return TagItem(
+      id: (json['id'] ?? '').toString(),
+      name: (json['name'] ?? '').toString(),
+      sourceCount: _asInt(json['source_count'] ?? json['sourceCount']) ?? 0,
+      createdAt: (json['created_at'] ?? json['createdAt'])?.toString(),
+      updatedAt: (json['updated_at'] ?? json['updatedAt'])?.toString(),
+    );
+  }
+}
+
 /// Representa uma fonte na Biblioteca (Tela 01).
 class SourceItem {
   const SourceItem({
@@ -84,6 +187,8 @@ class SourceItem {
     this.insightsCount = 0,
     this.progress,
     this.createdAt,
+    this.collections = const <CollectionSummary>[],
+    this.tags = const <TagSummary>[],
   });
 
   final String id;
@@ -96,10 +201,26 @@ class SourceItem {
   final int insightsCount;
   final double? progress;
   final String? createdAt;
+  final List<CollectionSummary> collections;
+  final List<TagSummary> tags;
 
   String get formattedDuration => formatDurationMs(durationMs);
 
   factory SourceItem.fromJson(Map<String, dynamic> json) {
+    final rawCols = json['collections'];
+    final cols = rawCols is List
+        ? rawCols
+            .whereType<Map<String, dynamic>>()
+            .map(CollectionSummary.fromJson)
+            .toList(growable: false)
+        : const <CollectionSummary>[];
+    final rawTags = json['tags'];
+    final parsedTags = rawTags is List
+        ? rawTags
+            .whereType<Map<String, dynamic>>()
+            .map(TagSummary.fromJson)
+            .toList(growable: false)
+        : const <TagSummary>[];
     return SourceItem(
       id: (json['id'] ?? json['source_id'] ?? '').toString(),
       kind: (json['kind'] ?? json['type'] ?? 'media').toString(),
@@ -112,6 +233,8 @@ class SourceItem {
           _asInt(json['insights_count'] ?? json['insightsCount']) ?? 0,
       progress: _asDouble(json['progress']),
       createdAt: (json['created_at'] ?? json['createdAt'])?.toString(),
+      collections: cols,
+      tags: parsedTags,
     );
   }
 
@@ -126,6 +249,8 @@ class SourceItem {
         'insights_count': insightsCount,
         'progress': progress,
         'created_at': createdAt,
+        'collections': collections.map((c) => c.toJson()).toList(growable: false),
+        'tags': tags.map((t) => t.toJson()).toList(growable: false),
       };
 }
 

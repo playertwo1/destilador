@@ -29,6 +29,8 @@ class _FakeApiClient implements DestiladorApiClient {
     String? language,
     String? status,
     String? lens,
+    String? collectionId,
+    String? tag,
   }) async =>
       sources;
 
@@ -214,9 +216,30 @@ class _FakeReadingApi implements DestiladorReadingApi {
   Future<void> deleteNote(String noteId) async {}
 
   @override
+  Future<List<HighlightItem>> listHighlights(String sourceId) async =>
+      const <HighlightItem>[];
+
+  @override
+  Future<HighlightItem> createHighlight(
+    String sourceId, {
+    required String segmentId,
+    String? note,
+    String? quote,
+  }) =>
+      throw UnimplementedError();
+
+  @override
+  Future<void> deleteHighlight(String highlightId) async {}
+
+  @override
+  Future<List<int>?> fetchSourceMediaBytes(String sourceId) async => null;
+
+  @override
   Future<SearchResponse> searchLibrary({
     required String query,
     List<String>? scopeSourceIds,
+    String? collectionId,
+    List<String>? tagIds,
     String? language,
     String? lensId,
     String? kind,
@@ -238,6 +261,8 @@ class _FakeReadingApi implements DestiladorReadingApi {
   Future<QaResponse> askQa({
     required String question,
     List<String>? scopeSourceIds,
+    String? collectionId,
+    List<String>? tagIds,
     String? sessionId,
   }) async {
     lastQaQuestion = question;
@@ -266,6 +291,9 @@ class _FakeReadingApi implements DestiladorReadingApi {
     bool includeTranscript = false,
     bool includeTimestamps = true,
     bool includeInsights = true,
+    String? markdownPreset,
+    bool? includeFrontmatter,
+    String? filenamePattern,
   }) =>
       throw UnimplementedError();
 

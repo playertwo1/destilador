@@ -22,6 +22,15 @@ class SearchFiltersIn(BaseModel):
     kind: str | None = None
     type: str | None = None
     entity_type: str | None = None
+    collection_id: str | None = None
+    tag_ids: list[str] | None = None
+
+    @field_validator("tag_ids")
+    @classmethod
+    def _validate_filter_tag_ids_len(cls, v: list[str] | None) -> list[str] | None:
+        if v is not None and len(v) > 100:
+            raise ValueError("tag_ids pode conter no máximo 100 itens.")
+        return v
 
 
 class SearchRequestIn(BaseModel):
@@ -31,6 +40,8 @@ class SearchRequestIn(BaseModel):
 
     query: str = Field(min_length=1, max_length=2000)
     scope_source_ids: list[str] | None = None
+    collection_id: str | None = Field(default=None, max_length=128)
+    tag_ids: list[str] | None = None
     filters: SearchFiltersIn | None = None
     limit: int = Field(default=20, ge=1, le=MAX_SEARCH_LIMIT)
     vector_enabled: bool = False
@@ -42,6 +53,13 @@ class SearchRequestIn(BaseModel):
     def _validate_scope_len(cls, v: list[str] | None) -> list[str] | None:
         if v is not None and len(v) > 500:
             raise ValueError("scope_source_ids pode conter no máximo 500 itens.")
+        return v
+
+    @field_validator("tag_ids")
+    @classmethod
+    def _validate_tag_ids_len(cls, v: list[str] | None) -> list[str] | None:
+        if v is not None and len(v) > 100:
+            raise ValueError("tag_ids pode conter no máximo 100 itens.")
         return v
 
 
@@ -56,16 +74,24 @@ def create_search_router(db: Database, blobs: BlobStore, auth_dep: Any) -> APIRo
         lens_id = None
         language = None
         entity_type = None
+        collection_id = payload.collection_id
+        tag_ids = payload.tag_ids
         if filters is not None:
             lens_id = filters.lens_id
             language = filters.language
             effective_kind = filters.kind if filters.kind is not None else filters.type
             entity_type = filters.entity_type
+            if collection_id is None and filters.collection_id is not None:
+                collection_id = filters.collection_id
+            if tag_ids is None and filters.tag_ids is not None:
+                tag_ids = filters.tag_ids
 
         return search_library(
             db,
             payload.query,
             scope_source_ids=payload.scope_source_ids,
+            collection_id=collection_id,
+            tag_ids=tag_ids,
             lens_id=lens_id,
             language=language,
             kind=effective_kind,

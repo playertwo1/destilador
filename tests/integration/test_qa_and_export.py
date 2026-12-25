@@ -832,3 +832,370 @@ def test_pr06_r2_whole_word_qa_commonmark_escape_and_limits(tmp_path: Path) -> N
         assert "<javascript:" not in ev_body.lower()
         assert "<script>" not in ev_body.lower()
         assert f"]({evil_url})" not in ev_body
+
+
+def test_export_pkm_presets_yaml_frontmatter_and_escaping(tmp_path: Path) -> None:
+    """Verifica presets Obsidian/Logseq/Minimal, frontmatter YAML escapado e AC-12."""
+    db = Database(tmp_path / "destilador.sqlite")
+    db.migrate()
+    exports_dir = tmp_path / "exports"
+    client = _make_client(db, exports_dir)
+    headers = _auth_headers()
+
+    tricky_title = 'Aula: "Arquitetura & Segurança" <script>alert(1)</script>\n# Heading Injetado'
+    source_id, _tr_id, seg_ids = _seed_source(
+        db,
+        title=tricky_title,
+        language="pt-BR",
+        method="human_caption",
+        segments=[
+            (1_000, 6_000, "Primeiro trecho validado com <script>bad()</script>."),
+            (6_000, 11_000, "Segundo trecho da transcrição."),
+        ],
+        insight=(
+            'Insight: "Chave" <img src=x>',
+            "Claim validado com [link](javascript:alert(1)).",
+            0,
+        ),
+    )
+    with db.connect() as conn:
+        conn.execute(
+            "UPDATE sources SET canonical_url = ? WHERE id = ?",
+            ("https://example.org/watch?v=123", source_id),
+        )
+
+    # 1) Legacy payload (sem novos campos) -> default sem frontmatter e nome destilador-{id}.md
+    legacy_resp = client.post(
+        "/v1/exports",
+        headers=headers,
+        json={"source_id": source_id, "format": "md"},
+    )
+    assert legacy_resp.status_code == 201, legacy_resp.text
+    legacy_meta = legacy_resp.json()
+    assert legacy_meta["markdown_preset"] == "default"
+    assert legacy_meta["include_frontmatter"] is False
+    assert legacy_meta["filename_pattern"] == "export_id"
+    assert legacy_meta["suggested_filename"] == f"destilador-{legacy_meta['export_id']}.md"
+
+    legacy_dl = client.get(
+        f"/v1/exports/{legacy_meta['export_id']}/download",
+        headers=headers,
+    )
+    assert legacy_dl.status_code == 200
+    assert f'filename="destilador-{legacy_meta["export_id"]}.md"' in legacy_dl.headers[
+        "content-disposition"
+    ]
+    legacy_body = legacy_dl.content.decode("utf-8")
+    assert legacy_body.startswith("# Exportação Destilador\n")
+    assert not legacy_body.startswith("---\n")
+
+    # 2) Preset obsidian com default de frontmatter (True)
+    obs_resp = client.post(
+        "/v1/exports",
+        headers=headers,
+        json={"source_id": source_id, "format": "md", "markdown_preset": "obsidian"},
+    )
+    assert obs_resp.status_code == 201, obs_resp.text
+    obs_meta = obs_resp.json()
+    assert obs_meta["markdown_preset"] == "obsidian"
+    assert obs_meta["include_frontmatter"] is True
+
+    obs_dl = client.get(f"/v1/exports/{obs_meta['export_id']}/download", headers=headers)
+    assert obs_dl.status_code == 200
+    obs_body = obs_dl.content.decode("utf-8")
+    assert obs_body.startswith("---\n")
+    fm_block, _, md_rest = obs_body[4:].partition("\n---\n")
+    assert fm_block
+    assert md_rest
+
+    # Verifica campos obrigatórios no frontmatter e escaping YAML estrito
+    fm_lines = fm_block.splitlines()
+    fm_map: dict[str, str] = {}
+    for line in fm_lines:
+        if ":" in line and not line.startswith(" "):
+            k, v = line.split(":", 1)
+            fm_map[k.strip()] = v.strip()
+    for required_key in (
+        "title",
+        "source_id",
+        "source_kind",
+        "source_url",
+        "language",
+        "exported_at",
+        "subtitle_origin",
+        "tags",
+    ):
+        assert required_key in fm_map, f"Chave ausente no frontmatter: {required_key}"
+
+    # Valores JSON double-quoted são escalares YAML 1.2 válidos
+    parsed_title = json.loads(fm_map["title"])
+    assert "\n" not in parsed_title
+    assert "<script>" not in parsed_title.lower()
+    assert "&lt;script&gt;" in parsed_title
+    assert '"Arquitetura &amp; Segurança"' in parsed_title
+    assert json.loads(fm_map["source_id"]) == source_id
+    assert json.loads(fm_map["source_kind"]) == "subtitle"
+    assert json.loads(fm_map["source_url"]) == "https://example.org/watch?v=123"
+    assert json.loads(fm_map["language"]) == "pt-BR"
+    assert json.loads(fm_map["subtitle_origin"]) == "provided_subtitle"
+    assert '  - "destilador"' in fm_block
+    assert '  - "technical"' in fm_block
+
+    # Corpo Obsidian com callouts e proteção AC-12
+    assert "> [!info] Source Metadata" in md_rest
+    assert "> [!note] " in md_rest
+    assert "> [!quote] " in md_rest
+    assert "<script>" not in obs_body.lower()
+    assert "<img" not in obs_body.lower()
+    assert "](javascript:" not in obs_body.lower()
+    assert "\n# Heading Injetado" not in obs_body
+    assert seg_ids[0] in obs_body
+
+    # 3) Preset obsidian com include_frontmatter=False omite frontmatter
+    obs_no_fm = client.post(
+        "/v1/exports",
+        headers=headers,
+        json={
+            "source_id": source_id,
+            "format": "md",
+            "markdown_preset": "obsidian",
+            "include_frontmatter": False,
+        },
+    )
+    assert obs_no_fm.status_code == 201
+    assert obs_no_fm.json()["include_frontmatter"] is False
+    obs_no_fm_body = client.get(
+        f"/v1/exports/{obs_no_fm.json()['export_id']}/download",
+        headers=headers,
+    ).content.decode("utf-8")
+    assert not obs_no_fm_body.startswith("---\n")
+    assert "> [!info] Source Metadata" in obs_no_fm_body
+
+    # 4) Preset logseq (frontmatter True por padrão + outliner indentado com propriedades ::)
+    logseq_resp = client.post(
+        "/v1/exports",
+        headers=headers,
+        json={
+            "source_id": source_id,
+            "format": "md",
+            "markdown_preset": "logseq",
+            "include_transcript": True,
+        },
+    )
+    assert logseq_resp.status_code == 201
+    assert logseq_resp.json()["include_frontmatter"] is True
+    logseq_body = client.get(
+        f"/v1/exports/{logseq_resp.json()['export_id']}/download",
+        headers=headers,
+    ).content.decode("utf-8")
+    assert logseq_body.startswith("---\n")
+    assert "source-id::" in logseq_body
+    assert "  - ## Insights" in logseq_body
+    assert "  - ## Transcript" in logseq_body
+    assert "<script>" not in logseq_body.lower()
+    assert "](javascript:" not in logseq_body.lower()
+
+    # 5) Preset minimal (frontmatter False por padrão)
+    min_resp = client.post(
+        "/v1/exports",
+        headers=headers,
+        json={"source_id": source_id, "format": "md", "markdown_preset": "minimal"},
+    )
+    assert min_resp.status_code == 201
+    assert min_resp.json()["include_frontmatter"] is False
+    min_body = client.get(
+        f"/v1/exports/{min_resp.json()['export_id']}/download",
+        headers=headers,
+    ).content.decode("utf-8")
+    assert not min_body.startswith("---\n")
+    assert "<script>" not in min_body.lower()
+
+    # 6) URL com esquema inseguro nunca vaza como source_url no frontmatter YAML
+    evil_src = SourceRepository(db).create_source(
+        kind="url",
+        title="Unsafe URL Source",
+        canonical_url="javascript:alert(1)",
+        permission_basis="own_content",
+        language="pt-BR",
+    )
+    evil_meta = create_export(
+        db,
+        exports_dir,
+        source_id=evil_src["id"],
+        fmt="md",
+        markdown_preset="obsidian",
+        include_frontmatter=True,
+    )
+    evil_path, _, _ = resolve_export_file(db, exports_dir, evil_meta["export_id"])
+    evil_body = evil_path.read_text(encoding="utf-8")
+    assert 'source_url: ""' in evil_body
+    assert "](javascript:" not in evil_body.lower()
+
+    # 7) Preset inválido / filename_pattern inválido -> 422
+    bad_preset = client.post(
+        "/v1/exports",
+        headers=headers,
+        json={"source_id": source_id, "format": "md", "markdown_preset": "notion"},
+    )
+    assert bad_preset.status_code == 422
+    bad_pattern = client.post(
+        "/v1/exports",
+        headers=headers,
+        json={"source_id": source_id, "format": "md", "filename_pattern": "custom_raw"},
+    )
+    assert bad_pattern.status_code == 422
+
+
+def test_export_filename_patterns_sanitization_and_fallbacks(tmp_path: Path) -> None:
+    """Verifica filename_pattern (title_slug, date_title_slug), clamping 120 chars e fallbacks."""
+    import re
+
+    db = Database(tmp_path / "destilador.sqlite")
+    db.migrate()
+    exports_dir = tmp_path / "exports"
+    client = _make_client(db, exports_dir)
+    headers = _auth_headers()
+
+    src_pt, _, _ = _seed_source(
+        db,
+        title="Café & Acentuação: Guia ../Prático?*",
+        language="pt-BR",
+        segments=[(0, 3_000, "Trecho de teste.")],
+    )
+    src_non_ascii, _, _ = _seed_source(
+        db,
+        title="日本語タイトル 🚀",
+        language="ja",
+        segments=[(0, 3_000, "Trecho japonês.")],
+    )
+    src_long, _, _ = _seed_source(
+        db,
+        title="titulo-" + ("muito-longo-" * 20),
+        language="pt-BR",
+        segments=[(0, 3_000, "Trecho longo.")],
+    )
+    src_reserved, _, _ = _seed_source(
+        db,
+        title="...CON...",
+        language="en",
+        segments=[(0, 3_000, "Trecho reservado.")],
+    )
+
+    # 1) date_title_slug -> YYYY-MM-DD-<slug>.md e mesmo filename no download
+    resp_date = client.post(
+        "/v1/exports",
+        headers=headers,
+        json={
+            "source_id": src_pt,
+            "format": "md",
+            "markdown_preset": "obsidian",
+            "filename_pattern": "date_title_slug",
+        },
+    )
+    assert resp_date.status_code == 201, resp_date.text
+    date_meta = resp_date.json()
+    suggested = date_meta["suggested_filename"]
+    assert re.match(r"^\d{4}-\d{2}-\d{2}-cafe-acentuacao-guia-pratico\.md$", suggested), suggested
+    assert "/" not in suggested and "\\" not in suggested and ".." not in suggested
+
+    dl_date = client.get(f"/v1/exports/{date_meta['export_id']}/download", headers=headers)
+    assert dl_date.status_code == 200
+    assert f'filename="{suggested}"' in dl_date.headers["content-disposition"]
+
+    # On-disk safe_path continua {export_id}.md
+    with db.connect() as conn:
+        row = conn.execute(
+            "SELECT safe_path FROM exports WHERE id = ?",
+            (date_meta["export_id"],),
+        ).fetchone()
+        assert row is not None
+        assert row["safe_path"] == f"{date_meta['export_id']}.md"
+
+    # 2) title_slug para título somente não-ASCII -> fallback seguro
+    non_ascii_meta = create_export(
+        db,
+        exports_dir,
+        source_id=src_non_ascii,
+        fmt="md",
+        filename_pattern="title_slug",
+    )
+    assert non_ascii_meta["suggested_filename"].startswith("destilador-")
+    assert non_ascii_meta["suggested_filename"].endswith(".md")
+
+    # 3) Multi-source com date_title_slug -> fallback seguro
+    multi_meta = create_export(
+        db,
+        exports_dir,
+        scope_source_ids=[src_pt, src_non_ascii],
+        fmt="md",
+        filename_pattern="date_title_slug",
+    )
+    assert re.match(
+        r"^\d{4}-\d{2}-\d{2}-destilador-2-fontes-[a-f0-9]{8}\.md$",
+        multi_meta["suggested_filename"],
+    )
+
+    # 4) Clamping <= 120 chars antes da extensão
+    long_meta = create_export(
+        db,
+        exports_dir,
+        source_id=src_long,
+        fmt="md",
+        filename_pattern="date_title_slug",
+    )
+    stem = long_meta["suggested_filename"][:-3]
+    assert len(stem) <= 120
+    assert not stem.startswith(".")
+
+    # 5) Nome reservado Windows (CON) cai em fallback seguro
+    reserved_meta = create_export(
+        db,
+        exports_dir,
+        source_id=src_reserved,
+        fmt="md",
+        filename_pattern="title_slug",
+    )
+    assert reserved_meta["suggested_filename"].lower() != "con.md"
+    assert reserved_meta["suggested_filename"].startswith("destilador-")
+
+    # 6) Sidecar adulterado ainda é re-sanitizado em resolve_export_file
+    sidecar = exports_dir / f"{date_meta['export_id']}.md.meta.json"
+    sidecar.write_text(
+        json.dumps({"suggested_filename": "../../evil\r\nname.md"}),
+        encoding="utf-8",
+    )
+    _, safe_fname, _ = resolve_export_file(db, exports_dir, date_meta["export_id"])
+    assert "/" not in safe_fname
+    assert "\\" not in safe_fname
+    assert "\r" not in safe_fname and "\n" not in safe_fname
+    assert not safe_fname.startswith(".")
+    assert safe_fname.endswith(".md")
+
+
+def test_export_preferences_persist_in_app_settings(tmp_path: Path) -> None:
+    """Verifica persistência das preferências de exportação em app_settings."""
+    db = Database(tmp_path / "destilador.sqlite")
+    db.migrate()
+    repo = SettingsRepository(db)
+
+    initial = repo.get_settings()
+    assert initial["export_markdown_preset"] == "default"
+    assert initial["export_include_frontmatter"] is False
+    assert initial["export_filename_pattern"] == "title_slug"
+
+    updated = repo.patch_settings(
+        {
+            "export_markdown_preset": "obsidian",
+            "export_include_frontmatter": True,
+            "export_filename_pattern": "date_title_slug",
+        }
+    )
+    assert updated["export_markdown_preset"] == "obsidian"
+    assert updated["export_include_frontmatter"] is True
+    assert updated["export_filename_pattern"] == "date_title_slug"
+
+    reloaded = SettingsRepository(db).get_settings()
+    assert reloaded["export_markdown_preset"] == "obsidian"
+    assert reloaded["export_include_frontmatter"] is True
+    assert reloaded["export_filename_pattern"] == "date_title_slug"
+

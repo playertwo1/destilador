@@ -76,6 +76,7 @@ class _ResultScreenState extends State<ResultScreen> {
   String? _error;
   SourceInsightsResponse? _response;
   List<NoteItem> _notes = const <NoteItem>[];
+  List<HighlightItem> _highlights = const <HighlightItem>[];
   bool _savingNote = false;
   String? _noteError;
   String? _selectedLensKey;
@@ -103,13 +104,18 @@ class _ResultScreenState extends State<ResultScreen> {
       final results = await Future.wait<Object>(<Future<Object>>[
         widget.readingApi.getSourceInsights(widget.sourceId),
         widget.readingApi.listNotes(widget.sourceId),
+        widget.readingApi
+            .listHighlights(widget.sourceId)
+            .catchError((_) => const <HighlightItem>[]),
       ]);
       if (!mounted) return;
       final insightsRes = results[0] as SourceInsightsResponse;
       final notes = results[1] as List<NoteItem>;
+      final highlights = results[2] as List<HighlightItem>;
       setState(() {
         _response = insightsRes;
         _notes = notes;
+        _highlights = highlights;
         _loading = false;
       });
     } on ApiException catch (e) {
@@ -203,6 +209,24 @@ class _ResultScreenState extends State<ResultScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _noteError = 'Erro ao remover nota: $e');
+    }
+  }
+
+  Future<void> _deleteHighlight(String highlightId) async {
+    try {
+      await widget.readingApi.deleteHighlight(highlightId);
+      if (!mounted) return;
+      setState(() {
+        _highlights = _highlights
+            .where((h) => h.id != highlightId)
+            .toList(growable: false);
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _noteError = e.message);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _noteError = 'Erro ao remover destaque: $e');
     }
   }
 
@@ -696,6 +720,113 @@ class _ResultScreenState extends State<ResultScreen> {
                       IconButton(
                         onPressed: () => _deleteNote(note.id),
                         tooltip: 'Excluir nota',
+                        icon: const Icon(
+                          Icons.delete_outline,
+                          color: DestiladorColors.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: DestiladorTokens.space2),
+              ],
+            ],
+            if (_highlights.isNotEmpty) ...<Widget>[
+              const SizedBox(height: DestiladorTokens.space4),
+              Text(
+                'Destaques salvos (${_highlights.length})',
+                style: textTheme.titleSmall?.copyWith(
+                  color: DestiladorColors.warning,
+                ),
+              ),
+              const SizedBox(height: DestiladorTokens.space2),
+              for (final hl in _highlights) ...<Widget>[
+                Container(
+                  key: Key('result-highlight-${hl.id}'),
+                  width: double.infinity,
+                  decoration: BoxDecoration(
+                    color: DestiladorColors.bg,
+                    borderRadius:
+                        BorderRadius.circular(DestiladorTokens.radiusSm),
+                    border: Border.all(color: DestiladorColors.border),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Expanded(
+                        child: Semantics(
+                          button: true,
+                          label:
+                              'Abrir destaque em ${hl.formattedRange}: ${hl.quote}',
+                          child: InkWell(
+                            key: Key('result-highlight-jump-${hl.id}'),
+                            onTap: () => widget.onOpenEvidence(
+                              widget.sourceId,
+                              hl.segmentId,
+                              hl.startMs,
+                              hl.endMs,
+                            ),
+                            borderRadius: BorderRadius.circular(
+                              DestiladorTokens.radiusSm,
+                            ),
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(
+                                minHeight: DestiladorTokens.minTouchTarget,
+                              ),
+                              child: Padding(
+                                padding: const EdgeInsets.all(
+                                  DestiladorTokens.space3,
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: <Widget>[
+                                    Wrap(
+                                      spacing: DestiladorTokens.space2,
+                                      runSpacing: 2,
+                                      crossAxisAlignment:
+                                          WrapCrossAlignment.center,
+                                      children: <Widget>[
+                                        Text(
+                                          hl.formattedRange,
+                                          style: textTheme.labelLarge?.copyWith(
+                                            color: DestiladorColors.warning,
+                                            fontFeatures:
+                                                DestiladorTokens.tabularFigures,
+                                          ),
+                                        ),
+                                        Text(
+                                          'Destaque manual',
+                                          style: textTheme.bodySmall,
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      hl.quote,
+                                      style: textTheme.bodySmall?.copyWith(
+                                        color: DestiladorColors.text,
+                                      ),
+                                    ),
+                                    if (hl.note != null &&
+                                        hl.note!.isNotEmpty) ...<Widget>[
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        hl.note!,
+                                        style: textTheme.bodySmall?.copyWith(
+                                          color: DestiladorColors.warning,
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: () => _deleteHighlight(hl.id),
+                        tooltip: 'Excluir destaque',
                         icon: const Icon(
                           Icons.delete_outline,
                           color: DestiladorColors.textSecondary,

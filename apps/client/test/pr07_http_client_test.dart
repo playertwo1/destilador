@@ -58,6 +58,8 @@ class _FakeAuditApiClient implements DestiladorApiClient {
     String? language,
     String? status,
     String? lens,
+    String? collectionId,
+    String? tag,
   }) async {
     if (failConnection) {
       throw const ApiException(
