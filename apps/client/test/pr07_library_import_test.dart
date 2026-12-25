@@ -169,6 +169,46 @@ class FakeDestiladorApiClient implements DestiladorApiClient {
   @override
   Future<String> exchangePairingCode(String code, String deviceName) =>
       throw UnimplementedError();
+
+  @override
+  Future<BatchPreflightResult> preflightBatch({
+    required List<Map<String, dynamic>> items,
+    String language = 'pt-BR',
+    bool permissionConfirmed = false,
+  }) =>
+      throw UnimplementedError();
+
+  @override
+  Future<BatchImportResult> uploadFilesBatch({
+    required List<String> filePaths,
+    List<String>? titles,
+    String language = 'pt-BR',
+    bool permissionConfirmed = true,
+    String permissionBasis = 'user_confirmed',
+  }) =>
+      throw UnimplementedError();
+
+  @override
+  Future<BatchImportResult> createUrlSourcesBatch({
+    required List<Map<String, dynamic>> items,
+    String language = 'pt-BR',
+    bool permissionConfirmed = true,
+    String permissionBasis = 'user_confirmed',
+    int maxEpisodes = 10,
+    bool expandRss = true,
+  }) =>
+      throw UnimplementedError();
+
+  @override
+  Future<BatchDistillResult> startDistillBatch({
+    required List<String> sourceIds,
+    List<String> lensIds = const <String>[],
+    String modelProfile = 'local_default',
+    bool reuseTranscript = true,
+    String? objective,
+    String? idempotencyKey,
+  }) =>
+      throw UnimplementedError();
 }
 
 Widget _wrapTestApp(

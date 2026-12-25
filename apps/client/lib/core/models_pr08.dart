@@ -329,6 +329,56 @@ class NoteItem {
   }
 }
 
+/// Destaque manual ancorado em segmento da transcrição (Telas 05 e 06).
+class HighlightItem {
+  const HighlightItem({
+    required this.id,
+    required this.sourceId,
+    required this.transcriptId,
+    required this.segmentId,
+    required this.startMs,
+    required this.endMs,
+    required this.formattedRange,
+    required this.quote,
+    required this.createdAt,
+    this.note,
+  });
+
+  final String id;
+  final String sourceId;
+  final String transcriptId;
+  final String segmentId;
+  final int startMs;
+  final int endMs;
+  final String formattedRange;
+  final String quote;
+  final String? note;
+  final String createdAt;
+
+  factory HighlightItem.fromJson(Map<String, dynamic> json) {
+    final startMs = _asInt(json['start_ms'] ?? json['startMs']) ?? 0;
+    final endMs = _asInt(json['end_ms'] ?? json['endMs']) ?? startMs;
+    final formatted =
+        (json['formatted_range'] ?? json['formattedRange'])?.toString();
+    final rawNote = json['note']?.toString();
+    return HighlightItem(
+      id: (json['id'] ?? '').toString(),
+      sourceId: (json['source_id'] ?? json['sourceId'] ?? '').toString(),
+      transcriptId:
+          (json['transcript_id'] ?? json['transcriptId'] ?? '').toString(),
+      segmentId: (json['segment_id'] ?? json['segmentId'] ?? '').toString(),
+      startMs: startMs,
+      endMs: endMs,
+      formattedRange: (formatted != null && formatted.isNotEmpty)
+          ? formatted
+          : formatMsRange(startMs, endMs),
+      quote: (json['quote'] ?? '').toString(),
+      note: (rawNote != null && rawNote.trim().isNotEmpty) ? rawNote : null,
+      createdAt: (json['created_at'] ?? json['createdAt'] ?? '').toString(),
+    );
+  }
+}
+
 /// Resultado individual da busca na biblioteca (Tela 07).
 class SearchHit {
   const SearchHit({
@@ -529,6 +579,10 @@ class ExportResult {
     required this.bytes,
     required this.includeTranscript,
     this.subtitleOrigin,
+    this.suggestedFilename,
+    this.markdownPreset,
+    this.includeFrontmatter,
+    this.filenamePattern,
   });
 
   final String exportId;
@@ -537,8 +591,14 @@ class ExportResult {
   final int bytes;
   final bool includeTranscript;
   final String? subtitleOrigin;
+  final String? suggestedFilename;
+  final String? markdownPreset;
+  final bool? includeFrontmatter;
+  final String? filenamePattern;
 
   factory ExportResult.fromJson(Map<String, dynamic> json) {
+    final rawFrontmatter =
+        json['include_frontmatter'] ?? json['includeFrontmatter'];
     return ExportResult(
       exportId: (json['export_id'] ?? json['exportId'] ?? '').toString(),
       format: (json['format'] ?? 'md').toString(),
@@ -550,6 +610,14 @@ class ExportResult {
       ),
       subtitleOrigin:
           (json['subtitle_origin'] ?? json['subtitleOrigin'])?.toString(),
+      suggestedFilename:
+          (json['suggested_filename'] ?? json['suggestedFilename'])?.toString(),
+      markdownPreset:
+          (json['markdown_preset'] ?? json['markdownPreset'])?.toString(),
+      includeFrontmatter:
+          rawFrontmatter == null ? null : _asBool(rawFrontmatter),
+      filenamePattern:
+          (json['filename_pattern'] ?? json['filenamePattern'])?.toString(),
     );
   }
 }

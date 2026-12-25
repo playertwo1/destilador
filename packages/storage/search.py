@@ -195,6 +195,7 @@ def _build_scope_clauses(
         "src.deleted_at IS NULL",
         # Nunca retornar insights rejeitados
         f"({alias_entity_type} != 'insight' OR (ins.id IS NOT NULL AND ins.status = 'valid'))",
+        f"({alias_entity_type} != 'highlight' OR hl.id IS NOT NULL)",
     ]
     params: list[Any] = []
 
@@ -237,6 +238,7 @@ LEFT JOIN transcripts tr ON tr.id = seg.transcript_id
 LEFT JOIN insights ins ON f.entity_type = 'insight' AND ins.id = f.entity_id
 LEFT JOIN runs r ON r.id = ins.run_id
 LEFT JOIN lenses l ON l.id = r.lens_id
+LEFT JOIN transcript_highlights hl ON f.entity_type = 'highlight' AND hl.id = f.entity_id
 """
 
 
@@ -261,6 +263,14 @@ def _format_hit_from_row(
         if row["start_ms"] is not None and row["end_ms"] is not None:
             start_ms = int(row["start_ms"])
             end_ms = int(row["end_ms"])
+            formatted_range = format_ms_range(start_ms, end_ms)
+    elif ent_type == "highlight":
+        hl_seg = row["highlight_segment_id"]
+        if hl_seg is not None:
+            segment_id = str(hl_seg)
+        if row["highlight_start_ms"] is not None and row["highlight_end_ms"] is not None:
+            start_ms = int(row["highlight_start_ms"])
+            end_ms = int(row["highlight_end_ms"])
             formatted_range = format_ms_range(start_ms, end_ms)
     elif ent_type == "insight" and ent_id in evidence_meta:
         ev = evidence_meta[ent_id]
@@ -363,6 +373,9 @@ def _retrieve_like_candidates(
             src.language AS source_language,
             seg.start_ms,
             seg.end_ms,
+            hl.segment_id AS highlight_segment_id,
+            hl.start_ms AS highlight_start_ms,
+            hl.end_ms AS highlight_end_ms,
             tr.method AS transcript_method,
             r.lens_id,
             l.key AS lens_key,
@@ -408,6 +421,9 @@ def _retrieve_like_candidates(
                     src.language AS source_language,
                     seg.start_ms,
                     seg.end_ms,
+                    hl.segment_id AS highlight_segment_id,
+                    hl.start_ms AS highlight_start_ms,
+                    hl.end_ms AS highlight_end_ms,
                     tr.method AS transcript_method,
                     r.lens_id,
                     l.key AS lens_key,
@@ -496,6 +512,9 @@ def _retrieve_lexical_candidates(
             src.language AS source_language,
             seg.start_ms,
             seg.end_ms,
+            hl.segment_id AS highlight_segment_id,
+            hl.start_ms AS highlight_start_ms,
+            hl.end_ms AS highlight_end_ms,
             tr.method AS transcript_method,
             r.lens_id,
             l.key AS lens_key,
@@ -573,13 +592,16 @@ def _retrieve_vector_candidates(
             e.entity_type,
             e.entity_id,
             e.vector_ref,
-            COALESCE(tr.source_id, r.source_id, src_direct.id) AS source_id,
+            COALESCE(tr.source_id, r.source_id, hl.source_id, src_direct.id) AS source_id,
             src.title AS source_title,
             src.language AS source_language,
-            COALESCE(ins.title, src_direct.title, src.title) AS title,
-            COALESCE(seg.text, ins.claim, src_direct.title, '') AS body,
+            COALESCE(ins.title, hl.quote, src_direct.title, src.title) AS title,
+            COALESCE(seg.text, ins.claim, hl.note, hl.quote, src_direct.title, '') AS body,
             seg.start_ms,
             seg.end_ms,
+            hl.segment_id AS highlight_segment_id,
+            hl.start_ms AS highlight_start_ms,
+            hl.end_ms AS highlight_end_ms,
             tr.method AS transcript_method,
             r.lens_id,
             l.key AS lens_key,
@@ -592,8 +614,10 @@ def _retrieve_vector_candidates(
         LEFT JOIN insights ins ON e.entity_type = 'insight' AND ins.id = e.entity_id
         LEFT JOIN runs r ON r.id = ins.run_id
         LEFT JOIN lenses l ON l.id = r.lens_id
+        LEFT JOIN transcript_highlights hl ON e.entity_type = 'highlight' AND hl.id = e.entity_id
         LEFT JOIN sources src_direct ON e.entity_type = 'source' AND src_direct.id = e.entity_id
-        JOIN sources src ON src.id = COALESCE(tr.source_id, r.source_id, src_direct.id)
+        JOIN sources src
+          ON src.id = COALESCE(tr.source_id, r.source_id, hl.source_id, src_direct.id)
         WHERE e.model_id = ?
           AND e.dimension = ?
           AND {" AND ".join(clauses)}
@@ -872,11 +896,28 @@ def purge_deleted_source(
             ).fetchall()
         ]
 
+        highlight_ids = [
+            str(row["id"])
+            for row in conn.execute(
+                "SELECT id FROM transcript_highlights WHERE source_id = ?",
+                (source_id,),
+            ).fetchall()
+        ]
+
         cur_fts = conn.execute(
             "DELETE FROM search_fts WHERE source_id = ?",
             (source_id,),
         )
         fts_removed = max(0, cur_fts.rowcount)
+
+        if highlight_ids:
+            placeholders = ",".join("?" for _ in highlight_ids)
+            cur_emb_hl = conn.execute(
+                "DELETE FROM embeddings "
+                f"WHERE entity_type = 'highlight' AND entity_id IN ({placeholders})",
+                highlight_ids,
+            )
+            embeddings_removed += max(0, cur_emb_hl.rowcount)
 
         conn.execute(
             "DELETE FROM collection_sources WHERE source_id = ?",

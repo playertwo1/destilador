@@ -23,8 +23,22 @@ from packages.providers.media_validator import (
     validate_magic_bytes,
 )
 from packages.providers.subtitles import parse_subtitles, persist_subtitle_transcript
+from packages.providers.url_rss import ResolverFn, SupportedUrlAdapter
 from packages.storage.blobs import BlobStore
 from packages.storage.db import Database
+
+MAX_BATCH_ITEMS = 50
+
+
+def _auto_title_from_filename(filename: str | None) -> str:
+    """Gera um título legível a partir do nome do arquivo quando ausente."""
+    if not filename:
+        return "Sem título"
+    clean_name = Path(filename).name.strip()
+    if not clean_name:
+        return "Sem título"
+    stem = Path(clean_name).stem.replace("_", " ").replace("-", " ").strip()
+    return " ".join(stem.split()) if stem else clean_name
 
 
 def _store_tempfile_in_blobs(
@@ -72,14 +86,197 @@ class PreflightRequest(BaseModel):
     max_duration_ms: int = Field(default=DEFAULT_MAX_DURATION_MS, ge=1)
 
 
+class BatchPreflightItemRequest(BaseModel):
+    """Item individual de verificação prévia em lote."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: str = Field(min_length=1, max_length=32)
+    filename: str | None = Field(default=None, max_length=255)
+    size_bytes: int | None = Field(default=None, ge=0)
+    language: str | None = Field(default=None, min_length=2, max_length=16)
+    url: str | None = Field(default=None, max_length=2048)
+    max_duration_ms: int = Field(default=DEFAULT_MAX_DURATION_MS, ge=1)
+
+
+class BatchPreflightRequest(BaseModel):
+    """Payload de verificação prévia em lote para até 50 fontes."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[BatchPreflightItemRequest] = Field(min_length=1, max_length=MAX_BATCH_ITEMS)
+    language: str = Field(default="pt-BR", min_length=2, max_length=16)
+    permission_confirmed: bool = False
+
+
+async def _ingest_single_upload_file(
+    *,
+    db: Database,
+    blobs: BlobStore,
+    file: UploadFile,
+    clean_title: str,
+    language: str,
+    permission_basis: str,
+    max_upload_bytes: int,
+) -> tuple[str, dict[str, Any]]:
+    """Processa um único UploadFile e retorna `('created'|'duplicate', payload)`."""
+    _, ext = validate_filename_and_extension(file.filename)
+    tmp_path, sha256, byte_size, head = await stream_upload_to_tempfile(
+        file, max_bytes=max_upload_bytes
+    )
+    try:
+        if byte_size == 0:
+            raise DestiladorError(
+                ErrorCode.VALIDATION_ERROR,
+                "Arquivo enviado está vazio.",
+                status_code=422,
+            )
+
+        is_subtitle = ext in SUBTITLE_EXTENSIONS
+        parsed_segments = None
+        if is_subtitle:
+            data = tmp_path.read_bytes()
+            mime = validate_magic_bytes(data, ext)
+        else:
+            mime = validate_magic_bytes(head, ext)
+
+        with db.connect() as conn:
+            dup_row = conn.execute(
+                """
+                SELECT ma.source_id
+                FROM media_assets ma
+                JOIN sources s ON s.id = ma.source_id
+                WHERE ma.sha256 = ? AND s.deleted_at IS NULL
+                LIMIT 1
+                """,
+                (sha256,),
+            ).fetchone()
+        if dup_row is not None:
+            return (
+                "duplicate",
+                {
+                    "existing_source_id": str(dup_row["source_id"]),
+                    "sha256": sha256,
+                    "bytes": byte_size,
+                    "mime": mime,
+                    "message": "Arquivo duplicado já cadastrado para outra fonte ativa.",
+                },
+            )
+
+        if is_subtitle:
+            try:
+                text = data.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise DestiladorError(
+                    ErrorCode.VALIDATION_ERROR,
+                    "Legenda deve estar codificada em UTF-8 válido.",
+                    status_code=422,
+                ) from exc
+            parsed_segments = parse_subtitles(text, ext)
+
+        stored_sha, safe_rel_path = _store_tempfile_in_blobs(blobs, tmp_path, sha256, ext)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+    source_id = new_uuid()
+    media_asset_id = new_uuid()
+    created_at = utc_now_iso()
+    kind = "subtitle" if is_subtitle else "media"
+    duration_ms = max(s.end_ms for s in parsed_segments) if parsed_segments else None
+
+    with db.connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO sources (
+                id, kind, canonical_url, external_id, title, duration_ms,
+                language, permission_basis, created_at, deleted_at
+            )
+            VALUES (?, ?, NULL, NULL, ?, ?, ?, ?, ?, NULL)
+            """,
+            (
+                source_id,
+                kind,
+                clean_title,
+                duration_ms,
+                language,
+                permission_basis,
+                created_at,
+            ),
+        )
+        conn.execute(
+            """
+            INSERT INTO media_assets (
+                id, source_id, sha256, safe_relative_path, mime, bytes, retained, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+            """,
+            (
+                media_asset_id,
+                source_id,
+                stored_sha,
+                safe_rel_path,
+                mime,
+                byte_size,
+                created_at,
+            ),
+        )
+        conn.execute(
+            """
+            INSERT INTO search_fts (entity_type, entity_id, source_id, title, body)
+            VALUES ('source', ?, ?, ?, '')
+            """,
+            (source_id, source_id, clean_title),
+        )
+
+    if is_subtitle and parsed_segments is not None:
+        transcript = persist_subtitle_transcript(
+            db=db,
+            source_id=source_id,
+            segments=parsed_segments,
+            language=language,
+            method="human_caption",
+            model_name="subtitle-parser",
+        )
+        return (
+            "created",
+            {
+                "source_id": source_id,
+                "media_asset_id": media_asset_id,
+                "transcript_id": transcript["transcript_id"],
+                "segment_count": transcript["segment_count"],
+                "sha256": stored_sha,
+                "bytes": byte_size,
+                "mime": mime,
+                "asr_required": False,
+                "asr_skipped": True,
+                "duration_ms": duration_ms,
+            },
+        )
+
+    return (
+        "created",
+        {
+            "source_id": source_id,
+            "media_asset_id": media_asset_id,
+            "sha256": stored_sha,
+            "bytes": byte_size,
+            "mime": mime,
+            "asr_required": True,
+        },
+    )
+
+
 def create_ingest_router(
     db: Database,
     blobs: BlobStore,
     auth_dep: Any,
     max_upload_bytes: int = DEFAULT_MAX_UPLOAD_BYTES,
+    resolver: ResolverFn | None = None,
+    allowed_hosts: set[str] | None = None,
 ) -> APIRouter:
-    """Cria o router autenticado de preflight, upload e leitura de transcrições."""
+    """Cria o router autenticado de preflight, upload (individual e lote) e transcrições."""
     router = APIRouter(dependencies=[Depends(auth_dep)])
+    url_adapter = SupportedUrlAdapter(allowed_hosts=allowed_hosts, resolver=resolver)
 
     @router.post("/v1/sources/preflight")
     def post_preflight(payload: PreflightRequest) -> dict[str, Any]:
@@ -92,7 +289,104 @@ def create_ingest_router(
             url=payload.url,
             max_bytes=max_upload_bytes,
             max_duration_ms=payload.max_duration_ms,
+            resolver=resolver,
+            allowed_hosts=allowed_hosts,
         )
+
+    @router.post("/v1/sources/preflight/batch")
+    def post_preflight_batch(payload: BatchPreflightRequest) -> dict[str, Any]:
+        items_out: list[dict[str, Any]] = []
+        supported_count = 0
+        unsupported_count = 0
+        duplicate_count = 0
+        seen_urls: set[str] = set()
+        seen_filenames: set[str] = set()
+
+        for idx, item in enumerate(payload.items):
+            item_lang = (item.language or payload.language).strip()
+            result = preflight_check(
+                kind=item.kind,
+                filename=item.filename,
+                size_bytes=item.size_bytes,
+                language=item_lang,
+                permission_confirmed=payload.permission_confirmed,
+                url=item.url,
+                max_bytes=max_upload_bytes,
+                max_duration_ms=item.max_duration_ms,
+                resolver=resolver,
+                allowed_hosts=allowed_hosts,
+            )
+            duplicate = False
+            existing_source_id: str | None = None
+            normalized_kind = item.kind.strip().lower()
+
+            if normalized_kind in ("url", "rss") or item.url is not None:
+                raw_url = (item.url or "").strip()
+                if raw_url:
+                    try:
+                        canonical_url = url_adapter.classify_and_validate(
+                            raw_url,
+                            kind="rss" if normalized_kind == "rss" else "url",
+                        )
+                    except DestiladorError:
+                        canonical_url = None
+                    if canonical_url is not None:
+                        with db.connect() as conn:
+                            dup_row = conn.execute(
+                                """
+                                SELECT id
+                                FROM sources
+                                WHERE deleted_at IS NULL AND canonical_url = ?
+                                LIMIT 1
+                                """,
+                                (canonical_url,),
+                            ).fetchone()
+                        if dup_row is not None:
+                            duplicate = True
+                            existing_source_id = str(dup_row["id"])
+                            result["warnings"].append(
+                                "Fonte duplicada já cadastrada na biblioteca."
+                            )
+                        elif canonical_url in seen_urls:
+                            duplicate = True
+                            result["warnings"].append(
+                                "URL repetida neste lote."
+                            )
+                        else:
+                            seen_urls.add(canonical_url)
+            elif item.filename:
+                norm_name = Path(item.filename).name.strip().lower()
+                if norm_name and norm_name in seen_filenames:
+                    duplicate = True
+                    result["warnings"].append("Nome de arquivo repetido neste lote.")
+                elif norm_name:
+                    seen_filenames.add(norm_name)
+
+            if result["supported"]:
+                supported_count += 1
+            else:
+                unsupported_count += 1
+            if duplicate:
+                duplicate_count += 1
+
+            items_out.append(
+                {
+                    "index": idx,
+                    "filename": item.filename,
+                    "url": item.url,
+                    **result,
+                    "duplicate": duplicate,
+                    "existing_source_id": existing_source_id,
+                }
+            )
+
+        return {
+            "total": len(items_out),
+            "supported_count": supported_count,
+            "unsupported_count": unsupported_count,
+            "duplicate_count": duplicate_count,
+            "items": items_out,
+        }
 
     @router.post("/v1/sources/upload", status_code=201)
     async def post_upload(
@@ -118,146 +412,135 @@ def create_ingest_router(
                 status_code=422,
             )
 
-        _, ext = validate_filename_and_extension(file.filename)
-        tmp_path, sha256, byte_size, head = await stream_upload_to_tempfile(
-            file, max_bytes=max_upload_bytes
+        status, result = await _ingest_single_upload_file(
+            db=db,
+            blobs=blobs,
+            file=file,
+            clean_title=clean_title,
+            language=language,
+            permission_basis=permission_basis,
+            max_upload_bytes=max_upload_bytes,
         )
-        try:
-            if byte_size == 0:
-                raise DestiladorError(
-                    ErrorCode.VALIDATION_ERROR,
-                    "Arquivo enviado está vazio.",
-                    status_code=422,
-                )
-
-            is_subtitle = ext in SUBTITLE_EXTENSIONS
-            parsed_segments = None
-            if is_subtitle:
-                data = tmp_path.read_bytes()
-                mime = validate_magic_bytes(data, ext)
-            else:
-                mime = validate_magic_bytes(head, ext)
-
-            with db.connect() as conn:
-                dup_row = conn.execute(
-                    """
-                    SELECT ma.source_id
-                    FROM media_assets ma
-                    JOIN sources s ON s.id = ma.source_id
-                    WHERE ma.sha256 = ? AND s.deleted_at IS NULL
-                    LIMIT 1
-                    """,
-                    (sha256,),
-                ).fetchone()
-            if dup_row is not None:
-                req_id = getattr(request.state, "request_id", "req_unknown")
-                return JSONResponse(
-                    status_code=409,
-                    content={
-                        "error": {
-                            "code": ErrorCode.CONFLICT,
-                            "message": "Arquivo duplicado já cadastrado para outra fonte ativa.",
-                            "retryable": False,
-                            "request_id": req_id,
-                        },
-                        "existing_source_id": dup_row["source_id"],
+        if status == "duplicate":
+            req_id = getattr(request.state, "request_id", "req_unknown")
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "error": {
+                        "code": ErrorCode.CONFLICT,
+                        "message": result["message"],
+                        "retryable": False,
+                        "request_id": req_id,
                     },
-                    headers={"X-Request-Id": req_id},
+                    "existing_source_id": result["existing_source_id"],
+                },
+                headers={"X-Request-Id": req_id},
+            )
+        return result
+
+    @router.post("/v1/sources/upload/batch", status_code=201)
+    async def post_upload_batch(
+        files: Annotated[
+            list[UploadFile],
+            File(
+                ...,
+                json_schema_extra={
+                    "items": {
+                        "type": "string",
+                        "format": "binary",
+                        "contentMediaType": "application/octet-stream",
+                    }
+                },
+            ),
+        ],
+        titles: Annotated[list[str] | None, Form()] = None,
+        language: str = Form("pt"),
+        permission_basis: str = Form("user_confirmed"),
+        permission_confirmed: bool = Form(False),
+    ) -> dict[str, Any]:
+        if not permission_confirmed:
+            raise DestiladorError(
+                ErrorCode.VALIDATION_ERROR,
+                "Confirmação explícita de permissão é obrigatória para upload.",
+                status_code=422,
+            )
+        if not files or len(files) > MAX_BATCH_ITEMS:
+            raise DestiladorError(
+                ErrorCode.VALIDATION_ERROR,
+                f"O lote deve conter entre 1 e {MAX_BATCH_ITEMS} arquivos.",
+                status_code=422,
+            )
+
+        items_out: list[dict[str, Any]] = []
+        created_source_ids: list[str] = []
+        created_count = 0
+        duplicate_count = 0
+        error_count = 0
+
+        for idx, upload_file in enumerate(files):
+            raw_title = (
+                titles[idx].strip()
+                if titles is not None and idx < len(titles) and titles[idx]
+                else ""
+            )
+            clean_title = raw_title or _auto_title_from_filename(upload_file.filename)
+            try:
+                status, result = await _ingest_single_upload_file(
+                    db=db,
+                    blobs=blobs,
+                    file=upload_file,
+                    clean_title=clean_title,
+                    language=language,
+                    permission_basis=permission_basis,
+                    max_upload_bytes=max_upload_bytes,
                 )
-
-            if is_subtitle:
-                try:
-                    text = data.decode("utf-8")
-                except UnicodeDecodeError as exc:
-                    raise DestiladorError(
-                        ErrorCode.VALIDATION_ERROR,
-                        "Legenda deve estar codificada em UTF-8 válido.",
-                        status_code=422,
-                    ) from exc
-                parsed_segments = parse_subtitles(text, ext)
-
-            stored_sha, safe_rel_path = _store_tempfile_in_blobs(blobs, tmp_path, sha256, ext)
-        finally:
-            tmp_path.unlink(missing_ok=True)
-        source_id = new_uuid()
-        media_asset_id = new_uuid()
-        created_at = utc_now_iso()
-        kind = "subtitle" if is_subtitle else "media"
-        duration_ms = max(s.end_ms for s in parsed_segments) if parsed_segments else None
-
-        with db.connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO sources (
-                    id, kind, canonical_url, external_id, title, duration_ms,
-                    language, permission_basis, created_at, deleted_at
+            except DestiladorError as exc:
+                error_count += 1
+                items_out.append(
+                    {
+                        "index": idx,
+                        "filename": upload_file.filename,
+                        "title": clean_title,
+                        "status": "error",
+                        "error": {
+                            "code": exc.code,
+                            "message": exc.message,
+                        },
+                    }
                 )
-                VALUES (?, ?, NULL, NULL, ?, ?, ?, ?, ?, NULL)
-                """,
-                (
-                    source_id,
-                    kind,
-                    clean_title,
-                    duration_ms,
-                    language,
-                    permission_basis,
-                    created_at,
-                ),
-            )
-            conn.execute(
-                """
-                INSERT INTO media_assets (
-                    id, source_id, sha256, safe_relative_path, mime, bytes, retained, created_at
-                )
-                VALUES (?, ?, ?, ?, ?, ?, 1, ?)
-                """,
-                (
-                    media_asset_id,
-                    source_id,
-                    stored_sha,
-                    safe_rel_path,
-                    mime,
-                    byte_size,
-                    created_at,
-                ),
-            )
-            conn.execute(
-                """
-                INSERT INTO search_fts (entity_type, entity_id, source_id, title, body)
-                VALUES ('source', ?, ?, ?, '')
-                """,
-                (source_id, source_id, clean_title),
-            )
+                continue
 
-        if is_subtitle and parsed_segments is not None:
-            transcript = persist_subtitle_transcript(
-                db=db,
-                source_id=source_id,
-                segments=parsed_segments,
-                language=language,
-                method="human_caption",
-                model_name="subtitle-parser",
-            )
-            return {
-                "source_id": source_id,
-                "media_asset_id": media_asset_id,
-                "transcript_id": transcript["transcript_id"],
-                "segment_count": transcript["segment_count"],
-                "sha256": stored_sha,
-                "bytes": byte_size,
-                "mime": mime,
-                "asr_required": False,
-                "asr_skipped": True,
-                "duration_ms": duration_ms,
-            }
+            if status == "duplicate":
+                duplicate_count += 1
+                items_out.append(
+                    {
+                        "index": idx,
+                        "filename": upload_file.filename,
+                        "title": clean_title,
+                        "status": "duplicate",
+                        **result,
+                    }
+                )
+            else:
+                created_count += 1
+                created_source_ids.append(str(result["source_id"]))
+                items_out.append(
+                    {
+                        "index": idx,
+                        "filename": upload_file.filename,
+                        "title": clean_title,
+                        "status": "created",
+                        **result,
+                    }
+                )
 
         return {
-            "source_id": source_id,
-            "media_asset_id": media_asset_id,
-            "sha256": stored_sha,
-            "bytes": byte_size,
-            "mime": mime,
-            "asr_required": True,
+            "total": len(items_out),
+            "created_count": created_count,
+            "duplicate_count": duplicate_count,
+            "error_count": error_count,
+            "source_ids": created_source_ids,
+            "items": items_out,
         }
 
     @router.get("/v1/sources/{source_id}/transcripts")

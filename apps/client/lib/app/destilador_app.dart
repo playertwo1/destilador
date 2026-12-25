@@ -117,6 +117,8 @@ class _DestiladorShellState extends State<DestiladorShell> {
   String? _activeJobId;
   String? _viewedJobId;
   String? _viewedJobSourceId;
+  List<String> _queuedJobIds = const <String>[];
+  List<ImportedSourceRef> _batchSources = const <ImportedSourceRef>[];
   String? _selectedSourceId;
   String? _selectedSourceTitle;
   SourceItem? _selectedSource;
@@ -176,8 +178,23 @@ class _DestiladorShellState extends State<DestiladorShell> {
 
   void _onImported(String sourceId, String title) {
     setState(() {
+      _batchSources = <ImportedSourceRef>[
+        ImportedSourceRef(sourceId: sourceId, title: title),
+      ];
       _selectedSourceId = sourceId;
       _selectedSourceTitle = title;
+      _selectedResultLensKey = null;
+      _libraryRefreshToken += 1;
+      _panel = _ActivePanel.lenses;
+    });
+  }
+
+  void _onBatchImported(List<ImportedSourceRef> sources) {
+    if (sources.isEmpty) return;
+    setState(() {
+      _batchSources = List<ImportedSourceRef>.unmodifiable(sources);
+      _selectedSourceId = sources.first.sourceId;
+      _selectedSourceTitle = sources.first.title;
       _selectedResultLensKey = null;
       _libraryRefreshToken += 1;
       _panel = _ActivePanel.lenses;
@@ -212,6 +229,29 @@ class _DestiladorShellState extends State<DestiladorShell> {
     await widget.stateStore.saveActiveJobId(jobId);
     if (!mounted) return;
     setState(() {
+      _queuedJobIds = <String>[jobId];
+      _activeJobId = jobId;
+      _viewedJobId = jobId;
+      _panel = _ActivePanel.processing;
+    });
+  }
+
+  Future<void> _onBatchJobsStarted(List<String> jobIds) async {
+    if (jobIds.isEmpty) return;
+    await widget.stateStore.saveActiveJobId(jobIds.first);
+    if (!mounted) return;
+    setState(() {
+      _queuedJobIds = List<String>.unmodifiable(jobIds);
+      _activeJobId = jobIds.first;
+      _viewedJobId = jobIds.first;
+      _panel = _ActivePanel.processing;
+    });
+  }
+
+  Future<void> _selectQueuedJob(String jobId) async {
+    await widget.stateStore.saveActiveJobId(jobId);
+    if (!mounted) return;
+    setState(() {
       _activeJobId = jobId;
       _viewedJobId = jobId;
       _panel = _ActivePanel.processing;
@@ -219,6 +259,15 @@ class _DestiladorShellState extends State<DestiladorShell> {
   }
 
   Future<void> _onJobFinished() async {
+    final currentId = _viewedJobId ?? _activeJobId;
+    if (_queuedJobIds.length > 1 && currentId != null) {
+      final idx = _queuedJobIds.indexOf(currentId);
+      if (idx >= 0 && idx + 1 < _queuedJobIds.length) {
+        final nextJobId = _queuedJobIds[idx + 1];
+        await _selectQueuedJob(nextJobId);
+        return;
+      }
+    }
     await widget.stateStore.saveActiveJobId(null);
     if (!mounted) return;
     setState(() {
@@ -232,6 +281,8 @@ class _DestiladorShellState extends State<DestiladorShell> {
       }
       _activeJobId = null;
       _viewedJobId = null;
+      _queuedJobIds = const <String>[];
+      _batchSources = const <ImportedSourceRef>[];
       _libraryRefreshToken += 1;
       _panel = _selectedSourceId != null
           ? _ActivePanel.sourceDetail
@@ -427,6 +478,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
         return ImportScreen(
           apiClient: widget.apiClient,
           onImported: _onImported,
+          onBatchImported: _onBatchImported,
           onOpenExistingSource: _onOpenExistingSource,
           onBack: _closePanel,
         );
@@ -446,7 +498,9 @@ class _DestiladorShellState extends State<DestiladorShell> {
           stateStore: widget.stateStore,
           sourceId: sourceId.isEmpty ? null : sourceId,
           sourceTitle: title,
+          batchSources: _batchSources.length > 1 ? _batchSources : null,
           onJobStarted: _onJobStarted,
+          onBatchJobsStarted: _onBatchJobsStarted,
           onBack: _closePanel,
         );
       case _ActivePanel.processing:
@@ -455,7 +509,8 @@ class _DestiladorShellState extends State<DestiladorShell> {
           return widget.processingBuilder!(context, jobId, _onJobFinished);
         }
         if (jobId.isNotEmpty) {
-          return ProcessingScreen(
+          final processing = ProcessingScreen(
+            key: ValueKey<String>('processing-$jobId'),
             api: widget.apiClient,
             stateStore: widget.stateStore,
             jobId: jobId,
@@ -466,6 +521,47 @@ class _DestiladorShellState extends State<DestiladorShell> {
             onJobChanged: _onJobChanged,
             onJobUpdated: _onJobUpdated,
           );
+          if (_queuedJobIds.length > 1) {
+            final currentIndex = _queuedJobIds.indexOf(jobId);
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Container(
+                  key: const Key('batch_queue_banner'),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: DestiladorTokens.space4,
+                    vertical: DestiladorTokens.space2,
+                  ),
+                  decoration: const BoxDecoration(
+                    color: DestiladorColors.surface,
+                    border: Border(
+                      bottom: BorderSide(color: DestiladorColors.border),
+                    ),
+                  ),
+                  child: Wrap(
+                    spacing: DestiladorTokens.space2,
+                    runSpacing: DestiladorTokens.space1,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: <Widget>[
+                      Text(
+                        'Fila do lote: ${currentIndex >= 0 ? currentIndex + 1 : 1} de ${_queuedJobIds.length}',
+                        style: Theme.of(context).textTheme.labelLarge,
+                      ),
+                      for (var i = 0; i < _queuedJobIds.length; i++)
+                        ChoiceChip(
+                          key: Key('batch_queue_job_${_queuedJobIds[i]}'),
+                          label: Text('#${i + 1}'),
+                          selected: _queuedJobIds[i] == jobId,
+                          onSelected: (_) => _selectQueuedJob(_queuedJobIds[i]),
+                        ),
+                    ],
+                  ),
+                ),
+                Expanded(child: processing),
+              ],
+            );
+          }
+          return processing;
         }
         return _PlaceholderPanel(
           title: 'Processamento',

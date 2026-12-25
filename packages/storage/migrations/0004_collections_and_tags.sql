@@ -1,4 +1,4 @@
--- Migração 0003: coleções salvas, tags leves e vínculos com fontes
+-- Migração 0004: coleções salvas, tags leves e vínculos com fontes
 
 CREATE TABLE IF NOT EXISTS collections (
     id TEXT PRIMARY KEY,

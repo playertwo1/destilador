@@ -34,6 +34,19 @@ abstract class DestiladorReadingApi {
 
   Future<void> deleteNote(String noteId);
 
+  Future<List<HighlightItem>> listHighlights(String sourceId);
+
+  Future<HighlightItem> createHighlight(
+    String sourceId, {
+    required String segmentId,
+    String? note,
+    String? quote,
+  });
+
+  Future<void> deleteHighlight(String highlightId);
+
+  Future<List<int>?> fetchSourceMediaBytes(String sourceId);
+
   Future<SearchResponse> searchLibrary({
     required String query,
     List<String>? scopeSourceIds,
@@ -61,6 +74,9 @@ abstract class DestiladorReadingApi {
     bool includeTranscript = false,
     bool includeTimestamps = true,
     bool includeInsights = true,
+    String? markdownPreset,
+    bool? includeFrontmatter,
+    String? filenamePattern,
   });
 
   Future<List<int>> downloadExportBytes(String exportId);
@@ -396,6 +412,63 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
   }
 
   @override
+  Future<List<HighlightItem>> listHighlights(String sourceId) async {
+    final res = await _sendJson('GET', '/v1/sources/$sourceId/highlights');
+    if (res is List) {
+      return res
+          .whereType<Map<String, dynamic>>()
+          .map(HighlightItem.fromJson)
+          .toList(growable: false);
+    }
+    if (res is Map<String, dynamic> && res['items'] is List) {
+      return (res['items'] as List)
+          .whereType<Map<String, dynamic>>()
+          .map(HighlightItem.fromJson)
+          .toList(growable: false);
+    }
+    return const <HighlightItem>[];
+  }
+
+  @override
+  Future<HighlightItem> createHighlight(
+    String sourceId, {
+    required String segmentId,
+    String? note,
+    String? quote,
+  }) async {
+    final res = await _sendJson(
+      'POST',
+      '/v1/sources/$sourceId/highlights',
+      body: <String, dynamic>{
+        'segment_id': segmentId.trim(),
+        if (note != null && note.trim().isNotEmpty) 'note': note.trim(),
+        if (quote != null && quote.trim().isNotEmpty) 'quote': quote.trim(),
+      },
+    );
+    if (res is Map<String, dynamic>) {
+      return HighlightItem.fromJson(res);
+    }
+    throw const ApiException(500, 'INVALID_RESPONSE', 'Resposta inválida.');
+  }
+
+  @override
+  Future<void> deleteHighlight(String highlightId) async {
+    await _sendJson('DELETE', '/v1/highlights/$highlightId');
+  }
+
+  @override
+  Future<List<int>?> fetchSourceMediaBytes(String sourceId) async {
+    try {
+      return await _sendBytes('GET', '/v1/sources/$sourceId/media');
+    } on ApiException catch (e) {
+      if (e.statusCode == 404) {
+        return null;
+      }
+      rethrow;
+    }
+  }
+
+  @override
   Future<SearchResponse> searchLibrary({
     required String query,
     List<String>? scopeSourceIds,
@@ -472,6 +545,9 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
     bool includeTranscript = false,
     bool includeTimestamps = true,
     bool includeInsights = true,
+    String? markdownPreset,
+    bool? includeFrontmatter,
+    String? filenamePattern,
   }) async {
     final res = await _sendJson(
       'POST',
@@ -484,6 +560,11 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
         'include_transcript': includeTranscript,
         'include_timestamps': includeTimestamps,
         'include_insights': includeInsights,
+        if (markdownPreset != null && markdownPreset.trim().isNotEmpty)
+          'markdown_preset': markdownPreset.trim(),
+        'include_frontmatter': ?includeFrontmatter,
+        if (filenamePattern != null && filenamePattern.trim().isNotEmpty)
+          'filename_pattern': filenamePattern.trim(),
       },
     );
     if (res is Map<String, dynamic>) {

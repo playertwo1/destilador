@@ -34,13 +34,15 @@ from packages.providers.subtitles import parse_subtitles, persist_subtitle_trans
 from packages.providers.url_rss import parse_rss_enclosures, safe_fetch_with_redirects
 from packages.storage.blobs import BlobStore
 from packages.storage.db import Database
-from packages.storage.jobs import PIPELINE_STAGES
+from packages.storage.jobs import PIPELINE_STAGES, JobRepository
 from services.api.config import ApiConfig
 from services.worker.engine import StageContext, StageHandler, WorkerEngine
 from services.worker.extractor import extract_lenses_for_transcript
 
 MAX_RSS_FEED_BYTES = 5 * 1024 * 1024
 MAX_MEDIA_DOWNLOAD_BYTES = 2 * 1024 * 1024 * 1024
+DEFAULT_MAX_RSS_EPISODES = 10
+MAX_RSS_EPISODES = 50
 
 
 def _build_asr_backend() -> AsrBackend:
@@ -163,7 +165,7 @@ def _build_ingesting_handler(db: Database, data_dir: Path) -> StageHandler:
         with db.connect() as conn:
             source_row = conn.execute(
                 """
-                SELECT id, kind, canonical_url, language
+                SELECT id, kind, canonical_url, language, permission_basis
                 FROM sources
                 WHERE id = ? AND deleted_at IS NULL
                 """,
@@ -199,6 +201,9 @@ def _build_ingesting_handler(db: Database, data_dir: Path) -> StageHandler:
 
         source_kind = str(source_row["kind"] or "").strip().lower()
         language = str(source_row["language"] or "pt-BR")
+        permission_basis = str(source_row["permission_basis"] or "user_confirmed")
+        expanded_episode_source_ids: list[str] = []
+        enqueued_episode_job_ids: list[str] = []
 
         if not has_transcript and not has_media and source_kind in ("url", "rss"):
             canonical_url = str(source_row["canonical_url"] or "").strip()
@@ -221,8 +226,92 @@ def _build_ingesting_handler(db: Database, data_dir: Path) -> StageHandler:
                         "Feed RSS não contém enclosures de mídia válidos.",
                         status_code=422,
                     )
-                enclosure_url = str(episodes[0]["enclosure_url"])
-                enclosure_mime = episodes[0].get("mime_type")
+                raw_cap = ctx.params.get("max_episodes", DEFAULT_MAX_RSS_EPISODES)
+                try:
+                    max_episodes = max(1, min(int(raw_cap), MAX_RSS_EPISODES))
+                except (TypeError, ValueError):
+                    max_episodes = DEFAULT_MAX_RSS_EPISODES
+                selected_episodes = episodes[:max_episodes]
+
+                # Expande episódios adicionais (1..N-1) como fontes individuais na fila FIFO
+                if len(selected_episodes) > 1:
+                    job_repo = JobRepository(db)
+                    child_params = {
+                        k: v for k, v in ctx.params.items() if k != "max_episodes"
+                    }
+                    parent_job_id = str(ctx.job["id"])
+                    job_kind = str(ctx.job.get("kind") or "distill")
+                    for ep_idx, ep in enumerate(selected_episodes[1:], start=1):
+                        ep_url = str(ep["enclosure_url"])
+                        ep_guid = str(ep["guid"]).strip() if ep.get("guid") else None
+                        if ep_guid == "":
+                            ep_guid = None
+                        ep_title = str(ep.get("title") or "").strip() or f"Episódio {ep_idx + 1}"
+                        ep_duration = ep.get("duration_ms")
+                        with db.connect() as conn:
+                            if ep_guid is not None:
+                                dup_row = conn.execute(
+                                    """
+                                    SELECT id FROM sources
+                                    WHERE deleted_at IS NULL
+                                      AND (canonical_url = ? OR external_id = ?)
+                                    LIMIT 1
+                                    """,
+                                    (ep_url, ep_guid),
+                                ).fetchone()
+                            else:
+                                dup_row = conn.execute(
+                                    """
+                                    SELECT id FROM sources
+                                    WHERE deleted_at IS NULL AND canonical_url = ?
+                                    LIMIT 1
+                                    """,
+                                    (ep_url,),
+                                ).fetchone()
+                            if dup_row is not None:
+                                continue
+                            ep_source_id = new_uuid()
+                            ep_created_at = utc_now_iso()
+                            conn.execute(
+                                """
+                                INSERT INTO sources (
+                                    id, kind, canonical_url, external_id, title, duration_ms,
+                                    language, permission_basis, created_at, deleted_at
+                                )
+                                VALUES (?, 'url', ?, ?, ?, ?, ?, ?, ?, NULL)
+                                """,
+                                (
+                                    ep_source_id,
+                                    ep_url,
+                                    ep_guid,
+                                    ep_title,
+                                    ep_duration if isinstance(ep_duration, int) else None,
+                                    language,
+                                    permission_basis,
+                                    ep_created_at,
+                                ),
+                            )
+                            conn.execute(
+                                """
+                                INSERT INTO search_fts (
+                                    entity_type, entity_id, source_id, title, body
+                                )
+                                VALUES ('source', ?, ?, ?, '')
+                                """,
+                                (ep_source_id, ep_source_id, ep_title),
+                            )
+                        expanded_episode_source_ids.append(ep_source_id)
+                        ep_job, _ = job_repo.enqueue_job(
+                            source_id=ep_source_id,
+                            kind=job_kind,
+                            params=child_params,
+                            idempotency_key=f"rss-ep:{parent_job_id}:{ep_idx}",
+                            parent_job_id=parent_job_id,
+                        )
+                        enqueued_episode_job_ids.append(str(ep_job["id"]))
+
+                enclosure_url = str(selected_episodes[0]["enclosure_url"])
+                enclosure_mime = selected_episodes[0].get("mime_type")
                 final_url, body, headers = safe_fetch_with_redirects(
                     enclosure_url,
                     max_bytes=MAX_MEDIA_DOWNLOAD_BYTES,
@@ -277,12 +366,16 @@ def _build_ingesting_handler(db: Database, data_dir: Path) -> StageHandler:
                 status_code=422,
             )
 
-        return {
+        result: dict[str, Any] = {
             "source_verified": True,
             "has_transcript": has_transcript,
             "has_media": has_media,
             "language": language,
         }
+        if expanded_episode_source_ids:
+            result["expanded_episode_source_ids"] = expanded_episode_source_ids
+            result["enqueued_episode_job_ids"] = enqueued_episode_job_ids
+        return result
 
     return handle_ingesting
 

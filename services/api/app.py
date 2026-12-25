@@ -45,6 +45,7 @@ from packages.storage.blobs import BlobStore
 from packages.storage.search import purge_deleted_source
 from services.api.config import ApiConfig
 from services.api.logging_utils import get_api_logger, is_sensitive_key, redact_text
+from services.api.routes_highlights import create_highlights_router
 from services.api.routes_ingest import create_ingest_router
 from services.api.routes_insights import create_insights_router
 from services.api.routes_jobs import create_jobs_router
@@ -502,7 +503,12 @@ def create_app(
     application.state.config = config
     application.state.runtime = _build_runtime(config) if data_dir is not None else None
     pairing_limiter = _PairingRateLimiter()
-    upload_path = f"/{API_VERSION}/sources/upload"
+    upload_paths = frozenset(
+        {
+            f"/{API_VERSION}/sources/upload",
+            f"/{API_VERSION}/sources/upload/batch",
+        }
+    )
 
     def get_runtime() -> ApiRuntime:
         runtime: ApiRuntime | None = application.state.runtime
@@ -556,7 +562,7 @@ def create_app(
         start = time.perf_counter()
         safe_path = redact_text(request.url.path)
 
-        if request.method == "POST" and request.url.path == upload_path:
+        if request.method == "POST" and request.url.path in upload_paths:
             try:
                 require_auth(request)
             except DestiladorError as exc:
@@ -1257,6 +1263,7 @@ def create_app(
     blobs = BlobStore(rt.config.data_dir / "blobs")
     exports_dir = rt.config.data_dir / "exports"
     application.include_router(create_ingest_router(rt.db, blobs, require_auth))
+    application.include_router(create_highlights_router(rt.db, blobs, require_auth))
     application.include_router(create_jobs_router(rt.db, require_auth))
     application.include_router(create_sources_url_router(rt.db, require_auth))
     application.include_router(create_insights_router(rt.db, require_auth))

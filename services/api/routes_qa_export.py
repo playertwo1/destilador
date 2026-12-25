@@ -64,6 +64,9 @@ class ExportCreateIn(BaseModel):
     include_transcript: bool = False
     include_timestamps: bool = True
     include_insights: bool = True
+    markdown_preset: str = Field(default="default", max_length=32)
+    include_frontmatter: bool | None = None
+    filename_pattern: str = Field(default="export_id", max_length=32)
 
     @field_validator("scope_source_ids")
     @classmethod
@@ -169,6 +172,9 @@ def create_qa_export_router(
             include_transcript=payload.include_transcript,
             include_timestamps=payload.include_timestamps,
             include_insights=payload.include_insights,
+            markdown_preset=payload.markdown_preset,
+            include_frontmatter=payload.include_frontmatter,
+            filename_pattern=payload.filename_pattern,
         )
 
     @router.get("/v1/exports/{export_id}/download")

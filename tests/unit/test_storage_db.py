@@ -35,7 +35,8 @@ def test_migrations_from_scratch_and_idempotency(tmp_path: Path) -> None:
     assert applied_first == [
         "0001_initial.sql",
         "0002_indexes_and_triggers.sql",
-        "0003_collections_and_tags.sql",
+        "0003_transcript_highlights.sql",
+        "0004_collections_and_tags.sql",
     ]
     assert db.integrity_check() is True
 
@@ -46,7 +47,8 @@ def test_migrations_from_scratch_and_idempotency(tmp_path: Path) -> None:
     assert versions == [
         "0001_initial.sql",
         "0002_indexes_and_triggers.sql",
-        "0003_collections_and_tags.sql",
+        "0003_transcript_highlights.sql",
+        "0004_collections_and_tags.sql",
     ]
 
     expected_tables = {
@@ -65,6 +67,11 @@ def test_migrations_from_scratch_and_idempotency(tmp_path: Path) -> None:
         "qna_sessions",
         "qna_messages",
         "user_notes",
+        "transcript_highlights",
+        "collections",
+        "collection_sources",
+        "tags",
+        "source_tags",
         "exports",
         "integration_events",
         "auth_sessions",
@@ -315,7 +322,8 @@ def test_concurrent_migrate_threads_and_processes(tmp_path: Path) -> None:
     assert applied_flat == [
         "0001_initial.sql",
         "0002_indexes_and_triggers.sql",
-        "0003_collections_and_tags.sql",
+        "0003_transcript_highlights.sql",
+        "0004_collections_and_tags.sql",
     ]
     tdb = Database(thread_db_path)
     assert tdb.integrity_check() is True
@@ -347,7 +355,8 @@ def test_concurrent_migrate_threads_and_processes(tmp_path: Path) -> None:
     assert versions == [
         "0001_initial.sql",
         "0002_indexes_and_triggers.sql",
-        "0003_collections_and_tags.sql",
+        "0003_transcript_highlights.sql",
+        "0004_collections_and_tags.sql",
     ]
 
 
@@ -367,12 +376,12 @@ def test_migrate_creates_pre_upgrade_backup_when_pending_migration_exists(tmp_pa
     pre_upgrade_dir = db_path.parent / "pre_upgrade_backups"
     assert not pre_upgrade_dir.exists()
 
-    (mig_dir / "0003_add_extra_table.sql").write_text(
+    (mig_dir / "0005_add_extra_table.sql").write_text(
         "CREATE TABLE IF NOT EXISTS extra_upgrade_check (id TEXT PRIMARY KEY);\n",
         encoding="utf-8",
     )
     applied = db.migrate()
-    assert applied == ["0003_add_extra_table.sql"]
+    assert applied == ["0005_add_extra_table.sql"]
 
     backups = list(pre_upgrade_dir.glob("*.sqlite"))
     assert len(backups) == 1

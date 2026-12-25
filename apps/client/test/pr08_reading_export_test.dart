@@ -12,6 +12,7 @@ import 'package:destilador_client/features/export/export_screen.dart';
 import 'package:destilador_client/features/result/result_screen.dart';
 import 'package:destilador_client/features/transcript/transcript_screen.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _FakeReadingApi implements DestiladorReadingApi {
@@ -26,10 +27,14 @@ class _FakeReadingApi implements DestiladorReadingApi {
     this._exportContentWithTranscript,
     this._exportFormat = 'md',
     this._subtitleOrigin,
+    Map<String, dynamic>? initialSettings,
   })  : _insightsResponse = insightsResponse ?? _defaultInsights,
         _transcripts = transcripts ?? _defaultTranscripts,
         _segments = segments ?? _defaultSegments,
-        _notes = List<NoteItem>.from(notes ?? const <NoteItem>[]);
+        _notes = List<NoteItem>.from(notes ?? const <NoteItem>[]),
+        _settings = initialSettings != null
+            ? Map<String, dynamic>.from(initialSettings)
+            : null;
 
   final SourceInsightsResponse _insightsResponse;
   final Map<String, SourceInsightsResponse>? _insightsBySource;
@@ -41,10 +46,16 @@ class _FakeReadingApi implements DestiladorReadingApi {
   final String? _exportContentWithTranscript;
   final String _exportFormat;
   final String? _subtitleOrigin;
+  final Map<String, dynamic>? _settings;
 
   String? lastSegmentQuery;
   bool? lastIncludeTranscript;
   String? lastExportFormat;
+  String? lastMarkdownPreset;
+  bool? lastIncludeFrontmatter;
+  String? lastFilenamePattern;
+  int exportCallCount = 0;
+  final List<Map<String, dynamic>> patchedSettings = <Map<String, dynamic>>[];
   String _lastGeneratedContent = '';
   final List<String> createdNotes = <String>[];
 
@@ -206,20 +217,43 @@ class _FakeReadingApi implements DestiladorReadingApi {
     bool includeTranscript = false,
     bool includeTimestamps = true,
     bool includeInsights = true,
+    String? markdownPreset,
+    bool? includeFrontmatter,
+    String? filenamePattern,
   }) async {
+    exportCallCount++;
     lastExportFormat = format;
     lastIncludeTranscript = includeTranscript;
-    _lastGeneratedContent = includeTranscript && _exportContentWithTranscript != null
+    lastMarkdownPreset = markdownPreset;
+    lastIncludeFrontmatter = includeFrontmatter;
+    lastFilenamePattern = filenamePattern;
+    final baseContent = includeTranscript && _exportContentWithTranscript != null
         ? _exportContentWithTranscript
         : _exportContent;
+    if (format == 'md' && (includeFrontmatter == true || markdownPreset == 'obsidian')) {
+      _lastGeneratedContent =
+          '---\ntitle: "Episódio de Teste"\n---\n\n> [!info] Source Metadata\n$baseContent';
+    } else {
+      _lastGeneratedContent = baseContent;
+    }
+    final resolvedFormat = format.isEmpty ? _exportFormat : format;
+    final suggested = filenamePattern == 'date_title_slug'
+        ? '2026-12-25-episodio-de-teste.$resolvedFormat'
+        : filenamePattern == 'title_slug'
+            ? 'episodio-de-teste.$resolvedFormat'
+            : 'destilador-exp-1.$resolvedFormat';
     final encoded = utf8.encode(_lastGeneratedContent);
     return ExportResult(
       exportId: 'exp-${includeTranscript ? "full" : "summary"}',
-      format: format.isEmpty ? _exportFormat : format,
+      format: resolvedFormat,
       contentHash: 'abc123def456',
       bytes: encoded.length,
       includeTranscript: includeTranscript,
       subtitleOrigin: _subtitleOrigin,
+      suggestedFilename: suggested,
+      markdownPreset: markdownPreset ?? 'default',
+      includeFrontmatter: includeFrontmatter ?? false,
+      filenamePattern: filenamePattern ?? 'export_id',
     );
   }
 
@@ -230,6 +264,56 @@ class _FakeReadingApi implements DestiladorReadingApi {
             ? _lastGeneratedContent
             : _exportContent,
       );
+
+  final List<HighlightItem> _highlights = <HighlightItem>[];
+
+  @override
+  Future<List<HighlightItem>> listHighlights(String sourceId) async =>
+      List<HighlightItem>.unmodifiable(
+        _highlights.where((h) => h.sourceId == sourceId),
+      );
+
+  @override
+  Future<HighlightItem> createHighlight(
+    String sourceId, {
+    required String segmentId,
+    String? note,
+    String? quote,
+  }) async {
+    final seg = _segments.firstWhere(
+      (s) => s.id == segmentId,
+      orElse: () => SegmentItem(
+        id: segmentId,
+        transcriptId: 'tr-1',
+        ordinal: 0,
+        startMs: 0,
+        endMs: 1000,
+        text: quote ?? '',
+      ),
+    );
+    final item = HighlightItem(
+      id: 'hl-${_highlights.length + 1}',
+      sourceId: sourceId,
+      transcriptId: seg.transcriptId,
+      segmentId: segmentId,
+      startMs: seg.startMs,
+      endMs: seg.endMs,
+      formattedRange: seg.formattedRange,
+      quote: (quote != null && quote.trim().isNotEmpty) ? quote.trim() : seg.text,
+      note: (note != null && note.trim().isNotEmpty) ? note.trim() : null,
+      createdAt: '2026-12-25T10:00:00Z',
+    );
+    _highlights.add(item);
+    return item;
+  }
+
+  @override
+  Future<void> deleteHighlight(String highlightId) async {
+    _highlights.removeWhere((h) => h.id == highlightId);
+  }
+
+  @override
+  Future<List<int>?> fetchSourceMediaBytes(String sourceId) async => null;
 
   @override
   Future<SearchResponse> searchLibrary({
@@ -258,11 +342,24 @@ class _FakeReadingApi implements DestiladorReadingApi {
       throw UnimplementedError();
 
   @override
-  Future<Map<String, dynamic>> getSettings() => throw UnimplementedError();
+  Future<Map<String, dynamic>> getSettings() async {
+    if (_settings != null) {
+      return Map<String, dynamic>.from(_settings);
+    }
+    throw UnimplementedError();
+  }
 
   @override
-  Future<Map<String, dynamic>> patchSettings(Map<String, dynamic> updates) =>
-      throw UnimplementedError();
+  Future<Map<String, dynamic>> patchSettings(
+    Map<String, dynamic> updates,
+  ) async {
+    if (_settings != null) {
+      _settings.addAll(updates);
+      patchedSettings.add(Map<String, dynamic>.from(updates));
+      return Map<String, dynamic>.from(_settings);
+    }
+    throw UnimplementedError();
+  }
 
   @override
   Future<ProviderTestResult> testProvider({
@@ -386,6 +483,46 @@ class _FakeShellApiClient implements DestiladorApiClient {
 
   @override
   Future<String> exchangePairingCode(String code, String deviceName) =>
+      throw UnimplementedError();
+
+  @override
+  Future<BatchPreflightResult> preflightBatch({
+    required List<Map<String, dynamic>> items,
+    String language = 'pt-BR',
+    bool permissionConfirmed = false,
+  }) =>
+      throw UnimplementedError();
+
+  @override
+  Future<BatchImportResult> uploadFilesBatch({
+    required List<String> filePaths,
+    List<String>? titles,
+    String language = 'pt-BR',
+    bool permissionConfirmed = true,
+    String permissionBasis = 'user_confirmed',
+  }) =>
+      throw UnimplementedError();
+
+  @override
+  Future<BatchImportResult> createUrlSourcesBatch({
+    required List<Map<String, dynamic>> items,
+    String language = 'pt-BR',
+    bool permissionConfirmed = true,
+    String permissionBasis = 'user_confirmed',
+    int maxEpisodes = 10,
+    bool expandRss = true,
+  }) =>
+      throw UnimplementedError();
+
+  @override
+  Future<BatchDistillResult> startDistillBatch({
+    required List<String> sourceIds,
+    List<String> lensIds = const <String>[],
+    String modelProfile = 'local_default',
+    bool reuseTranscript = true,
+    String? objective,
+    String? idempotencyKey,
+  }) =>
       throw UnimplementedError();
 }
 
@@ -999,6 +1136,102 @@ void main() {
       final savedContent = File(targetPath).readAsStringSync(encoding: utf8);
       expect(savedContent, contains('APENAS_INSIGHTS'));
       expect(savedContent, isNot(contains('TRANSCRICAO_INTEGRAL_COMPLETA')));
+    },
+  );
+
+  testWidgets(
+    'Tela 09 exibe controles PKM somente para MD, atualiza prévia, persiste preferências e copia para área de transferência',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(900, 1200));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      String? copiedClipboardText;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (MethodCall call) async {
+          if (call.method == 'Clipboard.setData') {
+            final args = call.arguments as Map<dynamic, dynamic>;
+            copiedClipboardText = args['text']?.toString();
+          }
+          return null;
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+
+      final api = _FakeReadingApi(
+        initialSettings: <String, dynamic>{
+          'export_markdown_preset': 'default',
+          'export_include_frontmatter': false,
+          'export_filename_pattern': 'title_slug',
+        },
+      );
+
+      await tester.pumpWidget(
+        _wrapScreen(
+          ExportScreen(
+            readingApi: api,
+            sourceId: 'src-1',
+            sourceTitle: 'Episódio de Teste',
+          ),
+          size: const Size(900, 1200),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Controles PKM visíveis quando formato é MD
+      expect(find.text('Preset Markdown'), findsOneWidget);
+      expect(find.text('Incluir frontmatter YAML'), findsOneWidget);
+      expect(find.text('Padrão de nome do arquivo'), findsOneWidget);
+      expect(find.text('Copiar Markdown'), findsOneWidget);
+
+      // Gera prévia inicial com preset default
+      await tester.tap(find.text('Gerar prévia'));
+      await tester.pumpAndSettle();
+      expect(api.lastMarkdownPreset, 'default');
+      expect(api.lastIncludeFrontmatter, isFalse);
+      expect(api.lastFilenamePattern, 'title_slug');
+      final pathField = tester.widget<TextField>(
+        find.widgetWithText(TextField, 'Caminho local do arquivo'),
+      );
+      expect(pathField.controller?.text, 'episodio-de-teste.md');
+
+      // Troca para Obsidian -> ativa frontmatter, persiste e atualiza prévia automaticamente
+      await tester.tap(find.widgetWithText(ChoiceChip, 'Obsidian'));
+      await tester.pumpAndSettle();
+      expect(api.lastMarkdownPreset, 'obsidian');
+      expect(api.lastIncludeFrontmatter, isTrue);
+      expect(find.textContaining('> [!info] Source Metadata'), findsOneWidget);
+      expect(api.patchedSettings, isNotEmpty);
+      expect(api.patchedSettings.last['export_markdown_preset'], 'obsidian');
+      expect(api.patchedSettings.last['export_include_frontmatter'], isTrue);
+
+      // Troca padrão de nome para Data + Título -> atualiza prévia e campo de destino sugerido
+      await tester.tap(find.widgetWithText(ChoiceChip, 'Data + Título'));
+      await tester.pumpAndSettle();
+      expect(api.lastFilenamePattern, 'date_title_slug');
+      expect(pathField.controller?.text, '2026-12-25-episodio-de-teste.md');
+
+      // Copia Markdown para área de transferência
+      await tester.ensureVisible(find.text('Copiar Markdown'));
+      await tester.tap(find.text('Copiar Markdown'));
+      await tester.pumpAndSettle();
+      expect(copiedClipboardText, isNotNull);
+      expect(copiedClipboardText, contains('title: "Episódio de Teste"'));
+      expect(
+        find.text('Markdown copiado para a área de transferência.'),
+        findsOneWidget,
+      );
+
+      // Ao trocar para TXT, controles exclusivos de MD desaparecem
+      await tester.tap(find.widgetWithText(ChoiceChip, 'TXT'));
+      await tester.pumpAndSettle();
+      expect(find.text('Preset Markdown'), findsNothing);
+      expect(find.text('Incluir frontmatter YAML'), findsNothing);
+      expect(find.text('Padrão de nome do arquivo'), findsNothing);
+      expect(find.text('Copiar Markdown'), findsNothing);
     },
   );
 }

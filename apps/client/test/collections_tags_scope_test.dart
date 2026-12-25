@@ -150,6 +150,14 @@ class _FakeGroupedApiClient
       throw UnimplementedError();
 
   @override
+  Future<BatchPreflightResult> preflightBatch({
+    required List<Map<String, dynamic>> items,
+    String language = 'pt-BR',
+    bool permissionConfirmed = false,
+  }) =>
+      throw UnimplementedError();
+
+  @override
   Future<UploadResult> uploadFile({
     required String filePath,
     required String title,
@@ -162,6 +170,16 @@ class _FakeGroupedApiClient
       throw UnimplementedError();
 
   @override
+  Future<BatchImportResult> uploadFilesBatch({
+    required List<String> filePaths,
+    List<String>? titles,
+    String language = 'pt-BR',
+    bool permissionConfirmed = true,
+    String permissionBasis = 'user_confirmed',
+  }) =>
+      throw UnimplementedError();
+
+  @override
   Future<SourceItem> createUrlSource({
     required String kind,
     required String url,
@@ -169,6 +187,17 @@ class _FakeGroupedApiClient
     String language = 'pt-BR',
     bool permissionConfirmed = true,
     String permissionBasis = 'user_confirmed',
+  }) =>
+      throw UnimplementedError();
+
+  @override
+  Future<BatchImportResult> createUrlSourcesBatch({
+    required List<Map<String, dynamic>> items,
+    String language = 'pt-BR',
+    bool permissionConfirmed = true,
+    String permissionBasis = 'user_confirmed',
+    int maxEpisodes = 10,
+    bool expandRss = true,
   }) =>
       throw UnimplementedError();
 
@@ -187,6 +216,17 @@ class _FakeGroupedApiClient
   @override
   Future<JobStatus> startDistill({
     required String sourceId,
+    List<String> lensIds = const <String>[],
+    String modelProfile = 'local_default',
+    bool reuseTranscript = true,
+    String? objective,
+    String? idempotencyKey,
+  }) =>
+      throw UnimplementedError();
+
+  @override
+  Future<BatchDistillResult> startDistillBatch({
+    required List<String> sourceIds,
     List<String> lensIds = const <String>[],
     String modelProfile = 'local_default',
     bool reuseTranscript = true,
@@ -308,6 +348,25 @@ class _FakeScopedReadingApi implements DestiladorReadingApi {
   Future<void> deleteNote(String noteId) async {}
 
   @override
+  Future<List<HighlightItem>> listHighlights(String sourceId) async =>
+      const <HighlightItem>[];
+
+  @override
+  Future<HighlightItem> createHighlight(
+    String sourceId, {
+    required String segmentId,
+    String? note,
+    String? quote,
+  }) =>
+      throw UnimplementedError();
+
+  @override
+  Future<void> deleteHighlight(String highlightId) async {}
+
+  @override
+  Future<List<int>?> fetchSourceMediaBytes(String sourceId) async => null;
+
+  @override
   Future<ExportResult> createExport({
     String? sourceId,
     List<String>? scopeSourceIds,
@@ -315,6 +374,9 @@ class _FakeScopedReadingApi implements DestiladorReadingApi {
     bool includeTranscript = false,
     bool includeTimestamps = true,
     bool includeInsights = true,
+    String? markdownPreset,
+    bool? includeFrontmatter,
+    String? filenamePattern,
   }) =>
       throw UnimplementedError();
 
