@@ -421,6 +421,42 @@
             }
           }
         }
+      },
+      "post": {
+        "summary": "Post Source Url",
+        "operationId": "post_source_url_v1_sources_post",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SourceUrlCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Post Source Url V1 Sources Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/v1/sources/{source_id}": {
@@ -2085,6 +2121,70 @@
         ],
         "title": "SourceOut",
         "description": "Representação pública de uma fonte."
+      },
+      "SourceUrlCreateRequest": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "url",
+              "rss"
+            ],
+            "title": "Kind"
+          },
+          "url": {
+            "type": "string",
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Url"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "language": {
+            "type": "string",
+            "maxLength": 16,
+            "minLength": 2,
+            "title": "Language",
+            "default": "pt"
+          },
+          "permission_basis": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Permission Basis",
+            "default": "user_confirmed"
+          },
+          "permission_confirmed": {
+            "type": "boolean",
+            "title": "Permission Confirmed",
+            "default": false
+          },
+          "external_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "External Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "url",
+          "title"
+        ],
+        "title": "SourceUrlCreateRequest",
+        "description": "Payload de criação de fonte via URL direta ou feed RSS autorizado."
       },
       "ValidationError": {
         "properties": {

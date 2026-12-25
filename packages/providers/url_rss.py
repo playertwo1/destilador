@@ -1,0 +1,464 @@
+"""Adaptadores URL/RSS autorizados, proteção anti-SSRF (DNS/redirect) e parser seguro."""
+
+from __future__ import annotations
+
+import ipaddress
+import re
+import socket
+import xml.etree.ElementTree as ET
+from collections.abc import Callable
+from typing import Any
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
+
+import httpx
+
+from packages.domain.errors import DestiladorError, ErrorCode
+
+SUPPORTED_UNSUPPORTED_MESSAGE = (
+    "URL não suportada ou restrita. Importe um arquivo local ou legenda autorizada (SRT/VTT)."
+)
+
+ALLOWED_MEDIA_SUFFIXES: frozenset[str] = frozenset(
+    {".mp3", ".wav", ".ogg", ".m4a", ".mp4", ".vtt", ".srt"}
+)
+
+ALLOWED_RSS_SUFFIXES: frozenset[str] = frozenset({".rss", ".xml", ".atom"})
+
+_BLOCKED_HOSTNAME_SUFFIXES: tuple[str, ...] = (".localhost", ".local", ".internal")
+_REDIRECT_STATUS_CODES: frozenset[int] = frozenset({301, 302, 303, 307, 308})
+_TRACKING_PARAM_NAMES: frozenset[str] = frozenset({"fbclid", "gclid"})
+_XXE_PATTERN = re.compile(rb"<!\s*(?:doctype|entity)\b", re.IGNORECASE)
+_XXE_TEXT_PATTERN = re.compile(r"<!\s*(?:doctype|entity)\b", re.IGNORECASE)
+_RSS_PATH_HINT_RE = re.compile(r"(?:^|/)(?:rss|feed|podcast|atom)(?:/|$|\.)", re.IGNORECASE)
+
+ResolverFn = Callable[[str], list[str]]
+FetcherFn = Callable[[str, float, int], Any]
+
+
+def _default_resolve(hostname: str) -> list[str]:
+    """Resolve hostname via DNS do sistema retornando lista única de IPs."""
+    try:
+        infos = socket.getaddrinfo(hostname, 443, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise DestiladorError(
+            ErrorCode.FORBIDDEN,
+            f"Não foi possível resolver o host '{hostname}'.",
+            status_code=403,
+        ) from exc
+
+    ips: list[str] = []
+    for info in infos:
+        sockaddr = info[4]
+        if sockaddr and sockaddr[0] not in ips:
+            ips.append(str(sockaddr[0]))
+    return ips
+
+
+def _is_forbidden_ip(raw_ip: str) -> bool:
+    """Retorna True para IP privado, loopback, link-local, multicast, reservado ou unspecified."""
+    try:
+        ip = ipaddress.ip_address(raw_ip.strip())
+    except ValueError:
+        return True
+
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return _is_forbidden_ip(str(ip.ipv4_mapped))
+
+    return (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
+
+
+def _normalize_query(query: str) -> str:
+    """Remove parâmetros de rastreamento (utm_*, fbclid, gclid) preservando os demais."""
+    if not query:
+        return ""
+    kept: list[tuple[str, str]] = []
+    for key, value in parse_qsl(query, keep_blank_values=True):
+        lowered = key.lower()
+        if lowered.startswith("utm_") or lowered in _TRACKING_PARAM_NAMES:
+            continue
+        kept.append((key, value))
+    return urlencode(kept, doseq=True)
+
+
+def _normalize_host_for_url(hostname: str, port: int | None) -> str:
+    """Monta netloc normalizado omitindo porta padrão 443."""
+    formatted = f"[{hostname}]" if ":" in hostname else hostname
+    if port is not None and port != 443:
+        return f"{formatted}:{port}"
+    return formatted
+
+
+def validate_safe_public_url(
+    url: str,
+    resolver: ResolverFn | None = None,
+    allowed_hosts: set[str] | None = None,
+) -> str:
+    """Valida URL contra SSRF (§10, AC-14) e retorna a URL normalizada.
+
+    Regras obrigatórias:
+    - Apenas esquema `https`.
+    - Proíbe credenciais embutidas (`user:pass@host`).
+    - Proíbe `localhost`, `.local`, `.internal`.
+    - Resolve DNS e bloqueia IPs privados, loopback, link-local/metadata,
+      multicast, reservado e unspecified.
+    - Quando `allowed_hosts` é fornecido, restringe ao conjunto informado.
+    """
+    if not isinstance(url, str):
+        raise DestiladorError(
+            ErrorCode.FORBIDDEN,
+            "URL inválida.",
+            status_code=403,
+        )
+    candidate = url.strip()
+    if not candidate or any(ch in candidate for ch in ("\x00", "\r", "\n")):
+        raise DestiladorError(
+            ErrorCode.FORBIDDEN,
+            "URL ausente ou contém caracteres de controle.",
+            status_code=403,
+        )
+
+    parsed = urlsplit(candidate)
+    if parsed.scheme.lower() != "https":
+        raise DestiladorError(
+            ErrorCode.FORBIDDEN,
+            "Apenas URLs com esquema https são permitidas.",
+            status_code=403,
+        )
+
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise DestiladorError(
+            ErrorCode.FORBIDDEN,
+            "URLs com credenciais embutidas não são permitidas.",
+            status_code=403,
+        )
+
+    hostname = (parsed.hostname or "").lower().rstrip(".")
+    if not hostname:
+        raise DestiladorError(
+            ErrorCode.FORBIDDEN,
+            "URL sem hostname válido.",
+            status_code=403,
+        )
+
+    if hostname == "localhost" or any(hostname.endswith(sfx) for sfx in _BLOCKED_HOSTNAME_SUFFIXES):
+        raise DestiladorError(
+            ErrorCode.FORBIDDEN,
+            "Acesso a hosts locais ou internos é bloqueado.",
+            status_code=403,
+        )
+
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise DestiladorError(
+            ErrorCode.FORBIDDEN,
+            "Porta inválida na URL.",
+            status_code=403,
+        ) from exc
+
+    # Valida IP literal diretamente ou resolve via DNS.
+    is_literal_ip = False
+    try:
+        ipaddress.ip_address(hostname)
+        is_literal_ip = True
+    except ValueError:
+        is_literal_ip = False
+
+    if is_literal_ip:
+        resolved_ips = [hostname]
+    else:
+        resolve_fn = resolver or _default_resolve
+        resolved_ips = resolve_fn(hostname)
+        if not resolved_ips:
+            raise DestiladorError(
+                ErrorCode.FORBIDDEN,
+                "Host não resolveu para nenhum endereço IP público.",
+                status_code=403,
+            )
+
+    for raw_ip in resolved_ips:
+        if _is_forbidden_ip(raw_ip):
+            raise DestiladorError(
+                ErrorCode.FORBIDDEN,
+                "Destino bloqueado por proteção anti-SSRF (IP privado, loopback ou reservado).",
+                status_code=403,
+            )
+
+    if allowed_hosts:
+        normalized_allow = {h.lower().strip().rstrip(".") for h in allowed_hosts if h.strip()}
+        if hostname not in normalized_allow:
+            raise DestiladorError(
+                ErrorCode.SOURCE_UNSUPPORTED,
+                SUPPORTED_UNSUPPORTED_MESSAGE,
+                status_code=422,
+            )
+
+    netloc = _normalize_host_for_url(hostname, port)
+    path = parsed.path or "/"
+    query = _normalize_query(parsed.query)
+    return urlunsplit(("https", netloc, path, query, ""))
+
+
+def _default_fetcher(
+    url: str, timeout_s: float, max_bytes: int
+) -> tuple[int, dict[str, str], bytes]:
+    """Busca URL via httpx sem seguir redirects automaticamente e com limite streaming."""
+    with httpx.Client(follow_redirects=False, timeout=timeout_s) as client:
+        with client.stream("GET", url) as response:
+            headers = {k.lower(): v for k, v in response.headers.items()}
+            if response.status_code in _REDIRECT_STATUS_CODES:
+                return response.status_code, headers, b""
+
+            buffer = bytearray()
+            total = 0
+            for chunk in response.iter_bytes():
+                total += len(chunk)
+                if total > max_bytes:
+                    raise DestiladorError(
+                        ErrorCode.PAYLOAD_TOO_LARGE,
+                        f"Resposta excede o limite máximo de {max_bytes} bytes.",
+                        status_code=413,
+                    )
+                buffer.extend(chunk)
+            return response.status_code, headers, bytes(buffer)
+
+
+def safe_fetch_with_redirects(
+    url: str,
+    fetcher: FetcherFn | None = None,
+    resolver: ResolverFn | None = None,
+    max_redirects: int = 3,
+    max_bytes: int = 5 * 1024 * 1024,
+    timeout_s: float = 10.0,
+) -> tuple[str, bytes, dict[str, str]]:
+    """Executa GET seguro validando DNS/IP na URL inicial e em cada redirect.
+
+    `fetcher`, quando fornecido, recebe `(url, timeout_s, max_bytes)` e deve retornar
+    `(status_code, headers, body_bytes)`.
+    """
+    current_url = validate_safe_public_url(url, resolver=resolver)
+    fetch_fn = fetcher or _default_fetcher
+    redirects = 0
+
+    while True:
+        status_code, raw_headers, body = fetch_fn(current_url, timeout_s, max_bytes)
+        headers = {str(k).lower(): str(v) for k, v in (raw_headers or {}).items()}
+
+        if status_code in _REDIRECT_STATUS_CODES:
+            if redirects >= max_redirects:
+                raise DestiladorError(
+                    ErrorCode.FORBIDDEN,
+                    "Número máximo de redirecionamentos excedido.",
+                    status_code=403,
+                )
+            location = headers.get("location")
+            if not location:
+                raise DestiladorError(
+                    ErrorCode.VALIDATION_ERROR,
+                    "Resposta de redirecionamento sem cabeçalho Location.",
+                    status_code=422,
+                )
+            next_url = urljoin(current_url, location.strip())
+            current_url = validate_safe_public_url(next_url, resolver=resolver)
+            redirects += 1
+            continue
+
+        if len(body) > max_bytes:
+            raise DestiladorError(
+                ErrorCode.PAYLOAD_TOO_LARGE,
+                f"Resposta excede o limite máximo de {max_bytes} bytes.",
+                status_code=413,
+            )
+
+        return current_url, body, headers
+
+
+class SupportedUrlAdapter:
+    """Allowlist de adaptadores autorizados para mídia direta e feeds RSS/Atom."""
+
+    def __init__(
+        self,
+        allowed_hosts: set[str] | None = None,
+        resolver: ResolverFn | None = None,
+    ) -> None:
+        self.allowed_hosts = (
+            {h.lower().strip().rstrip(".") for h in allowed_hosts if h.strip()}
+            if allowed_hosts
+            else set()
+        )
+        self.resolver = resolver
+
+    def classify_and_validate(self, url: str, kind: str = "url") -> str:
+        """Valida URL contra SSRF primeiro e depois verifica allowlist do adaptador."""
+        normalized_url = validate_safe_public_url(url, resolver=self.resolver)
+        parsed = urlsplit(normalized_url)
+        hostname = (parsed.hostname or "").lower().rstrip(".")
+        path_lower = parsed.path.lower()
+        normalized_kind = kind.strip().lower()
+
+        if hostname in self.allowed_hosts:
+            return normalized_url
+
+        if normalized_kind == "rss":
+            if (
+                any(path_lower.endswith(ext) for ext in ALLOWED_RSS_SUFFIXES)
+                or _RSS_PATH_HINT_RE.search(path_lower) is not None
+            ):
+                return normalized_url
+            raise DestiladorError(
+                ErrorCode.SOURCE_UNSUPPORTED,
+                SUPPORTED_UNSUPPORTED_MESSAGE,
+                status_code=422,
+            )
+
+        if any(path_lower.endswith(ext) for ext in ALLOWED_MEDIA_SUFFIXES):
+            return normalized_url
+
+        raise DestiladorError(
+            ErrorCode.SOURCE_UNSUPPORTED,
+            SUPPORTED_UNSUPPORTED_MESSAGE,
+            status_code=422,
+        )
+
+
+def _local_tag(tag: str) -> str:
+    if "}" in tag:
+        return tag.split("}", 1)[1].lower()
+    return tag.lower()
+
+
+def _child_text(element: ET.Element, *names: str) -> str | None:
+    targets = {n.lower() for n in names}
+    for child in element:
+        if _local_tag(child.tag) in targets and child.text:
+            text = child.text.strip()
+            if text:
+                return text
+    return None
+
+
+def _parse_duration_ms(raw: str | None) -> int | None:
+    if not raw:
+        return None
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    if cleaned.isdigit():
+        return int(cleaned) * 1000
+    parts = cleaned.split(":")
+    if not all(p.isdigit() for p in parts):
+        return None
+    if len(parts) == 2:
+        minutes, seconds = int(parts[0]), int(parts[1])
+        return (minutes * 60 + seconds) * 1000
+    if len(parts) == 3:
+        hours, minutes, seconds = int(parts[0]), int(parts[1]), int(parts[2])
+        return (hours * 3600 + minutes * 60 + seconds) * 1000
+    return None
+
+
+def parse_rss_enclosures(
+    xml_bytes: bytes,
+    resolver: ResolverFn | None = None,
+) -> list[dict[str, Any]]:
+    """Extrai episódios RSS/Atom com enclosures validados contra SSRF e XXE."""
+    if not xml_bytes or not xml_bytes.strip():
+        raise DestiladorError(
+            ErrorCode.VALIDATION_ERROR,
+            "Feed XML vazio.",
+            status_code=422,
+        )
+
+    if _XXE_PATTERN.search(xml_bytes):
+        raise DestiladorError(
+            ErrorCode.VALIDATION_ERROR,
+            "Feed XML contém DOCTYPE/ENTITY não permitido (proteção XXE).",
+            status_code=422,
+        )
+
+    try:
+        decoded = xml_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        try:
+            decoded = xml_bytes.decode("utf-16")
+        except UnicodeDecodeError as exc:
+            raise DestiladorError(
+                ErrorCode.VALIDATION_ERROR,
+                "Feed XML deve estar codificado em UTF-8 válido.",
+                status_code=422,
+            ) from exc
+
+    if _XXE_TEXT_PATTERN.search(decoded):
+        raise DestiladorError(
+            ErrorCode.VALIDATION_ERROR,
+            "Feed XML contém DOCTYPE/ENTITY não permitido (proteção XXE).",
+            status_code=422,
+        )
+
+    try:
+        root = ET.fromstring(decoded)
+    except ET.ParseError as exc:
+        raise DestiladorError(
+            ErrorCode.VALIDATION_ERROR,
+            "Feed RSS/Atom malformado.",
+            status_code=422,
+        ) from exc
+
+    episodes: list[dict[str, Any]] = []
+
+    for elem in root.iter():
+        tag = _local_tag(elem.tag)
+        if tag == "item":
+            enclosure = None
+            for child in elem:
+                if _local_tag(child.tag) == "enclosure":
+                    enclosure = child
+                    break
+            if enclosure is None:
+                continue
+            raw_url = enclosure.attrib.get("url", "").strip()
+            if not raw_url:
+                continue
+            safe_url = validate_safe_public_url(raw_url, resolver=resolver)
+            episodes.append(
+                {
+                    "title": _child_text(elem, "title") or "Episódio sem título",
+                    "enclosure_url": safe_url,
+                    "mime_type": enclosure.attrib.get("type", "").strip() or None,
+                    "duration_ms": _parse_duration_ms(_child_text(elem, "duration")),
+                    "guid": _child_text(elem, "guid"),
+                }
+            )
+        elif tag == "entry":
+            enclosure_link = None
+            for child in elem:
+                if (
+                    _local_tag(child.tag) == "link"
+                    and child.attrib.get("rel", "").lower() == "enclosure"
+                ):
+                    enclosure_link = child
+                    break
+            if enclosure_link is None:
+                continue
+            raw_url = enclosure_link.attrib.get("href", "").strip()
+            if not raw_url:
+                continue
+            safe_url = validate_safe_public_url(raw_url, resolver=resolver)
+            episodes.append(
+                {
+                    "title": _child_text(elem, "title") or "Episódio sem título",
+                    "enclosure_url": safe_url,
+                    "mime_type": enclosure_link.attrib.get("type", "").strip() or None,
+                    "duration_ms": _parse_duration_ms(_child_text(elem, "duration")),
+                    "guid": _child_text(elem, "id"),
+                }
+            )
+
+    return episodes
