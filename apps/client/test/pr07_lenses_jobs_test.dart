@@ -185,6 +185,8 @@ class _FakeApiClient implements DestiladorApiClient {
     String? language,
     String? status,
     String? lens,
+    String? collectionId,
+    String? tag,
   }) =>
       throw UnimplementedError();
 

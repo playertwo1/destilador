@@ -32,14 +32,22 @@ def _make_db(tmp_path: Path) -> Database:
 def test_migrations_from_scratch_and_idempotency(tmp_path: Path) -> None:
     db = Database(tmp_path / "destilador.sqlite")
     applied_first = db.migrate()
-    assert applied_first == ["0001_initial.sql", "0002_indexes_and_triggers.sql"]
+    assert applied_first == [
+        "0001_initial.sql",
+        "0002_indexes_and_triggers.sql",
+        "0003_collections_and_tags.sql",
+    ]
     assert db.integrity_check() is True
 
     applied_second = db.migrate()
     assert applied_second == []
 
     versions = [m["version"] for m in db.applied_migrations()]
-    assert versions == ["0001_initial.sql", "0002_indexes_and_triggers.sql"]
+    assert versions == [
+        "0001_initial.sql",
+        "0002_indexes_and_triggers.sql",
+        "0003_collections_and_tags.sql",
+    ]
 
     expected_tables = {
         "sources",
@@ -304,7 +312,11 @@ def test_concurrent_migrate_threads_and_processes(tmp_path: Path) -> None:
         thread_results = list(executor.map(lambda _: _run_migrate(), range(4)))
 
     applied_flat = [v for res in thread_results for v in res]
-    assert applied_flat == ["0001_initial.sql", "0002_indexes_and_triggers.sql"]
+    assert applied_flat == [
+        "0001_initial.sql",
+        "0002_indexes_and_triggers.sql",
+        "0003_collections_and_tags.sql",
+    ]
     tdb = Database(thread_db_path)
     assert tdb.integrity_check() is True
     assert len(LensRepository(tdb).list_lenses()) == 5
@@ -332,7 +344,11 @@ def test_concurrent_migrate_threads_and_processes(tmp_path: Path) -> None:
     pdb = Database(proc_db_path)
     assert pdb.integrity_check() is True
     versions = [m["version"] for m in pdb.applied_migrations()]
-    assert versions == ["0001_initial.sql", "0002_indexes_and_triggers.sql"]
+    assert versions == [
+        "0001_initial.sql",
+        "0002_indexes_and_triggers.sql",
+        "0003_collections_and_tags.sql",
+    ]
 
 
 def test_migrate_creates_pre_upgrade_backup_when_pending_migration_exists(tmp_path: Path) -> None:

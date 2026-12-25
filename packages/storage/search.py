@@ -13,6 +13,7 @@ from packages.domain.models import new_uuid, utc_now_iso
 from packages.domain.proof import format_ms_range
 from packages.storage.blobs import BlobStore
 from packages.storage.db import Database
+from packages.storage.repositories import resolve_group_scope
 
 TOP_K_PER_CHANNEL = 30
 RRF_K = 60
@@ -686,6 +687,8 @@ def search_library(
     query: str,
     *,
     scope_source_ids: list[str] | None = None,
+    collection_id: str | None = None,
+    tag_ids: list[str] | None = None,
     lens_id: str | None = None,
     language: str | None = None,
     kind: str | None = None,
@@ -717,27 +720,34 @@ def search_library(
 
     warnings: list[str] = []
 
-    if scope_source_ids is not None and len(scope_source_ids) == 0:
-        search_mode = "lexical"
-        if vector_enabled:
-            search_mode = "lexical_fallback"
-            warnings.append(
-                "Busca vetorial ignorada porque o escopo informado está vazio; "
-                "usando fallback lexical."
-            )
-        return {
-            "query": clean_query,
-            "search_mode": search_mode,
-            "total": 0,
-            "hits": [],
-            "warnings": warnings,
-        }
-
     with db.connect() as conn:
+        effective_scope_ids, _ = resolve_group_scope(
+            conn,
+            scope_source_ids=scope_source_ids,
+            collection_id=collection_id,
+            tag_ids=tag_ids,
+        )
+
+        if effective_scope_ids is not None and len(effective_scope_ids) == 0:
+            search_mode = "lexical"
+            if vector_enabled:
+                search_mode = "lexical_fallback"
+                warnings.append(
+                    "Busca vetorial ignorada porque o escopo informado está vazio; "
+                    "usando fallback lexical."
+                )
+            return {
+                "query": clean_query,
+                "search_mode": search_mode,
+                "total": 0,
+                "hits": [],
+                "warnings": warnings,
+            }
+
         lexical_hits = _retrieve_lexical_candidates(
             conn,
             clean_query,
-            scope_source_ids=scope_source_ids,
+            scope_source_ids=effective_scope_ids,
             lens_id=lens_id,
             language=language,
             kind=kind,
@@ -776,7 +786,7 @@ def search_library(
             clean_query,
             embedding_model_id=clean_model_id,
             query_vector=validated_query_vec,
-            scope_source_ids=scope_source_ids,
+            scope_source_ids=effective_scope_ids,
             lens_id=lens_id,
             language=language,
             kind=kind,
@@ -867,6 +877,15 @@ def purge_deleted_source(
             (source_id,),
         )
         fts_removed = max(0, cur_fts.rowcount)
+
+        conn.execute(
+            "DELETE FROM collection_sources WHERE source_id = ?",
+            (source_id,),
+        )
+        conn.execute(
+            "DELETE FROM source_tags WHERE source_id = ?",
+            (source_id,),
+        )
 
         cur_emb_src = conn.execute(
             "DELETE FROM embeddings WHERE entity_type = 'source' AND entity_id = ?",

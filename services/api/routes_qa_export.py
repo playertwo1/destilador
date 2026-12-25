@@ -33,6 +33,8 @@ class QaRequestIn(BaseModel):
 
     question: str = Field(max_length=2000)
     scope_source_ids: list[str] | None = None
+    collection_id: str | None = Field(default=None, max_length=128)
+    tag_ids: list[str] | None = None
     session_id: str | None = Field(default=None, max_length=128)
     max_evidences: int = Field(default=10, ge=1, le=25)
 
@@ -41,6 +43,13 @@ class QaRequestIn(BaseModel):
     def _validate_scope_len(cls, value: list[str] | None) -> list[str] | None:
         if value is not None and len(value) > 500:
             raise ValueError("scope_source_ids aceita no máximo 500 itens.")
+        return value
+
+    @field_validator("tag_ids")
+    @classmethod
+    def _validate_tag_ids_len(cls, value: list[str] | None) -> list[str] | None:
+        if value is not None and len(value) > 100:
+            raise ValueError("tag_ids aceita no máximo 100 itens.")
         return value
 
 
@@ -143,6 +152,8 @@ def create_qa_export_router(
             db,
             payload.question,
             scope_source_ids=payload.scope_source_ids,
+            collection_id=payload.collection_id,
+            tag_ids=payload.tag_ids,
             session_id=payload.session_id,
             max_evidences=payload.max_evidences,
         )

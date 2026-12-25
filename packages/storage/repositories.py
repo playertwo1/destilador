@@ -3,6 +3,7 @@
 import hashlib
 import json
 import secrets
+import sqlite3
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -368,6 +369,38 @@ class SourceRepository:
         ).fetchall()
         insights_map = {row["source_id"]: int(row["cnt"]) for row in insight_rows}
 
+        collections_map: dict[str, list[dict[str, str]]] = {}
+        collection_rows = conn.execute(
+            f"""
+            SELECT cs.source_id, c.id, c.name
+            FROM collection_sources cs
+            JOIN collections c ON c.id = cs.collection_id
+            WHERE cs.source_id IN ({placeholders})
+            ORDER BY c.name COLLATE NOCASE ASC, c.id ASC
+            """,
+            source_ids,
+        ).fetchall()
+        for c_row in collection_rows:
+            collections_map.setdefault(str(c_row["source_id"]), []).append(
+                {"id": str(c_row["id"]), "name": str(c_row["name"])}
+            )
+
+        tags_map: dict[str, list[dict[str, str]]] = {}
+        tag_rows = conn.execute(
+            f"""
+            SELECT st.source_id, t.id, t.name
+            FROM source_tags st
+            JOIN tags t ON t.id = st.tag_id
+            WHERE st.source_id IN ({placeholders})
+            ORDER BY t.name COLLATE NOCASE ASC, t.id ASC
+            """,
+            source_ids,
+        ).fetchall()
+        for t_row in tag_rows:
+            tags_map.setdefault(str(t_row["source_id"]), []).append(
+                {"id": str(t_row["id"]), "name": str(t_row["name"])}
+            )
+
         enriched: list[dict[str, Any]] = []
         for row in rows:
             item = dict(row)
@@ -389,6 +422,8 @@ class SourceRepository:
                 else:
                     item["progress"] = None
             item["insights_count"] = insights_map.get(sid, 0)
+            item["collections"] = collections_map.get(sid, [])
+            item["tags"] = tags_map.get(sid, [])
             enriched.append(item)
         return enriched
 
@@ -468,6 +503,8 @@ class SourceRepository:
         q: str | None = None,
         language: str | None = None,
         lens: str | None = None,
+        collection_id: str | None = None,
+        tag: str | None = None,
     ) -> dict[str, Any]:
         safe_limit = max(1, min(limit, 100))
         clauses = ["s.deleted_at IS NULL"]
@@ -502,6 +539,20 @@ class SourceRepository:
                 "WHERE r.source_id = s.id AND (l.key = ? OR l.id = ?))"
             )
             params.extend([lens, lens])
+        clean_collection_id = collection_id.strip() if isinstance(collection_id, str) else ""
+        if clean_collection_id:
+            clauses.append(
+                "EXISTS (SELECT 1 FROM collection_sources cs "
+                "WHERE cs.source_id = s.id AND cs.collection_id = ?)"
+            )
+            params.append(clean_collection_id)
+        clean_tag = tag.strip() if isinstance(tag, str) else ""
+        if clean_tag:
+            clauses.append(
+                "EXISTS (SELECT 1 FROM source_tags st JOIN tags t ON t.id = st.tag_id "
+                "WHERE st.source_id = s.id AND (t.id = ? OR LOWER(t.name) = LOWER(?)))"
+            )
+            params.extend([clean_tag, clean_tag])
         if cursor:
             if "|" in cursor:
                 cursor_created_at, cursor_id = cursor.rsplit("|", 1)
@@ -546,6 +597,8 @@ class SourceRepository:
             )
             if cur.rowcount > 0:
                 conn.execute("DELETE FROM search_fts WHERE source_id = ?", (source_id,))
+                conn.execute("DELETE FROM collection_sources WHERE source_id = ?", (source_id,))
+                conn.execute("DELETE FROM source_tags WHERE source_id = ?", (source_id,))
                 return True
             return False
 
@@ -594,3 +647,560 @@ class NoteRepository:
         with self.db.connect() as conn:
             cur = conn.execute("DELETE FROM user_notes WHERE id = ?", (note_id,))
             return cur.rowcount > 0
+
+
+def _dedupe_non_empty(values: list[str] | None) -> list[str]:
+    if not values:
+        return []
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for val in values:
+        if isinstance(val, str):
+            cleaned = val.strip()
+            if cleaned and cleaned not in seen:
+                seen.add(cleaned)
+                deduped.append(cleaned)
+    return deduped
+
+
+def resolve_group_scope(
+    conn: sqlite3.Connection,
+    *,
+    scope_source_ids: list[str] | None = None,
+    collection_id: str | None = None,
+    tag_ids: list[str] | None = None,
+) -> tuple[list[str] | None, dict[str, Any]]:
+    """Resolve `scope_source_ids`, `collection_id` e `tag_ids` em source_ids ativos.
+
+    Retorna `(resolved_source_ids, metadata)` onde `resolved_source_ids` é `None`
+    quando nenhum filtro de escopo foi fornecido, ou uma lista de IDs ativos
+    (`sources.deleted_at IS NULL`) quando ao menos um filtro foi informado.
+    """
+    clean_collection_id = collection_id.strip() if isinstance(collection_id, str) else ""
+    cleaned_tag_ids = _dedupe_non_empty(tag_ids)
+
+    has_scope_ids = scope_source_ids is not None
+    has_collection = bool(clean_collection_id)
+    has_tags = bool(cleaned_tag_ids)
+
+    if not has_scope_ids and not has_collection and not has_tags:
+        return None, {}
+
+    metadata: dict[str, Any] = {}
+    candidate_lists: list[list[str]] = []
+
+    if has_collection:
+        col_row = conn.execute(
+            "SELECT id, name FROM collections WHERE id = ?",
+            (clean_collection_id,),
+        ).fetchone()
+        metadata["collection_id"] = clean_collection_id
+        if col_row is not None:
+            metadata["collection_name"] = str(col_row["name"])
+        rows = conn.execute(
+            """
+            SELECT cs.source_id
+            FROM collection_sources cs
+            JOIN sources s ON s.id = cs.source_id
+            WHERE cs.collection_id = ? AND s.deleted_at IS NULL
+            ORDER BY s.created_at ASC, s.id ASC
+            """,
+            (clean_collection_id,),
+        ).fetchall()
+        candidate_lists.append([str(row["source_id"]) for row in rows])
+
+    if has_tags:
+        lowered_tags = [t.lower() for t in cleaned_tag_ids]
+        placeholders = ",".join("?" for _ in cleaned_tag_ids)
+        tag_rows = conn.execute(
+            f"""
+            SELECT id, name
+            FROM tags
+            WHERE id IN ({placeholders}) OR LOWER(name) IN ({placeholders})
+            ORDER BY name COLLATE NOCASE ASC, id ASC
+            """,
+            [*cleaned_tag_ids, *lowered_tags],
+        ).fetchall()
+        matched_tag_ids = [str(row["id"]) for row in tag_rows]
+        matched_tag_names = [str(row["name"]) for row in tag_rows]
+        metadata["tag_ids"] = matched_tag_ids if matched_tag_ids else cleaned_tag_ids
+        if matched_tag_names:
+            metadata["tag_names"] = matched_tag_names
+
+        if not matched_tag_ids:
+            candidate_lists.append([])
+        else:
+            tag_placeholders = ",".join("?" for _ in matched_tag_ids)
+            rows = conn.execute(
+                f"""
+                SELECT DISTINCT st.source_id
+                FROM source_tags st
+                JOIN sources s ON s.id = st.source_id
+                WHERE st.tag_id IN ({tag_placeholders}) AND s.deleted_at IS NULL
+                ORDER BY s.created_at ASC, s.id ASC
+                """,
+                matched_tag_ids,
+            ).fetchall()
+            candidate_lists.append([str(row["source_id"]) for row in rows])
+
+    if has_scope_ids:
+        deduped_sids = _dedupe_non_empty(scope_source_ids)
+        if not deduped_sids:
+            candidate_lists.append([])
+        else:
+            placeholders = ",".join("?" for _ in deduped_sids)
+            rows = conn.execute(
+                f"SELECT id FROM sources WHERE deleted_at IS NULL AND id IN ({placeholders})",
+                deduped_sids,
+            ).fetchall()
+            active_set = {str(row["id"]) for row in rows}
+            candidate_lists.append([sid for sid in deduped_sids if sid in active_set])
+
+    if not candidate_lists:
+        return [], metadata
+
+    # Interseção preservando ordem determinística do primeiro filtro
+    resolved = candidate_lists[0]
+    for other in candidate_lists[1:]:
+        other_set = set(other)
+        resolved = [sid for sid in resolved if sid in other_set]
+
+    return resolved, metadata
+
+
+class CollectionRepository:
+    """CRUD de coleções salvas e vínculo N:N com fontes."""
+
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def _get_collection_row(
+        self, conn: sqlite3.Connection, collection_id: str
+    ) -> dict[str, Any] | None:
+        row = conn.execute(
+            """
+            SELECT
+                c.id,
+                c.name,
+                c.description,
+                c.created_at,
+                c.updated_at,
+                COUNT(s.id) AS source_count
+            FROM collections c
+            LEFT JOIN collection_sources cs ON cs.collection_id = c.id
+            LEFT JOIN sources s ON s.id = cs.source_id AND s.deleted_at IS NULL
+            WHERE c.id = ?
+            GROUP BY c.id
+            """,
+            (collection_id,),
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+    def list_collections(self) -> list[dict[str, Any]]:
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    c.id,
+                    c.name,
+                    c.description,
+                    c.created_at,
+                    c.updated_at,
+                    COUNT(s.id) AS source_count
+                FROM collections c
+                LEFT JOIN collection_sources cs ON cs.collection_id = c.id
+                LEFT JOIN sources s ON s.id = cs.source_id AND s.deleted_at IS NULL
+                GROUP BY c.id
+                ORDER BY c.name COLLATE NOCASE ASC, c.id ASC
+                """
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def get_collection(self, collection_id: str) -> dict[str, Any] | None:
+        with self.db.connect() as conn:
+            return self._get_collection_row(conn, collection_id)
+
+    def create_collection(self, name: str, description: str = "") -> dict[str, Any]:
+        clean_name = name.strip()
+        if not clean_name:
+            raise DestiladorError(
+                ErrorCode.VALIDATION_ERROR,
+                "Nome da coleção não pode ser vazio.",
+                status_code=422,
+            )
+        clean_desc = (description or "").strip()
+        cid = new_uuid()
+        now = utc_now_iso()
+        try:
+            with self.db.connect() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO collections (id, name, description, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (cid, clean_name, clean_desc, now, now),
+                )
+        except sqlite3.IntegrityError as exc:
+            raise DestiladorError(
+                ErrorCode.CONFLICT,
+                f"Já existe uma coleção com o nome '{clean_name}'.",
+                status_code=409,
+            ) from exc
+        return {
+            "id": cid,
+            "name": clean_name,
+            "description": clean_desc,
+            "source_count": 0,
+            "created_at": now,
+            "updated_at": now,
+        }
+
+    def rename_collection(
+        self,
+        collection_id: str,
+        name: str,
+        description: str | None = None,
+    ) -> dict[str, Any]:
+        clean_name = name.strip()
+        if not clean_name:
+            raise DestiladorError(
+                ErrorCode.VALIDATION_ERROR,
+                "Nome da coleção não pode ser vazio.",
+                status_code=422,
+            )
+        now = utc_now_iso()
+        try:
+            with self.db.connect() as conn:
+                existing = conn.execute(
+                    "SELECT id, description FROM collections WHERE id = ?",
+                    (collection_id,),
+                ).fetchone()
+                if existing is None:
+                    raise DestiladorError(
+                        ErrorCode.NOT_FOUND,
+                        "Coleção não encontrada.",
+                        status_code=404,
+                    )
+                next_desc = (
+                    description.strip()
+                    if description is not None
+                    else str(existing["description"])
+                )
+                conn.execute(
+                    """
+                    UPDATE collections
+                    SET name = ?, description = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (clean_name, next_desc, now, collection_id),
+                )
+                updated = self._get_collection_row(conn, collection_id)
+                assert updated is not None
+                return updated
+        except sqlite3.IntegrityError as exc:
+            raise DestiladorError(
+                ErrorCode.CONFLICT,
+                f"Já existe uma coleção com o nome '{clean_name}'.",
+                status_code=409,
+            ) from exc
+
+    def delete_collection(self, collection_id: str) -> bool:
+        with self.db.connect() as conn:
+            cur = conn.execute("DELETE FROM collections WHERE id = ?", (collection_id,))
+            return cur.rowcount > 0
+
+    def attach_sources(self, collection_id: str, source_ids: list[str]) -> dict[str, Any]:
+        deduped = _dedupe_non_empty(source_ids)
+        now = utc_now_iso()
+        with self.db.connect() as conn:
+            exists = conn.execute(
+                "SELECT 1 FROM collections WHERE id = ?",
+                (collection_id,),
+            ).fetchone()
+            if exists is None:
+                raise DestiladorError(
+                    ErrorCode.NOT_FOUND,
+                    "Coleção não encontrada.",
+                    status_code=404,
+                )
+
+            if deduped:
+                placeholders = ",".join("?" for _ in deduped)
+                active_rows = conn.execute(
+                    f"SELECT id FROM sources WHERE deleted_at IS NULL AND id IN ({placeholders})",
+                    deduped,
+                ).fetchall()
+                active_set = {str(r["id"]) for r in active_rows}
+                missing = [sid for sid in deduped if sid not in active_set]
+                if missing:
+                    raise DestiladorError(
+                        ErrorCode.NOT_FOUND,
+                        f"Fonte não encontrada: {missing[0]}.",
+                        status_code=404,
+                    )
+
+            added = 0
+            for sid in deduped:
+                cur = conn.execute(
+                    """
+                    INSERT OR IGNORE INTO collection_sources (collection_id, source_id, added_at)
+                    VALUES (?, ?, ?)
+                    """,
+                    (collection_id, sid, now),
+                )
+                added += max(0, cur.rowcount)
+
+            row = self._get_collection_row(conn, collection_id)
+            source_count = int(row["source_count"]) if row is not None else 0
+
+        return {
+            "collection_id": collection_id,
+            "added": added,
+            "source_ids": deduped,
+            "source_count": source_count,
+        }
+
+    def detach_sources(self, collection_id: str, source_ids: list[str]) -> dict[str, Any]:
+        deduped = _dedupe_non_empty(source_ids)
+        with self.db.connect() as conn:
+            exists = conn.execute(
+                "SELECT 1 FROM collections WHERE id = ?",
+                (collection_id,),
+            ).fetchone()
+            if exists is None:
+                raise DestiladorError(
+                    ErrorCode.NOT_FOUND,
+                    "Coleção não encontrada.",
+                    status_code=404,
+                )
+
+            removed = 0
+            if deduped:
+                placeholders = ",".join("?" for _ in deduped)
+                cur = conn.execute(
+                    f"""
+                    DELETE FROM collection_sources
+                    WHERE collection_id = ? AND source_id IN ({placeholders})
+                    """,
+                    [collection_id, *deduped],
+                )
+                removed = max(0, cur.rowcount)
+
+            row = self._get_collection_row(conn, collection_id)
+            source_count = int(row["source_count"]) if row is not None else 0
+
+        return {
+            "collection_id": collection_id,
+            "removed": removed,
+            "source_ids": deduped,
+            "source_count": source_count,
+        }
+
+
+class TagRepository:
+    """CRUD de tags leves (nomes únicos case-insensitive) e vínculo N:N com fontes."""
+
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def _get_tag_row(self, conn: sqlite3.Connection, tag_id: str) -> dict[str, Any] | None:
+        row = conn.execute(
+            """
+            SELECT
+                t.id,
+                t.name,
+                t.created_at,
+                t.updated_at,
+                COUNT(s.id) AS source_count
+            FROM tags t
+            LEFT JOIN source_tags st ON st.tag_id = t.id
+            LEFT JOIN sources s ON s.id = st.source_id AND s.deleted_at IS NULL
+            WHERE t.id = ?
+            GROUP BY t.id
+            """,
+            (tag_id,),
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+    def list_tags(self) -> list[dict[str, Any]]:
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    t.id,
+                    t.name,
+                    t.created_at,
+                    t.updated_at,
+                    COUNT(s.id) AS source_count
+                FROM tags t
+                LEFT JOIN source_tags st ON st.tag_id = t.id
+                LEFT JOIN sources s ON s.id = st.source_id AND s.deleted_at IS NULL
+                GROUP BY t.id
+                ORDER BY t.name COLLATE NOCASE ASC, t.id ASC
+                """
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def get_tag(self, tag_id: str) -> dict[str, Any] | None:
+        with self.db.connect() as conn:
+            return self._get_tag_row(conn, tag_id)
+
+    def create_tag(self, name: str) -> dict[str, Any]:
+        clean_name = name.strip()
+        if not clean_name:
+            raise DestiladorError(
+                ErrorCode.VALIDATION_ERROR,
+                "Nome da tag não pode ser vazio.",
+                status_code=422,
+            )
+        tid = new_uuid()
+        now = utc_now_iso()
+        try:
+            with self.db.connect() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO tags (id, name, created_at, updated_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (tid, clean_name, now, now),
+                )
+        except sqlite3.IntegrityError as exc:
+            raise DestiladorError(
+                ErrorCode.CONFLICT,
+                f"Já existe uma tag com o nome '{clean_name}'.",
+                status_code=409,
+            ) from exc
+        return {
+            "id": tid,
+            "name": clean_name,
+            "source_count": 0,
+            "created_at": now,
+            "updated_at": now,
+        }
+
+    def rename_tag(self, tag_id: str, name: str) -> dict[str, Any]:
+        clean_name = name.strip()
+        if not clean_name:
+            raise DestiladorError(
+                ErrorCode.VALIDATION_ERROR,
+                "Nome da tag não pode ser vazio.",
+                status_code=422,
+            )
+        now = utc_now_iso()
+        try:
+            with self.db.connect() as conn:
+                existing = conn.execute(
+                    "SELECT id FROM tags WHERE id = ?",
+                    (tag_id,),
+                ).fetchone()
+                if existing is None:
+                    raise DestiladorError(
+                        ErrorCode.NOT_FOUND,
+                        "Tag não encontrada.",
+                        status_code=404,
+                    )
+                conn.execute(
+                    "UPDATE tags SET name = ?, updated_at = ? WHERE id = ?",
+                    (clean_name, now, tag_id),
+                )
+                updated = self._get_tag_row(conn, tag_id)
+                assert updated is not None
+                return updated
+        except sqlite3.IntegrityError as exc:
+            raise DestiladorError(
+                ErrorCode.CONFLICT,
+                f"Já existe uma tag com o nome '{clean_name}'.",
+                status_code=409,
+            ) from exc
+
+    def delete_tag(self, tag_id: str) -> bool:
+        with self.db.connect() as conn:
+            cur = conn.execute("DELETE FROM tags WHERE id = ?", (tag_id,))
+            return cur.rowcount > 0
+
+    def attach_sources(self, tag_id: str, source_ids: list[str]) -> dict[str, Any]:
+        deduped = _dedupe_non_empty(source_ids)
+        now = utc_now_iso()
+        with self.db.connect() as conn:
+            exists = conn.execute(
+                "SELECT 1 FROM tags WHERE id = ?",
+                (tag_id,),
+            ).fetchone()
+            if exists is None:
+                raise DestiladorError(
+                    ErrorCode.NOT_FOUND,
+                    "Tag não encontrada.",
+                    status_code=404,
+                )
+
+            if deduped:
+                placeholders = ",".join("?" for _ in deduped)
+                active_rows = conn.execute(
+                    f"SELECT id FROM sources WHERE deleted_at IS NULL AND id IN ({placeholders})",
+                    deduped,
+                ).fetchall()
+                active_set = {str(r["id"]) for r in active_rows}
+                missing = [sid for sid in deduped if sid not in active_set]
+                if missing:
+                    raise DestiladorError(
+                        ErrorCode.NOT_FOUND,
+                        f"Fonte não encontrada: {missing[0]}.",
+                        status_code=404,
+                    )
+
+            added = 0
+            for sid in deduped:
+                cur = conn.execute(
+                    """
+                    INSERT OR IGNORE INTO source_tags (source_id, tag_id, added_at)
+                    VALUES (?, ?, ?)
+                    """,
+                    (sid, tag_id, now),
+                )
+                added += max(0, cur.rowcount)
+
+            row = self._get_tag_row(conn, tag_id)
+            source_count = int(row["source_count"]) if row is not None else 0
+
+        return {
+            "tag_id": tag_id,
+            "added": added,
+            "source_ids": deduped,
+            "source_count": source_count,
+        }
+
+    def detach_sources(self, tag_id: str, source_ids: list[str]) -> dict[str, Any]:
+        deduped = _dedupe_non_empty(source_ids)
+        with self.db.connect() as conn:
+            exists = conn.execute(
+                "SELECT 1 FROM tags WHERE id = ?",
+                (tag_id,),
+            ).fetchone()
+            if exists is None:
+                raise DestiladorError(
+                    ErrorCode.NOT_FOUND,
+                    "Tag não encontrada.",
+                    status_code=404,
+                )
+
+            removed = 0
+            if deduped:
+                placeholders = ",".join("?" for _ in deduped)
+                cur = conn.execute(
+                    f"""
+                    DELETE FROM source_tags
+                    WHERE tag_id = ? AND source_id IN ({placeholders})
+                    """,
+                    [tag_id, *deduped],
+                )
+                removed = max(0, cur.rowcount)
+
+            row = self._get_tag_row(conn, tag_id)
+            source_count = int(row["source_count"]) if row is not None else 0
+
+        return {
+            "tag_id": tag_id,
+            "removed": removed,
+            "source_ids": deduped,
+            "source_count": source_count,
+        }

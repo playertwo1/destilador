@@ -235,6 +235,8 @@ class _FakeReadingApi implements DestiladorReadingApi {
   Future<SearchResponse> searchLibrary({
     required String query,
     List<String>? scopeSourceIds,
+    String? collectionId,
+    List<String>? tagIds,
     String? language,
     String? lensId,
     String? kind,
@@ -249,6 +251,8 @@ class _FakeReadingApi implements DestiladorReadingApi {
   Future<QaResponse> askQa({
     required String question,
     List<String>? scopeSourceIds,
+    String? collectionId,
+    List<String>? tagIds,
     String? sessionId,
   }) =>
       throw UnimplementedError();
@@ -306,6 +310,8 @@ class _FakeShellApiClient implements DestiladorApiClient {
     String? language,
     String? status,
     String? lens,
+    String? collectionId,
+    String? tag,
   }) async =>
       sources;
 

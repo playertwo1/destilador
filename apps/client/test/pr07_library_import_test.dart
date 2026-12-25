@@ -40,6 +40,8 @@ class FakeDestiladorApiClient implements DestiladorApiClient {
     String? language,
     String? status,
     String? lens,
+    String? collectionId,
+    String? tag,
   }) async {
     lastQuery = q;
     lastLanguage = language;
