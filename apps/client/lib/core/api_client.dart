@@ -153,13 +153,11 @@ abstract class DestiladorCollectionsApi {
 class HttpDestiladorApiClient
     implements DestiladorApiClient, DestiladorCollectionsApi {
   HttpDestiladorApiClient({
-    String baseUrl = 'http://127.0.0.1:8765',
-    String? token,
+    this._baseUrl = 'http://127.0.0.1:8765',
+    this._token,
     this.timeout = const Duration(seconds: 20),
     HttpClient? httpClient,
-  }) : _baseUrl = baseUrl, // ignore: prefer_initializing_formals
-       _token = token {
-    // ignore: prefer_initializing_formals
+  }) {
     _transport = DestiladorHttpTransport(
       baseUrlProvider: () => _baseUrl,
       tokenProvider: () => _token,

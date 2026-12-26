@@ -126,13 +126,10 @@ class MemoryClientStateStore implements ClientStateStore {
 class FileClientStateStore implements ClientStateStore {
   FileClientStateStore({
     File? file,
-    File? bootstrapTokenFile,
-    Map<String, String>? environment,
+    this._bootstrapTokenFile,
+    this._environment,
     TokenStore? tokenStore,
   }) : _file = file ?? _defaultStateFile(),
-       _bootstrapTokenFile =
-           bootstrapTokenFile, // ignore: prefer_initializing_formals
-       _environment = environment, // ignore: prefer_initializing_formals
        _tokenStore = tokenStore ?? FlutterSecureStorageTokenStore();
 
   final File _file;
