@@ -14,8 +14,7 @@ class _SmokeFakeApiClient implements DestiladorApiClient {
     required String title,
     required String description,
     required String prompt,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<SourceItem> createUrlSource({
@@ -25,8 +24,7 @@ class _SmokeFakeApiClient implements DestiladorApiClient {
     String language = 'pt-BR',
     bool permissionConfirmed = true,
     String permissionBasis = 'user_confirmed',
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<void> deleteSource(String sourceId) async {}
@@ -35,7 +33,9 @@ class _SmokeFakeApiClient implements DestiladorApiClient {
   Future<JobStatus> getJob(String jobId) => throw UnimplementedError();
 
   @override
-  Future<Map<String, dynamic>> health() async => <String, dynamic>{'status': 'ok'};
+  Future<Map<String, dynamic>> health() async => <String, dynamic>{
+    'status': 'ok',
+  };
 
   @override
   Future<List<LensItem>> listLenses() async => const <LensItem>[];
@@ -48,8 +48,7 @@ class _SmokeFakeApiClient implements DestiladorApiClient {
     String? lens,
     String? collectionId,
     String? tag,
-  }) async =>
-      const <SourceItem>[];
+  }) async => const <SourceItem>[];
 
   @override
   Future<PreflightResult> preflight({
@@ -59,8 +58,7 @@ class _SmokeFakeApiClient implements DestiladorApiClient {
     String language = 'pt-BR',
     bool permissionConfirmed = false,
     String? url,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<JobStatus> retryJob(String jobId) => throw UnimplementedError();
@@ -73,8 +71,7 @@ class _SmokeFakeApiClient implements DestiladorApiClient {
     bool reuseTranscript = true,
     String? objective,
     String? idempotencyKey,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<UploadResult> uploadFile({
@@ -85,8 +82,7 @@ class _SmokeFakeApiClient implements DestiladorApiClient {
     String permissionBasis = 'user_confirmed',
     List<int>? bytes,
     String? filename,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<String> exchangePairingCode(String code, String deviceName) =>
@@ -97,8 +93,7 @@ class _SmokeFakeApiClient implements DestiladorApiClient {
     required List<Map<String, dynamic>> items,
     String language = 'pt-BR',
     bool permissionConfirmed = false,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<BatchImportResult> uploadFilesBatch({
@@ -107,8 +102,7 @@ class _SmokeFakeApiClient implements DestiladorApiClient {
     String language = 'pt-BR',
     bool permissionConfirmed = true,
     String permissionBasis = 'user_confirmed',
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<BatchImportResult> createUrlSourcesBatch({
@@ -118,8 +112,7 @@ class _SmokeFakeApiClient implements DestiladorApiClient {
     String permissionBasis = 'user_confirmed',
     int maxEpisodes = 10,
     bool expandRss = true,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<BatchDistillResult> startDistillBatch({
@@ -129,8 +122,7 @@ class _SmokeFakeApiClient implements DestiladorApiClient {
     bool reuseTranscript = true,
     String? objective,
     String? idempotencyKey,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 }
 
 void main() {

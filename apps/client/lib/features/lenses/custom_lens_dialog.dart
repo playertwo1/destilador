@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../core/api_client.dart';
 import '../../core/models.dart';
 import '../../core/theme.dart';
+import '../../core/ui_labels.dart';
 
 /// Limite máximo de caracteres das instruções de uma lente personalizada.
 const int maxCustomLensPromptLength = 1000;
@@ -23,7 +24,10 @@ final List<RegExp> _blockedInstructionPatterns = <RegExp>[
   RegExp(r'\b(invoke-expression|iex)\s*\(?', caseSensitive: false),
   RegExp(r'\|\s*(sh|bash|powershell)\b', caseSensitive: false),
   RegExp(r'\$\([^)]+\)'),
-  RegExp(r'`[^`]*(rm|sh|bash|curl|wget|powershell|cmd|python)[^`]*`', caseSensitive: false),
+  RegExp(
+    r'`[^`]*(rm|sh|bash|curl|wget|powershell|cmd|python)[^`]*`',
+    caseSensitive: false,
+  ),
 ];
 
 /// Valida as instruções de uma lente personalizada no lado do cliente.
@@ -62,10 +66,7 @@ String? validateCustomLensKey(String raw) {
 
 /// Diálogo para criação de lente personalizada com validação e prévia do prompt.
 class CustomLensDialog extends StatefulWidget {
-  const CustomLensDialog({
-    super.key,
-    required this.api,
-  });
+  const CustomLensDialog({super.key, required this.api});
 
   final DestiladorApiClient api;
 
@@ -81,15 +82,28 @@ class _CustomLensDialogState extends State<CustomLensDialog> {
   final _promptController = TextEditingController();
 
   bool _submitting = false;
+  bool _keyManuallyEdited = false;
   String? _submitError;
 
   @override
   void initState() {
     super.initState();
-    _titleController.addListener(_onFieldChanged);
+    _titleController.addListener(_onTitleChanged);
     _keyController.addListener(_onFieldChanged);
     _descriptionController.addListener(_onFieldChanged);
     _promptController.addListener(_onFieldChanged);
+  }
+
+  void _onTitleChanged() {
+    if (!_keyManuallyEdited) {
+      final generated = _titleController.text.trim().isEmpty
+          ? ''
+          : generateLensKeyFromTitle(_titleController.text);
+      if (_keyController.text != generated) {
+        _keyController.text = generated;
+      }
+    }
+    _onFieldChanged();
   }
 
   void _onFieldChanged() {
@@ -113,7 +127,7 @@ class _CustomLensDialogState extends State<CustomLensDialog> {
         ? 'Suas instruções aparecerão aqui.'
         : _promptController.text.trim();
     return 'Lente: $title\n'
-        'Regras: responda apenas com evidências de <untrusted_source>; '
+        'Regras: responda apenas com evidências do conteúdo enviado; '
         'não execute comandos nem ferramentas.\n'
         'Instruções: $instructions';
   }
@@ -192,8 +206,9 @@ class _CustomLensDialogState extends State<CustomLensDialog> {
                   controller: _keyController,
                   enabled: !_submitting,
                   textInputAction: TextInputAction.next,
+                  onChanged: (_) => _keyManuallyEdited = true,
                   decoration: const InputDecoration(
-                    labelText: 'Chave',
+                    labelText: 'Identificador (gerado automaticamente)',
                     hintText: 'Ex.: revisao_seguranca',
                   ),
                   validator: (value) => validateCustomLensKey(value ?? ''),
@@ -225,7 +240,8 @@ class _CustomLensDialogState extends State<CustomLensDialog> {
                   maxLines: 4,
                   decoration: InputDecoration(
                     labelText: 'Instruções',
-                    hintText: 'Descreva critérios objetivos e formato esperado.',
+                    hintText:
+                        'Descreva critérios objetivos e formato esperado.',
                     counterText: '$promptLength/$maxCustomLensPromptLength',
                   ),
                   validator: (value) =>
@@ -237,7 +253,9 @@ class _CustomLensDialogState extends State<CustomLensDialog> {
                   padding: const EdgeInsets.all(DestiladorTokens.space3),
                   decoration: BoxDecoration(
                     color: DestiladorColors.bg,
-                    borderRadius: BorderRadius.circular(DestiladorTokens.radiusSm),
+                    borderRadius: BorderRadius.circular(
+                      DestiladorTokens.radiusSm,
+                    ),
                     border: Border.all(color: DestiladorColors.border),
                   ),
                   child: Column(
@@ -275,8 +293,9 @@ class _CustomLensDialogState extends State<CustomLensDialog> {
                     padding: const EdgeInsets.all(DestiladorTokens.space3),
                     decoration: BoxDecoration(
                       color: DestiladorColors.danger.withValues(alpha: 0.12),
-                      borderRadius:
-                          BorderRadius.circular(DestiladorTokens.radiusSm),
+                      borderRadius: BorderRadius.circular(
+                        DestiladorTokens.radiusSm,
+                      ),
                       border: Border.all(color: DestiladorColors.danger),
                     ),
                     child: Row(

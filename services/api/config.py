@@ -35,10 +35,6 @@ class ApiConfig:
         return self.data_dir / "destilador.db"
 
     @property
-    def blobs_dir(self) -> Path:
-        return self.data_dir / "blobs"
-
-    @property
     def backups_dir(self) -> Path:
         return self.data_dir / "backups"
 

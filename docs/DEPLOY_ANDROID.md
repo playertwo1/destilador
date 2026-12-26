@@ -74,7 +74,12 @@ Se qualquer uma estiver ausente (ou se o arquivo não existir / estiver dentro d
 
 ## 4. Comandos de empacotamento
 
+O script `scripts/package_android.ps1` resolve o binário do Flutter na ordem `-FlutterBin` → `$env:FLUTTER_BIN` → `flutter` no `PATH` e não grava caminhos da máquina local em `manifest.json`. Antes de empacotar, valide o alinhamento de versão entre Python e Flutter:
+
 ```powershell
+# Validar consistência de versões entre manifestos
+python scripts/check_versions.py
+
 # Apenas validar pré-requisitos (sem build Gradle)
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package_android.ps1 -CheckOnly
 
@@ -84,6 +89,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package_android.ps1 
 # Build release assinado (falha com exit 2 se variáveis/keystore ausentes)
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package_android.ps1 -Mode release
 ```
+
+Em CI, o workflow `.github/workflows/release.yml` (`workflow_dispatch`) decodifica o keystore apenas dentro do ambiente protegido `release` para um arquivo temporário fora do checkout, executa todas as validações da §15 (`keytool` e `apksigner`), remove o arquivo temporário em `if: always()`, gera atestação SLSA (`actions/attest-build-provenance`) e cria um Draft GitHub Release aguardando aprovação manual.
 
 Saídas em `dist/android/`:
 - `destilador-<version>-android-debug-smoke.apk` (modo `debug`) ou `destilador-<version>-android-release.apk` (modo `release`)

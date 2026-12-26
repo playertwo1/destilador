@@ -1038,7 +1038,7 @@ def test_m4_handle_ingesting_url_and_rss_uses_2gib_media_limit(
     mp3_bytes = _TECH_MP3.read_bytes()
     rss_xml = (
         b'<?xml version="1.0" encoding="UTF-8"?>'
-        b"<rss version=\"2.0\"><channel><title>Feed</title><item>"
+        b'<rss version="2.0"><channel><title>Feed</title><item>'
         b"<title>Ep 1</title>"
         b'<enclosure url="https://cdn.example.com/episodio.mp3" '
         b'length="1024" type="audio/mpeg" />'
@@ -1219,9 +1219,7 @@ def test_m5_consolidate_preserves_technical_symbols_and_antonyms(tmp_path: Path)
     assert res["valid_insights"] == 10
 
     with db.connect() as conn:
-        rows = conn.execute(
-            "SELECT claim FROM insights WHERE status = 'valid'"
-        ).fetchall()
+        rows = conn.execute("SELECT claim FROM insights WHERE status = 'valid'").fetchall()
     persisted_claims = {r["claim"] for r in rows}
     assert len(persisted_claims) == 10
     assert "C++" in persisted_claims

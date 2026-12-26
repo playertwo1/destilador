@@ -1,4 +1,4 @@
-﻿param(
+param(
     [ValidateSet("debug", "release")]
     [string]$Mode = "debug",
     [string]$OutDir = "dist/android",
@@ -18,16 +18,24 @@ $FlutterBat = if (-not [string]::IsNullOrWhiteSpace($FlutterBin)) {
 } elseif (-not [string]::IsNullOrWhiteSpace($env:FLUTTER_BIN)) {
     $env:FLUTTER_BIN
 } else {
-    "C:\Users\notefael\tools\flutter\bin\flutter.bat"
+    $flutterCmd = Get-Command flutter -ErrorAction SilentlyContinue
+    if ($flutterCmd) { $flutterCmd.Source } else { "" }
 }
 $ExpectedFlutterVersion = "3.47.9"
 
 function Get-AppVersion {
     param([string]$Path)
+    $DomainVersionPath = Join-Path $RepoRoot "packages\domain\version.py"
+    if (Test-Path $DomainVersionPath) {
+        $DomainContent = Get-Content -Path $DomainVersionPath -Raw -Encoding UTF8
+        if ($DomainContent -match 'APP_VERSION\s*=\s*"([^"]+)"') {
+            return $Matches[1]
+        }
+    }
     if (-not (Test-Path $Path)) {
         return "0.1.0"
     }
-    $match = Select-String -Path $Path -Pattern '^\s*version:\s*([0-9]+\.[0-9]+\.[0-9]+)' | Select-Object -First 1
+    $match = Select-String -Path $Path -Pattern '^\s*version:\s*([^\s+#]+)' | Select-Object -First 1
     if ($match -and $match.Matches.Count -gt 0) {
         return $match.Matches[0].Groups[1].Value
     }
@@ -347,7 +355,6 @@ $ManifestObj = [ordered]@{
     artifact = $TargetName
     bytes = $FileInfo.Length
     sha256 = $Hash
-    flutter_path = $FlutterBat
     flutter_version_expected = $ExpectedFlutterVersion
     built_at_utc = (Get-Date).ToUniversalTime().ToString("o")
 }

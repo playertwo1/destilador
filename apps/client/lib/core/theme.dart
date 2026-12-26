@@ -161,7 +161,10 @@ ThemeData buildDestiladorTheme() {
       border: inputBorder,
       enabledBorder: inputBorder,
       focusedBorder: inputBorder.copyWith(
-        borderSide: const BorderSide(color: DestiladorColors.action, width: 1.5),
+        borderSide: const BorderSide(
+          color: DestiladorColors.action,
+          width: 1.5,
+        ),
       ),
       errorBorder: inputBorder.copyWith(
         borderSide: const BorderSide(color: DestiladorColors.danger),

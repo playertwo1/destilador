@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends
@@ -63,7 +64,12 @@ class SearchRequestIn(BaseModel):
         return v
 
 
-def create_search_router(db: Database, blobs: BlobStore, auth_dep: Any) -> APIRouter:
+def create_search_router(
+    db: Database,
+    blobs: BlobStore,
+    auth_dep: Any,
+    exports_dir: Path | None = None,
+) -> APIRouter:
     """Cria o router autenticado para busca e purge completo de fontes."""
     router = APIRouter(dependencies=[Depends(auth_dep)])
 
@@ -104,6 +110,6 @@ def create_search_router(db: Database, blobs: BlobStore, auth_dep: Any) -> APIRo
 
     @router.post("/v1/sources/{source_id}/purge")
     def post_purge_source(source_id: str) -> dict[str, Any]:
-        return purge_deleted_source(db, blobs, source_id)
+        return purge_deleted_source(db, blobs, source_id, exports_dir=exports_dir)
 
     return router

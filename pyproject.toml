@@ -22,6 +22,7 @@ asr = [
 dev = [
     "pytest>=8.0",
     "ruff>=0.6.0",
+    "mypy>=1.11.0",
     "httpx>=0.27",
 ]
 
@@ -41,3 +42,11 @@ exclude = [".venv", "build", "dist", ".t3-swarm", "fonte", "visual"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+check_untyped_defs = false
+exclude = "^(\\.venv|build|dist|\\.t3-swarm|fonte|visual)/"

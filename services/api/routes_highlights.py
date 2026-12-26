@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 
 from packages.domain.errors import DestiladorError, ErrorCode
 from packages.domain.models import HighlightCreate, HighlightDeleteOut, HighlightOut
@@ -68,8 +69,7 @@ def create_highlights_router(
             )
         return {"id": highlight_id, "deleted": True}
 
-    @router.get("/v1/sources/{source_id}/media")
-    def stream_source_media(source_id: str) -> FileResponse:
+    def _resolve_retained_media(source_id: str) -> tuple[Path, str]:
         with db.connect() as conn:
             source_row = conn.execute(
                 "SELECT id FROM sources WHERE id = ? AND deleted_at IS NULL",
@@ -110,9 +110,25 @@ def create_highlights_router(
                 status_code=404,
             )
 
+        return media_path, str(asset_row["mime"])
+
+    @router.head("/v1/sources/{source_id}/media")
+    def head_source_media(source_id: str) -> Response:
+        media_path, mime = _resolve_retained_media(source_id)
+        return Response(
+            status_code=200,
+            headers={
+                "Content-Type": mime,
+                "Content-Length": str(media_path.stat().st_size),
+            },
+        )
+
+    @router.get("/v1/sources/{source_id}/media")
+    def stream_source_media(source_id: str) -> FileResponse:
+        media_path, mime = _resolve_retained_media(source_id)
         return FileResponse(
             path=media_path,
-            media_type=str(asset_row["mime"]),
+            media_type=mime,
         )
 
     return router

@@ -334,10 +334,7 @@ def test_batch_upload_requires_permission_and_auth_and_cap(tmp_path: Path) -> No
     )
     assert no_perm.status_code == 422
 
-    too_many = [
-        ("files", (f"f{i}.srt", _make_srt(i), "application/x-subrip"))
-        for i in range(51)
-    ]
+    too_many = [("files", (f"f{i}.srt", _make_srt(i), "application/x-subrip")) for i in range(51)]
     over_cap = real_client.post(
         "/v1/sources/upload/batch",
         headers=_headers(),
@@ -350,7 +347,9 @@ def test_batch_upload_requires_permission_and_auth_and_cap(tmp_path: Path) -> No
 def test_batch_url_and_rss_multi_episode_expansion_and_partial_errors(tmp_path: Path) -> None:
     feed_url = "https://podcast.example.com/feed.xml"
     xxe_feed_url = "https://evil.example.com/xxe.xml"
-    xxe_xml = b'<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><rss/>'
+    xxe_xml = (
+        b'<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><rss/>'
+    )
     client, _db, _blobs = _build_batch_test_app(
         tmp_path,
         rss_bodies={

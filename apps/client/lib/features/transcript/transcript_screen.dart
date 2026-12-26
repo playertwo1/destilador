@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -7,6 +8,7 @@ import '../../core/api_client_pr08.dart';
 import '../../core/models.dart';
 import '../../core/models_pr08.dart';
 import '../../core/theme.dart';
+import '../../core/ui_labels.dart';
 import 'transcript_media_controller.dart';
 
 /// Converte string `MM:SS` ou `HH:MM:SS` para milissegundos; retorna `null` se inválida.
@@ -17,7 +19,11 @@ int? _parseManualTimestampMs(String raw) {
   if (parts.length == 2) {
     final minutes = int.tryParse(parts[0]);
     final seconds = int.tryParse(parts[1]);
-    if (minutes == null || seconds == null || minutes < 0 || seconds < 0 || seconds >= 60) {
+    if (minutes == null ||
+        seconds == null ||
+        minutes < 0 ||
+        seconds < 0 ||
+        seconds >= 60) {
       return null;
     }
     return ((minutes * 60) + seconds) * 1000;
@@ -106,7 +112,10 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
   final Set<String> _busySegmentIds = <String>{};
   String? _highlightError;
 
-  Uint8List? _mediaBytes;
+  bool _mediaAvailable = false;
+  bool _downloadingMedia = false;
+  File? _downloadedMediaFile;
+  Uint8List? _fallbackMediaBytes;
   bool _isPlaying = false;
   bool _hasStartedMedia = false;
   double _playbackRate = 1.0;
@@ -146,10 +155,25 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
     if (_ownsMediaPlayer) {
       _mediaPlayer.dispose();
     }
+    final tempFile = _downloadedMediaFile;
+    _downloadedMediaFile = null;
+    if (tempFile != null) {
+      unawaited(_cleanupTempMediaFile(tempFile));
+    }
     _searchController.dispose();
     _seekController.dispose();
     _scrollController.dispose();
     super.dispose();
+  }
+
+  Future<void> _cleanupTempMediaFile(File file) async {
+    try {
+      if (await file.exists()) {
+        await file.delete();
+      }
+    } catch (_) {
+      // Limpeza best-effort do arquivo temporário de reprodução.
+    }
   }
 
   void _onMediaPositionChanged(Duration position) {
@@ -187,12 +211,26 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
 
   Future<void> _probeLocalMedia() async {
     try {
-      final bytes =
-          await widget.readingApi.fetchSourceMediaBytes(widget.sourceId);
-      if (!mounted || bytes == null || bytes.isEmpty) return;
-      setState(() {
-        _mediaBytes = Uint8List.fromList(bytes);
-      });
+      final available = await widget.readingApi.hasSourceMedia(widget.sourceId);
+      if (!mounted) return;
+      if (available) {
+        setState(() {
+          _mediaAvailable = true;
+        });
+        return;
+      }
+      // Compatibilidade com clientes fake de teste que só sobrescrevem
+      // fetchSourceMediaBytes e retornam false no default de hasSourceMedia.
+      if (widget.readingApi is! HttpDestiladorReadingApi) {
+        final bytes = await widget.readingApi.fetchSourceMediaBytes(
+          widget.sourceId,
+        );
+        if (!mounted || bytes == null || bytes.isEmpty) return;
+        setState(() {
+          _fallbackMediaBytes = Uint8List.fromList(bytes);
+          _mediaAvailable = true;
+        });
+      }
     } catch (_) {
       // Sem mídia local disponível: mantém modo transcrição puro.
     }
@@ -204,8 +242,9 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
       _error = null;
     });
     try {
-      final transcripts =
-          await widget.readingApi.listTranscripts(widget.sourceId);
+      final transcripts = await widget.readingApi.listTranscripts(
+        widget.sourceId,
+      );
       if (!mounted) return;
       if (transcripts.isEmpty) {
         setState(() {
@@ -216,15 +255,16 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
         return;
       }
       final trimmedQuery = query?.trim();
-      final effectiveQuery =
-          (trimmedQuery != null && trimmedQuery.isNotEmpty) ? trimmedQuery : null;
+      final effectiveQuery = (trimmedQuery != null && trimmedQuery.isNotEmpty)
+          ? trimmedQuery
+          : null;
       TranscriptInfo transcript =
           (effectiveQuery != null && _activeTranscript != null)
-              ? transcripts.firstWhere(
-                  (t) => t.id == _activeTranscript!.id,
-                  orElse: () => transcripts.first,
-                )
-              : transcripts.first;
+          ? transcripts.firstWhere(
+              (t) => t.id == _activeTranscript!.id,
+              orElse: () => transcripts.first,
+            )
+          : transcripts.first;
       List<SegmentItem> segments = await widget.readingApi.listSegments(
         transcript.id,
         q: effectiveQuery,
@@ -333,7 +373,9 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
     bool fallbackNearest = false,
   }) async {
     final maxMs = _maxTimelineMs();
-    final clampedMs = maxMs > 0 ? targetMs.clamp(0, maxMs) : (targetMs < 0 ? 0 : targetMs);
+    final clampedMs = maxMs > 0
+        ? targetMs.clamp(0, maxMs)
+        : (targetMs < 0 ? 0 : targetMs);
     SegmentItem? match;
     if (explicitSegmentId != null && explicitSegmentId.isNotEmpty) {
       for (final seg in _segments) {
@@ -358,7 +400,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
       }
     });
 
-    if (_mediaBytes != null && _hasStartedMedia) {
+    if (_mediaAvailable && _hasStartedMedia) {
       try {
         await _mediaPlayer.seek(Duration(milliseconds: clampedMs));
       } catch (_) {}
@@ -377,9 +419,8 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
   }
 
   void _skipByMs(int deltaMs) {
-    final currentMs = _activeStartMs ??
-        _parseManualTimestampMs(_seekController.text) ??
-        0;
+    final currentMs =
+        _activeStartMs ?? _parseManualTimestampMs(_seekController.text) ?? 0;
     _seekToMs(currentMs + deltaMs, fallbackNearest: true);
   }
 
@@ -392,8 +433,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
   }
 
   Future<void> _toggleMediaPlayback() async {
-    final bytes = _mediaBytes;
-    if (bytes == null) return;
+    if (!_mediaAvailable || _downloadingMedia) return;
     try {
       if (_isPlaying) {
         await _mediaPlayer.pause();
@@ -403,11 +443,68 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
         if (mounted) setState(() => _isPlaying = true);
       } else {
         final startMs = _activeStartMs ?? 0;
-        await _mediaPlayer.playBytes(
-          bytes,
-          position: Duration(milliseconds: startMs),
-          playbackRate: _playbackRate,
-        );
+        if (_downloadedMediaFile != null &&
+            await _downloadedMediaFile!.exists()) {
+          await _mediaPlayer.playFile(
+            _downloadedMediaFile!.path,
+            position: Duration(milliseconds: startMs),
+            playbackRate: _playbackRate,
+          );
+        } else if (_fallbackMediaBytes != null) {
+          await _mediaPlayer.playBytes(
+            _fallbackMediaBytes!,
+            position: Duration(milliseconds: startMs),
+            playbackRate: _playbackRate,
+          );
+        } else {
+          if (mounted) setState(() => _downloadingMedia = true);
+          final safeId = widget.sourceId.replaceAll(
+            RegExp(r'[^A-Za-z0-9_-]'),
+            '_',
+          );
+          final tempFile = File(
+            '${Directory.systemTemp.path}${Platform.pathSeparator}'
+            'destilador_media_$safeId.bin',
+          );
+          final downloaded = await widget.readingApi.downloadSourceMediaToFile(
+            widget.sourceId,
+            tempFile,
+          );
+          if (!mounted) {
+            if (downloaded != null) {
+              unawaited(_cleanupTempMediaFile(downloaded));
+            }
+            return;
+          }
+          setState(() => _downloadingMedia = false);
+          if (downloaded != null) {
+            _downloadedMediaFile = downloaded;
+            await _mediaPlayer.playFile(
+              downloaded.path,
+              position: Duration(milliseconds: startMs),
+              playbackRate: _playbackRate,
+            );
+          } else {
+            final bytes = await widget.readingApi.fetchSourceMediaBytes(
+              widget.sourceId,
+            );
+            if (!mounted || bytes == null || bytes.isEmpty) {
+              if (mounted) {
+                setState(() {
+                  _mediaAvailable = false;
+                  _seekMessage = 'Mídia não disponível para reprodução.';
+                });
+              }
+              return;
+            }
+            _fallbackMediaBytes = Uint8List.fromList(bytes);
+            await _mediaPlayer.playBytes(
+              _fallbackMediaBytes!,
+              position: Duration(milliseconds: startMs),
+              playbackRate: _playbackRate,
+            );
+          }
+        }
         if (mounted) {
           setState(() {
             _hasStartedMedia = true;
@@ -418,6 +515,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
     } catch (_) {
       if (!mounted) return;
       setState(() {
+        _downloadingMedia = false;
         _seekMessage = 'Reprodução de mídia indisponível neste ambiente.';
       });
     }
@@ -475,8 +573,9 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
       await widget.readingApi.deleteHighlight(highlight.id);
       if (!mounted) return;
       setState(() {
-        _highlights =
-            _highlights.where((h) => h.id != highlight.id).toList(growable: false);
+        _highlights = _highlights
+            .where((h) => h.id != highlight.id)
+            .toList(growable: false);
         _busySegmentIds.remove(highlight.segmentId);
       });
     } on ApiException catch (e) {
@@ -577,19 +676,16 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
               0,
             ),
             sliver: SliverList(
-              delegate: SliverChildBuilderDelegate(
-                (context, revIndex) {
-                  final segIndex = highlightedIndex - 1 - revIndex;
-                  final segment = _segments[segIndex];
-                  return Padding(
-                    padding: const EdgeInsets.only(
-                      bottom: DestiladorTokens.space2,
-                    ),
-                    child: _buildSegmentRow(segment, textTheme),
-                  );
-                },
-                childCount: highlightedIndex,
-              ),
+              delegate: SliverChildBuilderDelegate((context, revIndex) {
+                final segIndex = highlightedIndex - 1 - revIndex;
+                final segment = _segments[segIndex];
+                return Padding(
+                  padding: const EdgeInsets.only(
+                    bottom: DestiladorTokens.space2,
+                  ),
+                  child: _buildSegmentRow(segment, textTheme),
+                );
+              }, childCount: highlightedIndex),
             ),
           ),
           SliverPadding(
@@ -601,23 +697,20 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
               DestiladorTokens.space4,
             ),
             sliver: SliverList(
-              delegate: SliverChildBuilderDelegate(
-                (context, offset) {
-                  final segIndex = highlightedIndex + offset;
-                  final segment = _segments[segIndex];
-                  return Padding(
-                    padding: const EdgeInsets.only(
-                      bottom: DestiladorTokens.space2,
-                    ),
-                    child: _buildSegmentRow(
-                      segment,
-                      textTheme,
-                      anchorKey: offset == 0 ? _highlightedKey : null,
-                    ),
-                  );
-                },
-                childCount: _segments.length - highlightedIndex,
-              ),
+              delegate: SliverChildBuilderDelegate((context, offset) {
+                final segIndex = highlightedIndex + offset;
+                final segment = _segments[segIndex];
+                return Padding(
+                  padding: const EdgeInsets.only(
+                    bottom: DestiladorTokens.space2,
+                  ),
+                  child: _buildSegmentRow(
+                    segment,
+                    textTheme,
+                    anchorKey: offset == 0 ? _highlightedKey : null,
+                  ),
+                );
+              }, childCount: _segments.length - highlightedIndex),
             ),
           ),
         ],
@@ -646,7 +739,8 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
       );
     }
 
-    final isCompactHeight = MediaQuery.sizeOf(context).height < 520 ||
+    final isCompactHeight =
+        MediaQuery.sizeOf(context).height < 520 ||
         MediaQuery.textScalerOf(context).scale(16) > 26;
 
     return Scaffold(
@@ -682,8 +776,8 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
   }
 
   Widget _buildOriginAndSeekBar(TextTheme textTheme, String precision) {
-    final originText = (widget.canonicalUrl != null &&
-            widget.canonicalUrl!.trim().isNotEmpty)
+    final originText =
+        (widget.canonicalUrl != null && widget.canonicalUrl!.trim().isNotEmpty)
         ? widget.canonicalUrl!.trim()
         : 'Fonte local (use o tempo abaixo para localizar na mídia original)';
     return Card(
@@ -699,8 +793,10 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
               children: <Widget>[
                 Text('Origem e tempo manual', style: textTheme.titleMedium),
                 Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(8),
                     border: Border.all(color: DestiladorColors.action),
@@ -715,10 +811,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
               ],
             ),
             const SizedBox(height: DestiladorTokens.space1),
-            SelectableText(
-              originText,
-              style: textTheme.bodySmall,
-            ),
+            SelectableText(originText, style: textTheme.bodySmall),
             const SizedBox(height: DestiladorTokens.space3),
             TextField(
               controller: _seekController,
@@ -753,7 +846,16 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
                 ),
               ],
             ),
-            if (_mediaBytes != null) ...<Widget>[
+            if (_activeTranscript != null) ...<Widget>[
+              const SizedBox(height: DestiladorTokens.space1),
+              Text(
+                formatTranscriptMethodLabel(_activeTranscript!.method),
+                style: textTheme.bodySmall?.copyWith(
+                  color: DestiladorColors.textSecondary,
+                ),
+              ),
+            ],
+            if (_mediaAvailable) ...<Widget>[
               const SizedBox(height: DestiladorTokens.space3),
               Wrap(
                 key: const Key('transcript-media-controls'),
@@ -763,12 +865,25 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
                 children: <Widget>[
                   FilledButton.icon(
                     key: const Key('transcript-media-play-toggle'),
-                    onPressed: _toggleMediaPlayback,
-                    icon: Icon(
-                      _isPlaying ? Icons.pause : Icons.play_arrow,
-                      size: 18,
+                    onPressed: _downloadingMedia ? null : _toggleMediaPlayback,
+                    icon: _downloadingMedia
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: DestiladorColors.bg,
+                            ),
+                          )
+                        : Icon(
+                            _isPlaying ? Icons.pause : Icons.play_arrow,
+                            size: 18,
+                          ),
+                    label: Text(
+                      _downloadingMedia
+                          ? 'Carregando áudio…'
+                          : (_isPlaying ? 'Pausar' : 'Reproduzir'),
                     ),
-                    label: Text(_isPlaying ? 'Pausar' : 'Reproduzir'),
                   ),
                   for (final speed in _kPlaybackSpeeds)
                     ChoiceChip(
@@ -929,10 +1044,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
         decoration: BoxDecoration(
           color: bgColor,
           borderRadius: BorderRadius.circular(DestiladorTokens.radiusSm),
-          border: Border.all(
-            color: borderColor,
-            width: borderWidth,
-          ),
+          border: Border.all(color: borderColor, width: borderWidth),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -948,8 +1060,8 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
                     color: highlighted
                         ? DestiladorColors.action
                         : (isSaved
-                            ? DestiladorColors.warning
-                            : DestiladorColors.textSecondary),
+                              ? DestiladorColors.warning
+                              : DestiladorColors.textSecondary),
                     fontFeatures: DestiladorTokens.tabularFigures,
                   ),
                 ),
@@ -992,8 +1104,9 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
                   IconButton(
                     key: Key('highlight-note-${segment.id}'),
                     tooltip: 'Destacar com nota',
-                    onPressed:
-                        isBusy ? null : () => _openHighlightNoteDialog(segment),
+                    onPressed: isBusy
+                        ? null
+                        : () => _openHighlightNoteDialog(segment),
                     icon: const Icon(
                       Icons.note_add_outlined,
                       color: DestiladorColors.textSecondary,

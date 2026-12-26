@@ -273,9 +273,7 @@ def test_package_windows_skip_flutter_creates_verified_bundle_and_sums(tmp_path:
     assert manifest["file_count"] == len(manifest["files"])
 
     sums_lines = [
-        line.strip()
-        for line in sums_path.read_text(encoding="utf-8").splitlines()
-        if line.strip()
+        line.strip() for line in sums_path.read_text(encoding="utf-8").splitlines() if line.strip()
     ]
     assert len(sums_lines) == manifest["file_count"] + 1
 
