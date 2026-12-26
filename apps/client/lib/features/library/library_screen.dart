@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import '../../core/api_client.dart';
 import '../../core/models.dart';
 import '../../core/theme.dart';
+import '../../shared/destructive_confirm_dialog.dart';
+import '../../shared/inline_error_banner.dart';
 
 /// Tela 01 — Biblioteca do Destilador (`design.md` e §6).
 class LibraryScreen extends StatefulWidget {
@@ -43,9 +45,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
   String _selectedTag = '';
   bool _loading = true;
   String? _connectionError;
+  String? _groupsError;
+  String? _lensesError;
   bool _isUnauthorized = false;
   bool _activeJobVisible = false;
   String? _deletingId;
+  final Set<String> _organizingIds = <String>{};
 
   @override
   void initState() {
@@ -87,6 +92,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
   Future<void> _loadGroups() async {
     final groupsApi = _collectionsApi;
     if (groupsApi == null) return;
+    if (mounted && _groupsError != null) {
+      setState(() => _groupsError = null);
+    }
     try {
       final results = await Future.wait<Object>(<Future<Object>>[
         groupsApi.listCollections(),
@@ -96,9 +104,16 @@ class _LibraryScreenState extends State<LibraryScreen> {
       setState(() {
         _collections = results[0] as List<CollectionItem>;
         _tags = results[1] as List<TagItem>;
+        _groupsError = null;
       });
-    } catch (_) {
-      // Coleções e tags são opcionais; não bloqueia a listagem principal.
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _groupsError = e.message);
+    } catch (e) {
+      if (!mounted) return;
+      setState(
+        () => _groupsError = 'Não foi possível carregar coleções e tags: $e',
+      );
     }
   }
 
@@ -134,12 +149,22 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   Future<void> _loadLenses() async {
+    if (mounted && _lensesError != null) {
+      setState(() => _lensesError = null);
+    }
     try {
       final items = await widget.apiClient.listLenses();
       if (!mounted) return;
-      setState(() => _lenses = items);
-    } catch (_) {
-      // Lentes são opcionais para filtro; não bloqueia a listagem principal.
+      setState(() {
+        _lenses = items;
+        _lensesError = null;
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _lensesError = e.message);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _lensesError = 'Não foi possível carregar as lentes: $e');
     }
   }
 
@@ -210,7 +235,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   Future<void> _openOrganizeDialog(SourceItem source) async {
     final groupsApi = _collectionsApi;
-    if (groupsApi == null) return;
+    if (groupsApi == null || _organizingIds.contains(source.id)) return;
 
     await _loadGroups();
     if (!mounted) return;
@@ -231,8 +256,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
       ),
     );
 
-    if (saved != true || !mounted) return;
+    if (saved != true || !mounted || _organizingIds.contains(source.id)) return;
 
+    setState(() => _organizingIds.add(source.id));
     try {
       final toAttachCols = selectedCollectionIds.difference(
         initialCollectionIds,
@@ -270,44 +296,30 @@ class _LibraryScreenState extends State<LibraryScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Erro ao atualizar vínculos: ${e.message}')),
       );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Erro ao atualizar vínculos: $e')));
+    } finally {
+      if (mounted) {
+        setState(() => _organizingIds.remove(source.id));
+      }
     }
   }
 
   Future<void> _confirmAndDelete(SourceItem source) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Excluir fonte da biblioteca?'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(source.title, style: Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height: DestiladorTokens.space3),
-            const Text(
-              'Esta ação oculta a fonte imediatamente, remove índices e '
-              'arquivos derivados (transcrições e insights) e mantém blobs '
-              'compartilhados com outras fontes ativas.',
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Cancelar'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: DestiladorColors.danger,
-              foregroundColor: DestiladorColors.bg,
-            ),
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Excluir'),
-          ),
-        ],
-      ),
+    final confirmed = await showDestructiveConfirmDialog(
+      context,
+      title: 'Excluir fonte da biblioteca?',
+      itemLabel: source.title,
+      message:
+          'Esta ação oculta a fonte imediatamente, remove índices e '
+          'arquivos derivados (transcrições e insights) e mantém blobs '
+          'compartilhados com outras fontes ativas.',
+      confirmLabel: 'Excluir',
     );
-    if (confirmed != true || !mounted) return;
+    if (!confirmed || !mounted) return;
 
     setState(() => _deletingId = source.id);
     try {
@@ -415,6 +427,24 @@ class _LibraryScreenState extends State<LibraryScreen> {
             ),
             const SizedBox(height: DestiladorTokens.space3),
           ],
+          if (_connectionError == null && _groupsError != null) ...[
+            InlineErrorBanner(
+              key: const Key('library_groups_error_banner'),
+              message: _groupsError!,
+              onRetry: _loadGroups,
+              retryButtonKey: const Key('library_groups_retry_button'),
+            ),
+            const SizedBox(height: DestiladorTokens.space3),
+          ],
+          if (_connectionError == null && _lensesError != null) ...[
+            InlineErrorBanner(
+              key: const Key('library_lenses_error_banner'),
+              message: _lensesError!,
+              onRetry: _loadLenses,
+              retryButtonKey: const Key('library_lenses_retry_button'),
+            ),
+            const SizedBox(height: DestiladorTokens.space3),
+          ],
 
           TextField(
             key: const Key('library_search_field'),
@@ -491,6 +521,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   statusLabel: _statusLabel(item.status),
                   statusColor: _statusColor(item.status),
                   isDeleting: _deletingId == item.id,
+                  isOrganizing: _organizingIds.contains(item.id),
                   onTap: () => widget.onOpenSource(item),
                   onOrganize: _collectionsApi != null
                       ? () => _openOrganizeDialog(item)
@@ -900,6 +931,7 @@ class _SourceTile extends StatelessWidget {
     required this.statusLabel,
     required this.statusColor,
     required this.isDeleting,
+    required this.isOrganizing,
     required this.onTap,
     this.onOrganize,
     required this.onDelete,
@@ -909,6 +941,7 @@ class _SourceTile extends StatelessWidget {
   final String statusLabel;
   final Color statusColor;
   final bool isDeleting;
+  final bool isOrganizing;
   final VoidCallback onTap;
   final VoidCallback? onOrganize;
   final VoidCallback onDelete;
@@ -916,11 +949,12 @@ class _SourceTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    final isBusy = isDeleting || isOrganizing;
     return Material(
       color: DestiladorColors.surface,
       borderRadius: BorderRadius.circular(DestiladorTokens.radiusLg),
       child: InkWell(
-        onTap: isDeleting ? null : onTap,
+        onTap: isBusy ? null : onTap,
         borderRadius: BorderRadius.circular(DestiladorTokens.radiusLg),
         child: Container(
           decoration: BoxDecoration(
@@ -949,7 +983,7 @@ class _SourceTile extends StatelessWidget {
                   PopupMenuButton<String>(
                     key: Key('source_menu_${item.id}'),
                     tooltip: 'Mais opções',
-                    enabled: !isDeleting,
+                    enabled: !isBusy,
                     onSelected: (value) {
                       if (value == 'organize') onOrganize?.call();
                       if (value == 'delete') onDelete();
@@ -1034,6 +1068,29 @@ class _SourceTile extends StatelessWidget {
                         style: textTheme.labelSmall?.copyWith(
                           color: DestiladorColors.textSecondary,
                         ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+              if (isOrganizing) ...[
+                const SizedBox(height: DestiladorTokens.space2),
+                Row(
+                  key: Key('source_organizing_indicator_${item.id}'),
+                  children: [
+                    const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: DestiladorColors.action,
+                      ),
+                    ),
+                    const SizedBox(width: DestiladorTokens.space2),
+                    Text(
+                      'Atualizando vínculos…',
+                      style: textTheme.bodySmall?.copyWith(
+                        color: DestiladorColors.action,
                       ),
                     ),
                   ],
