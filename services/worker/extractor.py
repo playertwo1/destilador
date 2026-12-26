@@ -201,9 +201,7 @@ def _summarize_validation_error(exc: Exception) -> str:
                         parts.append(f"[{part}]")
                     else:
                         part_str = str(part)
-                        safe_part = (
-                            part_str if part_str in _KNOWN_OUTPUT_FIELDS else "campo_extra"
-                        )
+                        safe_part = part_str if part_str in _KNOWN_OUTPUT_FIELDS else "campo_extra"
                         parts.append(f".{safe_part}" if idx > 0 else safe_part)
                 locs.append("".join(parts))
             else:
@@ -246,12 +244,8 @@ def _call_with_heartbeat(
 
 def _build_repair_prompt(original_prompt: str, raw_output: str, error_detail: str) -> str:
     """Constrói pedido único de correção estrutural com saída anterior delimitada."""
-    snippet = _CLOSING_PREV_OUTPUT_TAG_RE.sub(
-        "[/untrusted_previous_output]", raw_output[:2000]
-    )
-    safe_error = _CLOSING_PREV_OUTPUT_TAG_RE.sub(
-        "[/untrusted_previous_output]", error_detail[:500]
-    )
+    snippet = _CLOSING_PREV_OUTPUT_TAG_RE.sub("[/untrusted_previous_output]", raw_output[:2000])
+    safe_error = _CLOSING_PREV_OUTPUT_TAG_RE.sub("[/untrusted_previous_output]", error_detail[:500])
     return (
         f"{original_prompt}\n\n"
         "CORREÇÃO ESTRUTURAL OBRIGATÓRIA (tentativa única):\n"
@@ -592,32 +586,6 @@ def _persist_insight_and_proof_in_conn(
             )
 
     return insight_id
-
-
-def _persist_insight_and_proof(
-    db: Database,
-    run_id: str,
-    source_id: str,
-    draft: Any,
-    is_valid: bool,
-    anchored_evidence: list[dict[str, Any]],
-) -> str:
-    """Persiste insight validado (com evidência + FTS) ou rejeitado (sem evidência/FTS)."""
-    with db.connect() as conn:
-        src_row = conn.execute(
-            "SELECT deleted_at FROM sources WHERE id = ?",
-            (source_id,),
-        ).fetchone()
-        source_active = src_row is not None and src_row["deleted_at"] is None
-        return _persist_insight_and_proof_in_conn(
-            conn,
-            run_id=run_id,
-            source_id=source_id,
-            draft=draft,
-            is_valid=is_valid,
-            anchored_evidence=anchored_evidence,
-            source_active=source_active,
-        )
 
 
 def extract_lenses_for_transcript(

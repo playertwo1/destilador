@@ -1,6 +1,75 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+/// Armazenamento seguro de token de sessão (Keystore/Credential Manager/injetável).
+abstract class TokenStore {
+  Future<String?> read();
+  Future<void> write(String? token);
+}
+
+/// Implementação em memória de [TokenStore] para testes.
+class MemoryTokenStore implements TokenStore {
+  MemoryTokenStore([this._token]);
+
+  String? _token;
+
+  @override
+  Future<String?> read() async => _token;
+
+  @override
+  Future<void> write(String? token) async {
+    final trimmed = token?.trim();
+    _token = (trimmed == null || trimmed.isEmpty) ? null : trimmed;
+  }
+}
+
+/// Implementação de [TokenStore] apoiada no keystore seguro do sistema operacional.
+class FlutterSecureStorageTokenStore implements TokenStore {
+  FlutterSecureStorageTokenStore({
+    FlutterSecureStorage? storage,
+    this.key = 'destilador_session_token',
+  }) : _storage = storage ?? const FlutterSecureStorage();
+
+  final FlutterSecureStorage _storage;
+  final String key;
+
+  @override
+  Future<String?> read() async {
+    try {
+      final value = await _storage.read(key: key);
+      final trimmed = value?.trim();
+      return (trimmed == null || trimmed.isEmpty) ? null : trimmed;
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<void> write(String? token) async {
+    try {
+      final trimmed = token?.trim();
+      if (trimmed == null || trimmed.isEmpty) {
+        await _storage.delete(key: key);
+      } else {
+        await _storage.write(key: key, value: trimmed);
+      }
+    } on MissingPluginException {
+      // Ambiente headless/testes sem canal nativo de keystore.
+    } on PlatformException {
+      // Ignora indisponibilidade temporária do keystore.
+    } catch (_) {
+      // Fallback seguro sem gravar segredos em texto puro.
+    }
+  }
+}
+
 /// Persistência leve de estado do cliente (`active_job_id`, `base_url` e token).
 abstract class ClientStateStore {
   Future<String?> loadActiveJobId();
@@ -15,13 +84,10 @@ abstract class ClientStateStore {
 
 /// Implementação em memória para testes e sessões efêmeras.
 class MemoryClientStateStore implements ClientStateStore {
-  MemoryClientStateStore({
-    String? activeJobId,
-    String? baseUrl,
-    String? token,
-  })  : _activeJobId = activeJobId, // ignore: prefer_initializing_formals
-        _baseUrl = baseUrl, // ignore: prefer_initializing_formals
-        _token = token; // ignore: prefer_initializing_formals
+  MemoryClientStateStore({String? activeJobId, String? baseUrl, String? token})
+    : _activeJobId = activeJobId, // ignore: prefer_initializing_formals
+      _baseUrl = baseUrl, // ignore: prefer_initializing_formals
+      _token = token; // ignore: prefer_initializing_formals
 
   String? _activeJobId;
   String? _baseUrl;
@@ -54,20 +120,22 @@ class MemoryClientStateStore implements ClientStateStore {
 
 /// Persistência JSON local fora do repositório.
 ///
-/// Grava `active_job_id` e `base_url` em disco; o token permanece apenas em
-/// memória para evitar gravar segredos em texto puro.
+/// Grava `active_job_id` e `base_url` em disco; o token é mantido no
+/// [TokenStore] seguro do sistema operacional (nunca gravado em
+/// `client_state.json`).
 class FileClientStateStore implements ClientStateStore {
   FileClientStateStore({
     File? file,
-    File? bootstrapTokenFile,
-    Map<String, String>? environment,
-  })  : _file = file ?? _defaultStateFile(),
-        _bootstrapTokenFile = bootstrapTokenFile, // ignore: prefer_initializing_formals
-        _environment = environment; // ignore: prefer_initializing_formals
+    this._bootstrapTokenFile,
+    this._environment,
+    TokenStore? tokenStore,
+  }) : _file = file ?? _defaultStateFile(),
+       _tokenStore = tokenStore ?? FlutterSecureStorageTokenStore();
 
   final File _file;
   final File? _bootstrapTokenFile;
   final Map<String, String>? _environment;
+  final TokenStore _tokenStore;
   String? _sessionToken;
 
   static File _defaultStateFile() {
@@ -75,9 +143,11 @@ class FileClientStateStore implements ClientStateStore {
     final baseDir = Platform.isWindows
         ? (env['LOCALAPPDATA'] ?? env['APPDATA'] ?? Directory.systemTemp.path)
         : (env['XDG_STATE_HOME'] ??
-            '${env['HOME'] ?? Directory.systemTemp.path}/.local/state');
-    return File('$baseDir${Platform.pathSeparator}destilador'
-        '${Platform.pathSeparator}client_state.json');
+              '${env['HOME'] ?? Directory.systemTemp.path}/.local/state');
+    return File(
+      '$baseDir${Platform.pathSeparator}destilador'
+      '${Platform.pathSeparator}client_state.json',
+    );
   }
 
   Future<Map<String, dynamic>> _readMap() async {
@@ -141,6 +211,11 @@ class FileClientStateStore implements ClientStateStore {
     if (_sessionToken != null && _sessionToken!.isNotEmpty) {
       return _sessionToken;
     }
+    final stored = (await _tokenStore.read())?.trim();
+    if (stored != null && stored.isNotEmpty) {
+      _sessionToken = stored;
+      return _sessionToken;
+    }
     final env = _environment ?? Platform.environment;
     final envToken = env['DESTILADOR_BOOTSTRAP_TOKEN']?.trim();
     if (envToken != null && envToken.isNotEmpty) {
@@ -179,5 +254,6 @@ class FileClientStateStore implements ClientStateStore {
     _sessionToken = (token == null || token.trim().isEmpty)
         ? null
         : token.trim();
+    await _tokenStore.write(_sessionToken);
   }
 }

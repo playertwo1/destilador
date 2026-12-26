@@ -6,12 +6,10 @@ import '../../core/api_client_pr08.dart';
 import '../../core/models.dart';
 import '../../core/models_pr08.dart';
 import '../../core/theme.dart';
+import '../../shared/inline_error_banner.dart';
 
 class _QaTurn {
-  const _QaTurn({
-    required this.question,
-    required this.response,
-  });
+  const _QaTurn({required this.question, required this.response});
 
   final String question;
   final QaResponse response;
@@ -34,7 +32,8 @@ class QaScreen extends StatefulWidget {
     String? segmentId,
     int startMs,
     int endMs,
-  ) onOpenReference;
+  )
+  onOpenReference;
 
   @override
   State<QaScreen> createState() => _QaScreenState();
@@ -42,6 +41,7 @@ class QaScreen extends StatefulWidget {
 
 class _QaScreenState extends State<QaScreen> {
   final TextEditingController _questionController = TextEditingController();
+  final ScrollController _scrollController = ScrollController();
 
   List<SourceItem> _sources = const <SourceItem>[];
   List<CollectionItem> _collections = const <CollectionItem>[];
@@ -53,7 +53,9 @@ class _QaScreenState extends State<QaScreen> {
 
   String? _sessionId;
   bool _loadingSources = true;
+  String? _sourcesError;
   bool _sending = false;
+  String? _pendingQuestion;
   String? _error;
 
   @override
@@ -65,10 +67,28 @@ class _QaScreenState extends State<QaScreen> {
   @override
   void dispose() {
     _questionController.dispose();
+    _scrollController.dispose();
     super.dispose();
   }
 
+  void _scrollToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollController.hasClients) return;
+      _scrollController.animateTo(
+        _scrollController.position.maxScrollExtent,
+        duration: const Duration(milliseconds: 200),
+        curve: Curves.easeOut,
+      );
+    });
+  }
+
   Future<void> _loadSources() async {
+    if (mounted) {
+      setState(() {
+        _loadingSources = true;
+        _sourcesError = null;
+      });
+    }
     try {
       final futures = <Future<Object>>[
         widget.apiClient.listSources(),
@@ -85,11 +105,21 @@ class _QaScreenState extends State<QaScreen> {
           _collections = results[1] as List<CollectionItem>;
           _tags = results[2] as List<TagItem>;
         }
+        _sourcesError = null;
         _loadingSources = false;
       });
-    } catch (_) {
+    } on ApiException catch (e) {
       if (!mounted) return;
-      setState(() => _loadingSources = false);
+      setState(() {
+        _sourcesError = e.message;
+        _loadingSources = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _sourcesError = 'Não foi possível carregar o escopo de fontes: $e';
+        _loadingSources = false;
+      });
     }
   }
 
@@ -132,7 +162,8 @@ class _QaScreenState extends State<QaScreen> {
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) {
-          final isAll = tempCollectionId == null &&
+          final isAll =
+              tempCollectionId == null &&
               tempTags.isEmpty &&
               tempSources.isEmpty;
           return AlertDialog(
@@ -243,6 +274,24 @@ class _QaScreenState extends State<QaScreen> {
                         padding: EdgeInsets.all(16),
                         child: Center(child: CircularProgressIndicator()),
                       )
+                    else if (_sourcesError != null)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        child: InlineErrorBanner(
+                          key: const Key('qa_scope_sources_error_banner'),
+                          message: _sourcesError!,
+                          retryButtonKey: const Key(
+                            'qa_scope_sources_retry_button',
+                          ),
+                          onRetry: () async {
+                            setDialogState(() {});
+                            await _loadSources();
+                            if (context.mounted) {
+                              setDialogState(() {});
+                            }
+                          },
+                        ),
+                      )
                     else if (_sources.isEmpty)
                       const Padding(
                         padding: EdgeInsets.all(12),
@@ -303,8 +352,10 @@ class _QaScreenState extends State<QaScreen> {
 
     setState(() {
       _sending = true;
+      _pendingQuestion = question;
       _error = null;
     });
+    _scrollToBottom();
 
     try {
       final res = await widget.readingApi.askQa(
@@ -323,18 +374,22 @@ class _QaScreenState extends State<QaScreen> {
         _sessionId = res.sessionId.isNotEmpty ? res.sessionId : _sessionId;
         _history.add(_QaTurn(question: question, response: res));
         _questionController.clear();
+        _pendingQuestion = null;
         _sending = false;
       });
+      _scrollToBottom();
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() {
         _error = e.message;
+        _pendingQuestion = null;
         _sending = false;
       });
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _error = 'Erro ao consultar biblioteca: $e';
+        _pendingQuestion = null;
         _sending = false;
       });
     }
@@ -378,6 +433,7 @@ class _QaScreenState extends State<QaScreen> {
       children: [
         Expanded(
           child: ListView(
+            controller: _scrollController,
             padding: const EdgeInsets.all(DestiladorTokens.space4),
             children: [
               Text('Consulta citada', style: textTheme.headlineMedium),
@@ -388,7 +444,9 @@ class _QaScreenState extends State<QaScreen> {
                 padding: const EdgeInsets.all(DestiladorTokens.space3),
                 decoration: BoxDecoration(
                   color: DestiladorColors.surface,
-                  borderRadius: BorderRadius.circular(DestiladorTokens.radiusSm),
+                  borderRadius: BorderRadius.circular(
+                    DestiladorTokens.radiusSm,
+                  ),
                   border: Border.all(color: DestiladorColors.border),
                 ),
                 child: Wrap(
@@ -423,33 +481,31 @@ class _QaScreenState extends State<QaScreen> {
                 ),
               ),
               const SizedBox(height: DestiladorTokens.space4),
-              if (_error != null) ...[
-                Container(
-                  key: const Key('qa_error_banner'),
-                  padding: const EdgeInsets.all(DestiladorTokens.space3),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF2D1E1E),
-                    borderRadius:
-                        BorderRadius.circular(DestiladorTokens.radiusSm),
-                    border: Border.all(color: DestiladorColors.danger),
-                  ),
-                  child: Text(
-                    _error!,
-                    style: textTheme.bodyMedium?.copyWith(
-                      color: DestiladorColors.danger,
-                    ),
-                  ),
+              if (_sourcesError != null) ...[
+                InlineErrorBanner(
+                  key: const Key('qa_sources_error_banner'),
+                  message: _sourcesError!,
+                  onRetry: _loadSources,
+                  retryButtonKey: const Key('qa_sources_retry_button'),
                 ),
                 const SizedBox(height: DestiladorTokens.space3),
               ],
-              if (_history.isEmpty)
+              if (_error != null) ...[
+                InlineErrorBanner(
+                  key: const Key('qa_error_banner'),
+                  message: _error!,
+                ),
+                const SizedBox(height: DestiladorTokens.space3),
+              ],
+              if (_history.isEmpty && _pendingQuestion == null)
                 Container(
                   key: const Key('qa_empty_state'),
                   padding: const EdgeInsets.all(DestiladorTokens.space6),
                   decoration: BoxDecoration(
                     color: DestiladorColors.surface,
-                    borderRadius:
-                        BorderRadius.circular(DestiladorTokens.radiusLg),
+                    borderRadius: BorderRadius.circular(
+                      DestiladorTokens.radiusLg,
+                    ),
                     border: Border.all(color: DestiladorColors.border),
                   ),
                   child: Column(
@@ -481,16 +537,19 @@ class _QaScreenState extends State<QaScreen> {
                   final turn = _history[index];
                   final isInsufficient =
                       turn.response.status.toLowerCase() ==
-                          'insufficient_evidence';
+                      'insufficient_evidence';
                   return Padding(
-                    padding:
-                        const EdgeInsets.only(bottom: DestiladorTokens.space4),
+                    padding: const EdgeInsets.only(
+                      bottom: DestiladorTokens.space4,
+                    ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         // Pergunta do usuário
                         Container(
-                          padding: const EdgeInsets.all(DestiladorTokens.space3),
+                          padding: const EdgeInsets.all(
+                            DestiladorTokens.space3,
+                          ),
                           decoration: BoxDecoration(
                             color: const Color(0xFF1A2D21),
                             borderRadius: BorderRadius.circular(
@@ -522,6 +581,65 @@ class _QaScreenState extends State<QaScreen> {
                     ),
                   );
                 }),
+              if (_pendingQuestion != null)
+                Padding(
+                  padding: const EdgeInsets.only(
+                    bottom: DestiladorTokens.space4,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Container(
+                        key: const Key('qa_pending_question'),
+                        padding: const EdgeInsets.all(DestiladorTokens.space3),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF1A2D21),
+                          borderRadius: BorderRadius.circular(
+                            DestiladorTokens.radiusSm,
+                          ),
+                          border: Border.all(color: DestiladorColors.border),
+                        ),
+                        child: Text(
+                          _pendingQuestion!,
+                          style: textTheme.bodyLarge,
+                        ),
+                      ),
+                      const SizedBox(height: DestiladorTokens.space2),
+                      Container(
+                        key: const Key('qa_pending_progress'),
+                        padding: const EdgeInsets.all(DestiladorTokens.space4),
+                        decoration: BoxDecoration(
+                          color: DestiladorColors.surface,
+                          borderRadius: BorderRadius.circular(
+                            DestiladorTokens.radiusLg,
+                          ),
+                          border: Border.all(color: DestiladorColors.border),
+                        ),
+                        child: Row(
+                          children: [
+                            const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: DestiladorColors.action,
+                              ),
+                            ),
+                            const SizedBox(width: DestiladorTokens.space3),
+                            Expanded(
+                              child: Text(
+                                'Buscando evidências no escopo selecionado…',
+                                style: textTheme.bodyMedium?.copyWith(
+                                  color: DestiladorColors.textSecondary,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
             ],
           ),
         ),
@@ -530,9 +648,7 @@ class _QaScreenState extends State<QaScreen> {
           padding: const EdgeInsets.all(DestiladorTokens.space3),
           decoration: const BoxDecoration(
             color: DestiladorColors.bg,
-            border: Border(
-              top: BorderSide(color: DestiladorColors.border),
-            ),
+            border: Border(top: BorderSide(color: DestiladorColors.border)),
           ),
           child: SafeArea(
             top: false,
@@ -578,10 +694,7 @@ class _QaScreenState extends State<QaScreen> {
 }
 
 class _InsufficientEvidenceCard extends StatelessWidget {
-  const _InsufficientEvidenceCard({
-    super.key,
-    required this.answer,
-  });
+  const _InsufficientEvidenceCard({super.key, required this.answer});
 
   final String answer;
 
@@ -603,10 +716,7 @@ class _InsufficientEvidenceCard extends StatelessWidget {
             runSpacing: DestiladorTokens.space1,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              const Icon(
-                Icons.info_outline,
-                color: DestiladorColors.warning,
-              ),
+              const Icon(Icons.info_outline, color: DestiladorColors.warning),
               Text(
                 'Evidência insuficiente',
                 style: textTheme.titleMedium?.copyWith(
@@ -649,7 +759,8 @@ class _AnsweredCard extends StatelessWidget {
     String? segmentId,
     int startMs,
     int endMs,
-  ) onOpenReference;
+  )
+  onOpenReference;
 
   @override
   Widget build(BuildContext context) {
@@ -681,12 +792,14 @@ class _AnsweredCard extends StatelessWidget {
                 padding: const EdgeInsets.only(bottom: DestiladorTokens.space2),
                 child: Material(
                   color: const Color(0xFF16201A),
-                  borderRadius:
-                      BorderRadius.circular(DestiladorTokens.radiusSm),
+                  borderRadius: BorderRadius.circular(
+                    DestiladorTokens.radiusSm,
+                  ),
                   child: InkWell(
                     key: Key('qa_ref_${ref.segmentId}_$i'),
-                    borderRadius:
-                        BorderRadius.circular(DestiladorTokens.radiusSm),
+                    borderRadius: BorderRadius.circular(
+                      DestiladorTokens.radiusSm,
+                    ),
                     onTap: () => onOpenReference(
                       ref.sourceId,
                       ref.sourceTitle,
@@ -700,8 +813,9 @@ class _AnsweredCard extends StatelessWidget {
                       ),
                       padding: const EdgeInsets.all(DestiladorTokens.space3),
                       decoration: BoxDecoration(
-                        borderRadius:
-                            BorderRadius.circular(DestiladorTokens.radiusSm),
+                        borderRadius: BorderRadius.circular(
+                          DestiladorTokens.radiusSm,
+                        ),
                         border: Border.all(color: DestiladorColors.border),
                       ),
                       child: Text(

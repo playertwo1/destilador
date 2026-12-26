@@ -272,9 +272,7 @@ def test_ac06_fabricated_and_foreign_evidence_are_rejected_and_excluded(tmp_path
     assert r_default.json()["relevance_map"] == []
 
     # include_rejected=true expõe para auditoria
-    r_inc = client.get(
-        f"/v1/sources/{source_id}/insights?include_rejected=true", headers=headers
-    )
+    r_inc = client.get(f"/v1/sources/{source_id}/insights?include_rejected=true", headers=headers)
     assert r_inc.status_code == 200
     assert len(r_inc.json()["items"]) == 1
     assert r_inc.json()["items"][0]["status"] == "rejected"
@@ -445,9 +443,7 @@ def test_ac23_budget_exceeded_aborts_second_lens_preserving_first(tmp_path: Path
         return httpx.Response(
             200,
             json={
-                "choices": [
-                    {"message": {"content": json.dumps(out.model_dump(mode="json"))}}
-                ],
+                "choices": [{"message": {"content": json.dumps(out.model_dump(mode="json"))}}],
                 "usage": {"prompt_tokens": 50, "completion_tokens": 30},
             },
         )
@@ -507,9 +503,7 @@ def test_insights_api_filters_relevance_map_and_detail_notes(tmp_path: Path) -> 
     assert payload["relevance_map"][0]["insight_count"] == 4
 
     # Filtro por type/kind
-    r_kind = client.get(
-        f"/v1/sources/{source_id}/insights?type=prerequisite", headers=headers
-    )
+    r_kind = client.get(f"/v1/sources/{source_id}/insights?type=prerequisite", headers=headers)
     assert r_kind.status_code == 200
     assert len(r_kind.json()["items"]) == 1
     assert r_kind.json()["items"][0]["kind"] == "prerequisite"

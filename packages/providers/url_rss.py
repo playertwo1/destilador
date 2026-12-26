@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
+import os
 import re
 import socket
+import tempfile
+import time
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
@@ -54,6 +59,31 @@ def _default_resolve(hostname: str) -> list[str]:
         if sockaddr and sockaddr[0] not in ips:
             ips.append(str(sockaddr[0]))
     return ips
+
+
+def make_cached_resolver(resolver: ResolverFn | None = None) -> ResolverFn:
+    """Cria um resolver DNS com cache por requisição (memoiza IPs e erros por host)."""
+    base_resolver = resolver or _default_resolve
+    cache: dict[str, tuple[list[str] | None, Exception | None]] = {}
+
+    def _cached(hostname: str) -> list[str]:
+        key = hostname.lower().strip().rstrip(".")
+        if key in cache:
+            ips, err = cache[key]
+            if err is not None:
+                raise err
+            assert ips is not None
+            return list(ips)
+        try:
+            resolved = base_resolver(hostname)
+        except Exception as exc:
+            cache[key] = (None, exc)
+            raise
+        copied = list(resolved)
+        cache[key] = (copied, None)
+        return list(copied)
+
+    return _cached
 
 
 def _is_forbidden_ip(raw_ip: str) -> bool:
@@ -274,6 +304,9 @@ def _default_fetcher(
             return response.status_code, headers, bytes(buffer)
 
 
+_ORIG_DEFAULT_FETCHER = _default_fetcher
+
+
 def _raise_for_http_error(status_code: int) -> None:
     if status_code < 400:
         return
@@ -369,6 +402,167 @@ def safe_fetch_with_redirects(
         return current_url, body, headers
 
 
+def safe_stream_to_tempfile(
+    url: str,
+    fetcher: FetcherFn | None = None,
+    resolver: ResolverFn | None = None,
+    max_redirects: int = 3,
+    max_bytes: int = 5 * 1024 * 1024,
+    timeout_s: float = 60.0,
+    temp_dir: Path | None = None,
+    head_bytes: int = 512,
+    heartbeat_cb: Callable[[], Any] | None = None,
+    heartbeat_interval_s: float = 5.0,
+) -> tuple[str, Path, str, int, bytes, dict[str, str]]:
+    """Executa GET seguro em streaming para arquivo temporário (O(1) RAM).
+
+    Valida DNS/IP na URL inicial e em cada redirect com IP fixado e SNI.
+    Retorna `(final_url, temp_path, sha256_hex, total_bytes, head_sample, headers)`.
+    """
+    current_url, resolved_ips = _resolve_and_validate_url(url, resolver=resolver)
+    redirects = 0
+
+    while True:
+        effective_fetcher = fetcher
+        if effective_fetcher is None and _default_fetcher is not _ORIG_DEFAULT_FETCHER:
+            pinned = resolved_ips[0] if resolved_ips else None
+
+            def _patched_fetcher(u: str, t: float, m: int, _p: str | None = pinned) -> Any:
+                return _default_fetcher(u, t, m, pinned_ip=_p)
+
+            effective_fetcher = _patched_fetcher
+
+        if effective_fetcher is not None:
+            status_code, raw_headers, body = effective_fetcher(current_url, timeout_s, max_bytes)
+            headers = {str(k).lower(): str(v) for k, v in (raw_headers or {}).items()}
+            if status_code in _REDIRECT_STATUS_CODES:
+                if redirects >= max_redirects:
+                    raise DestiladorError(
+                        ErrorCode.FORBIDDEN,
+                        "Número máximo de redirecionamentos excedido.",
+                        status_code=403,
+                    )
+                location = headers.get("location")
+                if not location:
+                    raise DestiladorError(
+                        ErrorCode.VALIDATION_ERROR,
+                        "Resposta de redirecionamento sem cabeçalho Location.",
+                        status_code=422,
+                    )
+                next_url = urljoin(current_url, location.strip())
+                current_url, resolved_ips = _resolve_and_validate_url(next_url, resolver=resolver)
+                redirects += 1
+                continue
+
+            _raise_for_http_error(status_code)
+            if len(body) > max_bytes:
+                raise DestiladorError(
+                    ErrorCode.PAYLOAD_TOO_LARGE,
+                    f"Resposta excede o limite máximo de {max_bytes} bytes.",
+                    status_code=413,
+                )
+            tmp_path: Path | None = None
+            try:
+                if temp_dir is not None:
+                    Path(temp_dir).mkdir(parents=True, exist_ok=True)
+                with tempfile.NamedTemporaryFile(dir=temp_dir, delete=False) as fh:
+                    tmp_path = Path(fh.name)
+                    fh.write(body)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                digest = hashlib.sha256(body).hexdigest()
+                return current_url, tmp_path, digest, len(body), body[:head_bytes], headers
+            except Exception:
+                if tmp_path is not None and tmp_path.exists():
+                    tmp_path.unlink(missing_ok=True)
+                raise
+
+        parsed = urlsplit(current_url)
+        hostname = (parsed.hostname or "").lower().rstrip(".")
+        port = parsed.port
+        request_url = current_url
+        headers_out: dict[str, str] = {}
+        extensions: dict[str, Any] = {}
+        pinned_ip = resolved_ips[0] if resolved_ips else None
+
+        if pinned_ip:
+            pinned_netloc = _normalize_host_for_url(pinned_ip, port)
+            request_url = urlunsplit(
+                (parsed.scheme, pinned_netloc, parsed.path or "/", parsed.query, "")
+            )
+            headers_out["Host"] = parsed.netloc
+            if hostname:
+                extensions["sni_hostname"] = hostname
+
+        tmp_path = None
+        try:
+            with httpx.Client(follow_redirects=False, timeout=timeout_s, trust_env=False) as client:
+                with client.stream(
+                    "GET", request_url, headers=headers_out, extensions=extensions
+                ) as response:
+                    headers = {k.lower(): v for k, v in response.headers.items()}
+                    if response.status_code in _REDIRECT_STATUS_CODES:
+                        if redirects >= max_redirects:
+                            raise DestiladorError(
+                                ErrorCode.FORBIDDEN,
+                                "Número máximo de redirecionamentos excedido.",
+                                status_code=403,
+                            )
+                        location = headers.get("location")
+                        if not location:
+                            raise DestiladorError(
+                                ErrorCode.VALIDATION_ERROR,
+                                "Resposta de redirecionamento sem cabeçalho Location.",
+                                status_code=422,
+                            )
+                        next_url = urljoin(current_url, location.strip())
+                        current_url, resolved_ips = _resolve_and_validate_url(
+                            next_url, resolver=resolver
+                        )
+                        redirects += 1
+                        continue
+
+                    _raise_for_http_error(response.status_code)
+
+                    if temp_dir is not None:
+                        Path(temp_dir).mkdir(parents=True, exist_ok=True)
+                    hasher = hashlib.sha256()
+                    head = bytearray()
+                    total = 0
+                    last_hb = time.monotonic()
+
+                    with tempfile.NamedTemporaryFile(dir=temp_dir, delete=False) as fh:
+                        tmp_path = Path(fh.name)
+                        for chunk in response.iter_bytes():
+                            if not chunk:
+                                continue
+                            total += len(chunk)
+                            if total > max_bytes:
+                                raise DestiladorError(
+                                    ErrorCode.PAYLOAD_TOO_LARGE,
+                                    f"Resposta excede o limite máximo de {max_bytes} bytes.",
+                                    status_code=413,
+                                )
+                            if len(head) < head_bytes:
+                                head.extend(chunk[: head_bytes - len(head)])
+                            hasher.update(chunk)
+                            fh.write(chunk)
+                            if heartbeat_cb is not None:
+                                now = time.monotonic()
+                                if now - last_hb >= heartbeat_interval_s:
+                                    heartbeat_cb()
+                                    last_hb = now
+                        fh.flush()
+                        os.fsync(fh.fileno())
+
+                    assert tmp_path is not None
+                    return current_url, tmp_path, hasher.hexdigest(), total, bytes(head), headers
+        except Exception:
+            if tmp_path is not None and tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
+            raise
+
+
 class SupportedUrlAdapter:
     """Allowlist de adaptadores autorizados para mídia direta e feeds RSS/Atom."""
 
@@ -456,6 +650,7 @@ def _parse_duration_ms(raw: str | None) -> int | None:
 def parse_rss_enclosures(
     xml_bytes: bytes,
     resolver: ResolverFn | None = None,
+    max_episodes: int | None = None,
 ) -> list[dict[str, Any]]:
     """Extrai episódios RSS/Atom com enclosures validados contra SSRF e XXE."""
     if not xml_bytes or not xml_bytes.strip():
@@ -500,9 +695,12 @@ def parse_rss_enclosures(
             status_code=422,
         ) from exc
 
+    cached_resolver = make_cached_resolver(resolver)
     episodes: list[dict[str, Any]] = []
 
     for elem in root.iter():
+        if max_episodes is not None and len(episodes) >= max_episodes:
+            break
         tag = _local_tag(elem.tag)
         if tag == "item":
             enclosure = None
@@ -515,7 +713,7 @@ def parse_rss_enclosures(
             raw_url = enclosure.attrib.get("url", "").strip()
             if not raw_url:
                 continue
-            safe_url = validate_safe_public_url(raw_url, resolver=resolver)
+            safe_url = validate_safe_public_url(raw_url, resolver=cached_resolver)
             episodes.append(
                 {
                     "title": _child_text(elem, "title") or "Episódio sem título",
@@ -539,7 +737,7 @@ def parse_rss_enclosures(
             raw_url = enclosure_link.attrib.get("href", "").strip()
             if not raw_url:
                 continue
-            safe_url = validate_safe_public_url(raw_url, resolver=resolver)
+            safe_url = validate_safe_public_url(raw_url, resolver=cached_resolver)
             episodes.append(
                 {
                     "title": _child_text(elem, "title") or "Episódio sem título",

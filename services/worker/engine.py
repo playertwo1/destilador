@@ -66,7 +66,7 @@ class WorkerEngine:
             shutil.rmtree(target, ignore_errors=True)
 
     def _is_canceled(self, job_id: str) -> bool:
-        current = self.jobs.get_job(job_id)
+        current = self.jobs.get_job_status(job_id)
         return current is None or current["state"] == "canceled"
 
     def _has_valid_transcript(self, source_id: str) -> bool:
@@ -186,9 +186,7 @@ class WorkerEngine:
                     return saved
                 continue
 
-            checkpoint_data["completed_stages"] = [
-                s for s in PIPELINE_STAGES if s in completed_set
-            ]
+            checkpoint_data["completed_stages"] = [s for s in PIPELINE_STAGES if s in completed_set]
             job = self.jobs.save_checkpoint(
                 job_id=job_id,
                 stage=stage,
@@ -249,9 +247,7 @@ class WorkerEngine:
                 return self.jobs.get_job(job_id)
 
             completed_set.add(stage)
-            checkpoint_data["completed_stages"] = [
-                s for s in PIPELINE_STAGES if s in completed_set
-            ]
+            checkpoint_data["completed_stages"] = [s for s in PIPELINE_STAGES if s in completed_set]
             self.jobs.save_checkpoint(
                 job_id=job_id,
                 stage=stage,
@@ -269,12 +265,20 @@ class WorkerEngine:
         self,
         worker_id: str = "worker-1",
         poll_interval: float = 0.5,
+        max_poll_interval: float = 5.0,
         stop_event: Any | None = None,
     ) -> None:
-        """Executa loop contínuo consumindo jobs da fila até sinal de parada."""
+        """Executa loop contínuo consumindo jobs da fila com backoff ocioso limitado."""
+        base_delay = max(0.0, float(poll_interval))
+        cap_delay = max(base_delay, float(max_poll_interval))
+        current_delay = base_delay
         while True:
             if stop_event is not None and stop_event.is_set():
                 return
             processed = self.run_once(worker_id=worker_id)
             if processed is None:
-                self._sleep(poll_interval)
+                self._sleep(current_delay)
+                if base_delay > 0:
+                    current_delay = min(current_delay * 2.0, cap_delay)
+            else:
+                current_delay = base_delay

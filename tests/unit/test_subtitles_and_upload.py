@@ -109,9 +109,7 @@ def test_parse_sample_en_vtt_preserves_exact_offsets() -> None:
 
 def test_parse_subtitles_strips_bom_and_html_tags_and_supports_short_vtt() -> None:
     srt_with_bom_and_tags = (
-        "\ufeff1\r\n"
-        "00:00:01,250 --> 00:00:04,500\r\n"
-        "<i>Olá</i> <b>mundo</b>!\r\n"
+        "\ufeff1\r\n00:00:01,250 --> 00:00:04,500\r\n<i>Olá</i> <b>mundo</b>!\r\n"
     )
     srt_segments = parse_subtitles(srt_with_bom_and_tags, ".srt")
     assert len(srt_segments) == 1
@@ -165,11 +163,7 @@ def test_parse_subtitles_preserves_literal_angle_brackets_and_checks_order_m12()
     assert exc_info.value.status_code == 422
 
     vtt_out_of_order = (
-        "WEBVTT\n\n"
-        "00:10.000 --> 00:12.000\n"
-        "Primeiro\n\n"
-        "00:05.000 --> 00:08.000\n"
-        "Regressivo\n"
+        "WEBVTT\n\n00:10.000 --> 00:12.000\nPrimeiro\n\n00:05.000 --> 00:08.000\nRegressivo\n"
     )
     with pytest.raises(DestiladorError) as exc_vtt:
         parse_vtt(vtt_out_of_order)

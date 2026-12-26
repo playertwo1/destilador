@@ -32,7 +32,9 @@ class FakeDestiladorApiClient implements DestiladorApiClient {
   final List<String> deletedIds = <String>[];
 
   @override
-  Future<Map<String, dynamic>> health() async => <String, dynamic>{'status': 'ok'};
+  Future<Map<String, dynamic>> health() async => <String, dynamic>{
+    'status': 'ok',
+  };
 
   @override
   Future<List<SourceItem>> listSources({
@@ -55,20 +57,24 @@ class FakeDestiladorApiClient implements DestiladorApiClient {
         retryable: true,
       );
     }
-    return sources.where((s) {
-      if (q != null &&
-          q.isNotEmpty &&
-          !s.title.toLowerCase().contains(q.toLowerCase())) {
-        return false;
-      }
-      if (language != null && language.isNotEmpty && s.language != language) {
-        return false;
-      }
-      if (status != null && status.isNotEmpty && s.status != status) {
-        return false;
-      }
-      return true;
-    }).toList(growable: false);
+    return sources
+        .where((s) {
+          if (q != null &&
+              q.isNotEmpty &&
+              !s.title.toLowerCase().contains(q.toLowerCase())) {
+            return false;
+          }
+          if (language != null &&
+              language.isNotEmpty &&
+              s.language != language) {
+            return false;
+          }
+          if (status != null && status.isNotEmpty && s.status != status) {
+            return false;
+          }
+          return true;
+        })
+        .toList(growable: false);
   }
 
   @override
@@ -143,8 +149,7 @@ class FakeDestiladorApiClient implements DestiladorApiClient {
     required String title,
     required String description,
     required String prompt,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<JobStatus> startDistill({
@@ -154,8 +159,7 @@ class FakeDestiladorApiClient implements DestiladorApiClient {
     bool reuseTranscript = true,
     String? objective,
     String? idempotencyKey,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<JobStatus> getJob(String jobId) => throw UnimplementedError();
@@ -175,8 +179,7 @@ class FakeDestiladorApiClient implements DestiladorApiClient {
     required List<Map<String, dynamic>> items,
     String language = 'pt-BR',
     bool permissionConfirmed = false,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<BatchImportResult> uploadFilesBatch({
@@ -185,8 +188,7 @@ class FakeDestiladorApiClient implements DestiladorApiClient {
     String language = 'pt-BR',
     bool permissionConfirmed = true,
     String permissionBasis = 'user_confirmed',
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<BatchImportResult> createUrlSourcesBatch({
@@ -196,8 +198,7 @@ class FakeDestiladorApiClient implements DestiladorApiClient {
     String permissionBasis = 'user_confirmed',
     int maxEpisodes = 10,
     bool expandRss = true,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<BatchDistillResult> startDistillBatch({
@@ -207,14 +208,10 @@ class FakeDestiladorApiClient implements DestiladorApiClient {
     bool reuseTranscript = true,
     String? objective,
     String? idempotencyKey,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 }
 
-Widget _wrapTestApp(
-  Widget child, {
-  double textScale = 1.0,
-}) {
+Widget _wrapTestApp(Widget child, {double textScale = 1.0}) {
   return MaterialApp(
     theme: buildDestiladorTheme(),
     home: MediaQuery(
@@ -278,79 +275,80 @@ void main() {
       expect(newContentTapped, isTrue);
     });
 
-    testWidgets('exibe fixtures reais, aplica filtros e exclui com confirmação', (
-      tester,
-    ) async {
-      final api = FakeDestiladorApiClient(
-        sources: const [
-          SourceItem(
-            id: 'src-1',
-            kind: 'media',
-            title: 'Aula 01 — Arquitetura Local-First',
-            language: 'pt',
-            durationMs: 3433000,
-            status: 'ready',
-            insightsCount: 7,
+    testWidgets(
+      'exibe fixtures reais, aplica filtros e exclui com confirmação',
+      (tester) async {
+        final api = FakeDestiladorApiClient(
+          sources: const [
+            SourceItem(
+              id: 'src-1',
+              kind: 'media',
+              title: 'Aula 01 — Arquitetura Local-First',
+              language: 'pt',
+              durationMs: 3433000,
+              status: 'ready',
+              insightsCount: 7,
+            ),
+            SourceItem(
+              id: 'src-2',
+              kind: 'subtitle',
+              title: 'Podcast EN — Evidence Systems',
+              language: 'en',
+              durationMs: 62000,
+              status: 'partial',
+              insightsCount: 3,
+            ),
+          ],
+          lenses: const [
+            LensItem(
+              id: 'lens-1',
+              key: 'decisions',
+              title: 'Decisões',
+              description: 'Decisões tomadas',
+              prompt: 'Extraia decisões',
+            ),
+          ],
+        );
+
+        await tester.pumpWidget(
+          _wrapTestApp(
+            LibraryScreen(
+              apiClient: api,
+              onNewContent: () {},
+              onOpenSource: (_) {},
+            ),
           ),
-          SourceItem(
-            id: 'src-2',
-            kind: 'subtitle',
-            title: 'Podcast EN — Evidence Systems',
-            language: 'en',
-            durationMs: 62000,
-            status: 'partial',
-            insightsCount: 3,
-          ),
-        ],
-        lenses: const [
-          LensItem(
-            id: 'lens-1',
-            key: 'decisions',
-            title: 'Decisões',
-            description: 'Decisões tomadas',
-            prompt: 'Extraia decisões',
-          ),
-        ],
-      );
+        );
+        await tester.pumpAndSettle();
 
-      await tester.pumpWidget(
-        _wrapTestApp(
-          LibraryScreen(
-            apiClient: api,
-            onNewContent: () {},
-            onOpenSource: (_) {},
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
+        expect(find.text('Aula 01 — Arquitetura Local-First'), findsOneWidget);
+        expect(find.text('57:13'), findsOneWidget);
+        expect(find.text('7 insights'), findsOneWidget);
+        expect(find.text('01:02'), findsOneWidget);
 
-      expect(find.text('Aula 01 — Arquitetura Local-First'), findsOneWidget);
-      expect(find.text('57:13'), findsOneWidget);
-      expect(find.text('7 insights'), findsOneWidget);
-      expect(find.text('01:02'), findsOneWidget);
+        // Filtrar por idioma pt
+        await tester.tap(find.byKey(const Key('library_filter_language')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Português (pt)'));
+        await tester.pumpAndSettle();
+        expect(api.lastLanguage, 'pt');
+        expect(find.text('Podcast EN — Evidence Systems'), findsNothing);
 
-      // Filtrar por idioma pt
-      await tester.tap(find.byKey(const Key('library_filter_language')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Português (pt)'));
-      await tester.pumpAndSettle();
-      expect(api.lastLanguage, 'pt');
-      expect(find.text('Podcast EN — Evidence Systems'), findsNothing);
+        // Excluir com diálogo de confirmação explicando o alcance
+        await tester.tap(find.byKey(const Key('source_menu_src-1')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Excluir'));
+        await tester.pumpAndSettle();
 
-      // Excluir com diálogo de confirmação explicando o alcance
-      await tester.tap(find.byKey(const Key('source_menu_src-1')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Excluir'));
-      await tester.pumpAndSettle();
+        expect(find.text('Excluir fonte da biblioteca?'), findsOneWidget);
+        expect(find.textContaining('blobs compartilhados'), findsOneWidget);
 
-      expect(find.text('Excluir fonte da biblioteca?'), findsOneWidget);
-      expect(find.textContaining('blobs compartilhados'), findsOneWidget);
-
-      await tester.tap(find.widgetWithText(FilledButton, 'Excluir'));
-      await tester.pumpAndSettle();
-      expect(api.deletedIds, ['src-1']);
-      expect(find.text('Aula 01 — Arquitetura Local-First'), findsNothing);
-    });
+        await tester.tap(find.widgetWithText(FilledButton, 'Excluir'));
+        await tester.pumpAndSettle();
+        expect(api.deletedIds, ['src-1']);
+        expect(find.text('Aula 01 — Arquitetura Local-First'), findsNothing);
+      },
+    );
 
     testWidgets('aviso persistente de desconexão e tentar novamente', (
       tester,
@@ -379,7 +377,10 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('library_connection_banner')), findsOneWidget);
+      expect(
+        find.byKey(const Key('library_connection_banner')),
+        findsOneWidget,
+      );
       expect(find.text('Tentar novamente'), findsOneWidget);
 
       api.failConnection = false;
@@ -392,45 +393,46 @@ void main() {
   });
 
   group('Tela 02 — Importar', () {
-    testWidgets('botão Importar desabilitado sem confirmação de direito de uso', (
-      tester,
-    ) async {
-      final api = FakeDestiladorApiClient();
-      String? importedId;
+    testWidgets(
+      'botão Importar desabilitado sem confirmação de direito de uso',
+      (tester) async {
+        final api = FakeDestiladorApiClient();
+        String? importedId;
 
-      await tester.pumpWidget(
-        _wrapTestApp(
-          ImportScreen(
-            apiClient: api,
-            onImported: (id, _) => importedId = id,
+        await tester.pumpWidget(
+          _wrapTestApp(
+            ImportScreen(
+              apiClient: api,
+              onImported: (id, _) => importedId = id,
+            ),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
+        );
+        await tester.pumpAndSettle();
 
-      await tester.enterText(
-        find.byKey(const Key('import_file_path_field')),
-        r'C:\midia\aula.srt',
-      );
-      await tester.pump();
+        await tester.enterText(
+          find.byKey(const Key('import_file_path_field')),
+          r'C:\midia\aula.srt',
+        );
+        await tester.pump();
 
-      final submitBefore = tester.widget<FilledButton>(
-        find.byKey(const Key('import_submit_button')),
-      );
-      expect(submitBefore.onPressed, isNull);
+        final submitBefore = tester.widget<FilledButton>(
+          find.byKey(const Key('import_submit_button')),
+        );
+        expect(submitBefore.onPressed, isNull);
 
-      await tester.tap(find.byKey(const Key('import_permission_checkbox')));
-      await tester.pump();
+        await tester.tap(find.byKey(const Key('import_permission_checkbox')));
+        await tester.pump();
 
-      final submitAfter = tester.widget<FilledButton>(
-        find.byKey(const Key('import_submit_button')),
-      );
-      expect(submitAfter.onPressed, isNotNull);
+        final submitAfter = tester.widget<FilledButton>(
+          find.byKey(const Key('import_submit_button')),
+        );
+        expect(submitAfter.onPressed, isNotNull);
 
-      await tester.tap(find.byKey(const Key('import_submit_button')));
-      await tester.pumpAndSettle();
-      expect(importedId, 'src-new-1');
-    });
+        await tester.tap(find.byKey(const Key('import_submit_button')));
+        await tester.pumpAndSettle();
+        expect(importedId, 'src-new-1');
+      },
+    );
 
     testWidgets('preflight com URL recusada exibe alternativa legal', (
       tester,
@@ -445,12 +447,7 @@ void main() {
       );
 
       await tester.pumpWidget(
-        _wrapTestApp(
-          ImportScreen(
-            apiClient: api,
-            onImported: (_, _) {},
-          ),
-        ),
+        _wrapTestApp(ImportScreen(apiClient: api, onImported: (_, _) {})),
       );
       await tester.pumpAndSettle();
 
@@ -473,7 +470,9 @@ void main() {
       );
     });
 
-    testWidgets('duplicata 409 oferece abrir a fonte existente', (tester) async {
+    testWidgets('duplicata 409 oferece abrir a fonte existente', (
+      tester,
+    ) async {
       final api = FakeDestiladorApiClient(
         uploadError: const ApiException(
           409,
@@ -535,9 +534,8 @@ void main() {
         MaterialApp(
           theme: buildDestiladorTheme(),
           builder: (context, child) => MediaQuery(
-            data: MediaQuery.of(context).copyWith(
-              textScaler: const TextScaler.linear(2.0),
-            ),
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: const TextScaler.linear(2.0)),
             child: child!,
           ),
           home: DestiladorShell(
@@ -552,30 +550,31 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('desktop 1280x800 exibe NavigationRail e recupera activeJobId', (
-      tester,
-    ) async {
-      tester.view.physicalSize = const Size(1280, 800);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.reset);
+    testWidgets(
+      'desktop 1280x800 exibe NavigationRail e recupera activeJobId',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
 
-      String? restoredJobId;
-      await tester.pumpWidget(
-        DestiladorApp(
-          apiClient: FakeDestiladorApiClient(),
-          stateStore: MemoryClientStateStore(activeJobId: 'job-restored-99'),
-          processingBuilder: (context, jobId, onFinished) {
-            restoredJobId = jobId;
-            return Center(child: Text('Retomando $jobId'));
-          },
-        ),
-      );
-      await tester.pumpAndSettle();
+        String? restoredJobId;
+        await tester.pumpWidget(
+          DestiladorApp(
+            apiClient: FakeDestiladorApiClient(),
+            stateStore: MemoryClientStateStore(activeJobId: 'job-restored-99'),
+            processingBuilder: (context, jobId, onFinished) {
+              restoredJobId = jobId;
+              return Center(child: Text('Retomando $jobId'));
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('shell_navigation_rail')), findsOneWidget);
-      expect(restoredJobId, 'job-restored-99');
-      expect(find.text('Retomando job-restored-99'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    });
+        expect(find.byKey(const Key('shell_navigation_rail')), findsOneWidget);
+        expect(restoredJobId, 'job-restored-99');
+        expect(find.text('Retomando job-restored-99'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }

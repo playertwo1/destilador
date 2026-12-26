@@ -18,6 +18,12 @@ abstract class TranscriptMediaPlayer {
     double playbackRate = 1.0,
   });
 
+  Future<void> playFile(
+    String filePath, {
+    Duration? position,
+    double playbackRate = 1.0,
+  });
+
   Future<void> pause();
 
   Future<void> resume();
@@ -71,6 +77,17 @@ class AudioPlayersTranscriptPlayer implements TranscriptMediaPlayer {
     final player = _ensurePlayer();
     await player.setPlaybackRate(playbackRate);
     await player.play(BytesSource(bytes), position: position);
+  }
+
+  @override
+  Future<void> playFile(
+    String filePath, {
+    Duration? position,
+    double playbackRate = 1.0,
+  }) async {
+    final player = _ensurePlayer();
+    await player.setPlaybackRate(playbackRate);
+    await player.play(DeviceFileSource(filePath), position: position);
   }
 
   @override

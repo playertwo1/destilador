@@ -1,3 +1,6 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/api_client.dart';
@@ -6,14 +9,18 @@ import '../../core/models.dart';
 import '../../core/models_pr08.dart';
 import '../../core/session_store.dart';
 import '../../core/theme.dart';
+import '../../core/ui_labels.dart';
+import '../../shared/destructive_confirm_dialog.dart';
+import '../../shared/inline_error_banner.dart';
 
-const List<({String id, String label})> _providerOptions =
+List<({String id, String label})> _availableProviderOptions() =>
     <({String id, String label})>[
-  (id: 'local_ollama', label: 'local_ollama (Local)'),
-  (id: 'mock', label: 'mock (Offline)'),
-  (id: 'remote_openai', label: 'remote_openai (Remoto)'),
-  (id: 'remote_gemini', label: 'remote_gemini (Remoto)'),
-];
+      const (id: 'local_ollama', label: 'Local no computador (Ollama)'),
+      if (!kReleaseMode)
+        const (id: 'mock', label: 'Simulação (desenvolvimento)'),
+      const (id: 'remote_openai', label: 'OpenAI (remoto opcional)'),
+      const (id: 'remote_gemini', label: 'Gemini (remoto opcional)'),
+    ];
 
 /// Tela 10 — Ajustes, Privacidade, Backup e Pareamento (`design.md` e §6).
 class SettingsScreen extends StatefulWidget {
@@ -23,12 +30,16 @@ class SettingsScreen extends StatefulWidget {
     required this.readingApi,
     required this.stateStore,
     this.onAuthUpdated,
+    this.onConnectOrPair,
+    this.isMobileCompanion,
   });
 
   final DestiladorApiClient apiClient;
   final DestiladorReadingApi readingApi;
   final ClientStateStore stateStore;
   final VoidCallback? onAuthUpdated;
+  final VoidCallback? onConnectOrPair;
+  final bool? isMobileCompanion;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -50,10 +61,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   ProviderTestResult? _providerTestResult;
   BackupInfo? _lastBackup;
+  List<BackupInfo> _backups = const <BackupInfo>[];
   PairingCodeInfo? _pairingCode;
   List<SessionRecord> _sessions = const <SessionRecord>[];
   String? _statusMessage;
   String? _errorMessage;
+  bool _hasLoadError = false;
+
+  bool get _isMobileCompanion =>
+      widget.isMobileCompanion ?? (Platform.isAndroid || Platform.isIOS);
 
   @override
   void initState() {
@@ -68,6 +84,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _loadInitial() async {
+    if (mounted) {
+      setState(() {
+        _errorMessage = null;
+        _hasLoadError = false;
+      });
+    }
     final storedUrl = await widget.stateStore.loadBaseUrl();
     if (mounted) {
       _baseUrlController.text = storedUrl ?? 'http://127.0.0.1:8765';
@@ -76,10 +98,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     try {
       final settings = await widget.readingApi.getSettings();
       if (mounted) {
-        final provider =
-            (settings['provider_profile'] ?? _selectedProvider).toString();
+        final provider = (settings['provider_profile'] ?? _selectedProvider)
+            .toString();
+        final options = _availableProviderOptions();
         setState(() {
-          if (_providerOptions.any((p) => p.id == provider)) {
+          if (options.any((p) => p.id == provider)) {
             _selectedProvider = provider;
           }
           _remoteEnabled = settings['remote_enabled'] == true;
@@ -88,19 +111,59 @@ class _SettingsScreenState extends State<SettingsScreen> {
       }
     } on ApiException catch (e) {
       if (mounted) {
-        setState(() => _errorMessage = e.message);
+        setState(() {
+          _errorMessage = e.message;
+          _hasLoadError = true;
+        });
       }
     } catch (e) {
       if (mounted) {
-        setState(() => _errorMessage = 'Erro ao carregar ajustes: $e');
+        setState(() {
+          _errorMessage = 'Erro ao carregar ajustes: $e';
+          _hasLoadError = true;
+        });
       }
     }
 
     await _loadSessions();
+    await _loadBackups();
 
     if (mounted) {
       setState(() => _loading = false);
     }
+  }
+
+  Future<void> _retryLoadInitial() async {
+    setState(() {
+      _loading = true;
+      _errorMessage = null;
+      _hasLoadError = false;
+    });
+    await _loadInitial();
+  }
+
+  Future<void> _loadBackups() async {
+    try {
+      final items = await widget.readingApi.listBackups();
+      if (!mounted) return;
+      setState(() => _backups = items);
+    } catch (_) {
+      // Listagem de backups é opcional quando o motor está desconectado.
+    }
+  }
+
+  Future<void> _disconnectLocalDevice() async {
+    await widget.stateStore.saveToken(null);
+    final client = widget.apiClient;
+    if (client is HttpDestiladorApiClient) {
+      client.setToken(null);
+    }
+    if (!mounted) return;
+    setState(() {
+      _errorMessage = null;
+      _statusMessage = 'Dispositivo desconectado localmente.';
+    });
+    widget.onAuthUpdated?.call();
   }
 
   Future<void> _loadSessions() async {
@@ -112,11 +175,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (!mounted) return;
       setState(() {
         _errorMessage ??= e.message;
+        _hasLoadError = true;
       });
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _errorMessage ??= 'Erro ao carregar sessões: $e';
+        _hasLoadError = true;
       });
     }
   }
@@ -175,9 +240,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _toggleRemote(bool value) async {
     final previous = _remoteEnabled;
     setState(() => _remoteEnabled = value);
-    final ok = await _patchSettings(<String, dynamic>{
-      'remote_enabled': value,
-    });
+    final ok = await _patchSettings(<String, dynamic>{'remote_enabled': value});
     if (!ok && mounted) {
       setState(() => _remoteEnabled = previous);
     }
@@ -201,11 +264,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _errorMessage = null;
     });
     try {
-      final testProfile =
-          _selectedProvider == 'local_ollama' ? 'ollama' : _selectedProvider;
-      final res = await widget.readingApi.testProvider(
-        profile: testProfile,
-      );
+      final testProfile = _selectedProvider == 'local_ollama'
+          ? 'ollama'
+          : _selectedProvider;
+      final res = await widget.readingApi.testProvider(profile: testProfile);
       if (!mounted) return;
       setState(() {
         _providerTestResult = res;
@@ -237,6 +299,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (!mounted) return;
       setState(() {
         _lastBackup = info;
+        _backups = <BackupInfo>[
+          info,
+          ..._backups.where((b) => b.filename != info.filename),
+        ];
         _creatingBackup = false;
         _statusMessage = 'Backup criado com sucesso.';
       });
@@ -256,46 +322,89 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _confirmRestoreBackup() async {
-    final controller = TextEditingController(text: _lastBackup?.filename ?? '');
+    final availableBackups = <BackupInfo>[
+      ..._backups,
+      if (_lastBackup != null &&
+          !_backups.any((b) => b.filename == _lastBackup!.filename))
+        _lastBackup!,
+    ];
+    final initialFilename =
+        _lastBackup?.filename ??
+        (availableBackups.isNotEmpty ? availableBackups.first.filename : '');
+    final controller = TextEditingController(text: initialFilename);
     final filename = await showDialog<String>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Restaurar backup?'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'A restauração substitui os dados atuais após validação em '
-              'staging. Confirme o nome do arquivo de backup:',
-            ),
-            const SizedBox(height: DestiladorTokens.space3),
-            TextField(
-              key: const Key('settings_restore_filename_field'),
-              controller: controller,
-              decoration: const InputDecoration(
-                labelText: 'Arquivo de backup',
-                hintText: 'destilador-backup.sqlite3',
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Text('Restaurar backup?'),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 440),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'A restauração substitui os dados atuais após validação de integridade.',
+                  ),
+                  if (availableBackups.isNotEmpty) ...[
+                    const SizedBox(height: DestiladorTokens.space3),
+                    Text(
+                      'Backups disponíveis',
+                      style: Theme.of(context).textTheme.labelLarge,
+                    ),
+                    const SizedBox(height: DestiladorTokens.space2),
+                    for (final b in availableBackups)
+                      Padding(
+                        padding: const EdgeInsets.only(
+                          bottom: DestiladorTokens.space1,
+                        ),
+                        child: ChoiceChip(
+                          key: Key('settings_backup_choice_${b.filename}'),
+                          label: Text(
+                            b.bytes > 0
+                                ? '${b.filename} (${formatByteSize(b.bytes)})'
+                                : b.filename,
+                          ),
+                          selected: controller.text.trim() == b.filename,
+                          onSelected: (_) {
+                            setDialogState(() {
+                              controller.text = b.filename;
+                            });
+                          },
+                        ),
+                      ),
+                  ],
+                  const SizedBox(height: DestiladorTokens.space3),
+                  TextField(
+                    key: const Key('settings_restore_filename_field'),
+                    controller: controller,
+                    decoration: const InputDecoration(
+                      labelText: 'Arquivo de backup',
+                      hintText: 'destilador-backup.sqlite3',
+                    ),
+                  ),
+                ],
               ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              key: const Key('settings_restore_confirm_button'),
+              onPressed: () {
+                final value = controller.text.trim();
+                if (value.isNotEmpty) {
+                  Navigator.of(context).pop(value);
+                }
+              },
+              child: const Text('Confirmar restauração'),
             ),
           ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Cancelar'),
-          ),
-          FilledButton(
-            key: const Key('settings_restore_confirm_button'),
-            onPressed: () {
-              final value = controller.text.trim();
-              if (value.isNotEmpty) {
-                Navigator.of(context).pop(value);
-              }
-            },
-            child: const Text('Confirmar restauração'),
-          ),
-        ],
       ),
     );
     controller.dispose();
@@ -308,10 +417,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _statusMessage = null;
     });
     try {
-      final expectedSha =
-          _lastBackup != null && _lastBackup!.filename == filename
-              ? _lastBackup!.dbSha256
-              : null;
+      BackupInfo? matchedBackup;
+      for (final b in availableBackups) {
+        if (b.filename == filename) {
+          matchedBackup = b;
+          break;
+        }
+      }
+      final expectedSha = matchedBackup?.dbSha256.trim().isNotEmpty == true
+          ? matchedBackup!.dbSha256
+          : null;
       await widget.readingApi.restoreBackup(
         filename,
         expectedSha256: expectedSha,
@@ -364,6 +479,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _revokeSession(SessionRecord session) async {
+    if (_revokingSessionId != null) return;
+    final confirmed = await showDestructiveConfirmDialog(
+      context,
+      title: 'Revogar sessão pareada?',
+      itemLabel: session.label,
+      message:
+          'O dispositivo perderá acesso imediato ao motor local e precisará '
+          'ser pareado novamente.',
+      confirmLabel: 'Revogar',
+    );
+    if (!confirmed || !mounted || _revokingSessionId != null) return;
     setState(() {
       _revokingSessionId = session.id;
       _errorMessage = null;
@@ -407,20 +533,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
         Text('Ajustes', style: textTheme.headlineMedium),
         const SizedBox(height: DestiladorTokens.space4),
         if (_errorMessage != null) ...[
-          Container(
+          InlineErrorBanner(
             key: const Key('settings_error_banner'),
-            padding: const EdgeInsets.all(DestiladorTokens.space3),
-            decoration: BoxDecoration(
-              color: const Color(0xFF2D1E1E),
-              borderRadius: BorderRadius.circular(DestiladorTokens.radiusSm),
-              border: Border.all(color: DestiladorColors.danger),
-            ),
-            child: Text(
-              _errorMessage!,
-              style: textTheme.bodyMedium?.copyWith(
-                color: DestiladorColors.danger,
-              ),
-            ),
+            message: _errorMessage!,
+            onRetry: _hasLoadError ? _retryLoadInitial : null,
+            retryButtonKey: const Key('settings_error_retry_button'),
           ),
           const SizedBox(height: DestiladorTokens.space3),
         ],
@@ -441,6 +558,40 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
           const SizedBox(height: DestiladorTokens.space3),
+        ],
+
+        if (_isMobileCompanion) ...[
+          _SettingsSectionCard(
+            title: 'Pareamento com o computador',
+            icon: Icons.devices_outlined,
+            children: [
+              Text(
+                'Computador conectado: ${formatHostSummary(_baseUrlController.text)}',
+                style: textTheme.bodyMedium,
+              ),
+              const SizedBox(height: DestiladorTokens.space3),
+              Wrap(
+                spacing: DestiladorTokens.space2,
+                runSpacing: DestiladorTokens.space2,
+                children: [
+                  if (widget.onConnectOrPair != null)
+                    FilledButton.icon(
+                      key: const Key('settings_connect_pair_button'),
+                      onPressed: widget.onConnectOrPair,
+                      icon: const Icon(Icons.vpn_key_outlined),
+                      label: const Text('Conectar / Parear'),
+                    ),
+                  OutlinedButton.icon(
+                    key: const Key('settings_disconnect_local_button'),
+                    onPressed: _disconnectLocalDevice,
+                    icon: const Icon(Icons.logout),
+                    label: const Text('Desconectar deste dispositivo'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: DestiladorTokens.space4),
         ],
 
         // Seção 1 — Motor e Provedor
@@ -469,24 +620,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
             Wrap(
               spacing: DestiladorTokens.space2,
               runSpacing: DestiladorTokens.space2,
-              children: _providerOptions.map((option) {
-                final selected = _selectedProvider == option.id;
-                return ChoiceChip(
-                  key: Key('settings_provider_${option.id}'),
-                  label: Text(option.label),
-                  selected: selected,
-                  onSelected: (_) => _selectProvider(option.id),
-                );
-              }).toList(growable: false),
+              children: _availableProviderOptions()
+                  .map((option) {
+                    final selected = _selectedProvider == option.id;
+                    return ChoiceChip(
+                      key: Key('settings_provider_${option.id}'),
+                      label: Text(option.label),
+                      selected: selected,
+                      onSelected: (_) => _selectProvider(option.id),
+                    );
+                  })
+                  .toList(growable: false),
             ),
             const SizedBox(height: DestiladorTokens.space3),
             FilledButton.icon(
               key: const Key('settings_test_provider_button'),
               onPressed: _testingProvider ? null : _testProvider,
               icon: const Icon(Icons.network_check),
-              label: Text(
-                _testingProvider ? 'Testando…' : 'Testar conexão',
-              ),
+              label: Text(_testingProvider ? 'Testando…' : 'Testar conexão'),
             ),
             if (_providerTestResult != null) ...[
               const SizedBox(height: DestiladorTokens.space3),
@@ -497,8 +648,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   color: _providerTestResult!.available
                       ? const Color(0xFF1A2D21)
                       : const Color(0xFF2B2518),
-                  borderRadius:
-                      BorderRadius.circular(DestiladorTokens.radiusSm),
+                  borderRadius: BorderRadius.circular(
+                    DestiladorTokens.radiusSm,
+                  ),
                   border: Border.all(
                     color: _providerTestResult!.available
                         ? DestiladorColors.action
@@ -576,9 +728,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   key: const Key('settings_create_backup_button'),
                   onPressed: _creatingBackup ? null : _createBackup,
                   icon: const Icon(Icons.archive_outlined),
-                  label: Text(
-                    _creatingBackup ? 'Criando…' : 'Criar backup',
-                  ),
+                  label: Text(_creatingBackup ? 'Criando…' : 'Criar backup'),
                 ),
                 OutlinedButton.icon(
                   key: const Key('settings_restore_backup_button'),
@@ -597,8 +747,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 padding: const EdgeInsets.all(DestiladorTokens.space3),
                 decoration: BoxDecoration(
                   color: const Color(0xFF16201A),
-                  borderRadius:
-                      BorderRadius.circular(DestiladorTokens.radiusSm),
+                  borderRadius: BorderRadius.circular(
+                    DestiladorTokens.radiusSm,
+                  ),
                   border: Border.all(color: DestiladorColors.border),
                 ),
                 child: Column(
@@ -627,9 +778,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               onPressed: _generatingPairing ? null : _generatePairingCode,
               icon: const Icon(Icons.qr_code_2),
               label: Text(
-                _generatingPairing
-                    ? 'Gerando…'
-                    : 'Gerar código de pareamento',
+                _generatingPairing ? 'Gerando…' : 'Gerar código de pareamento',
               ),
             ),
             if (_pairingCode != null) ...[
@@ -639,8 +788,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 padding: const EdgeInsets.all(DestiladorTokens.space3),
                 decoration: BoxDecoration(
                   color: const Color(0xFF1A2D21),
-                  borderRadius:
-                      BorderRadius.circular(DestiladorTokens.radiusSm),
+                  borderRadius: BorderRadius.circular(
+                    DestiladorTokens.radiusSm,
+                  ),
                   border: Border.all(color: DestiladorColors.action),
                 ),
                 child: Column(
@@ -668,10 +818,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             Text('Sessões', style: textTheme.titleMedium),
             const SizedBox(height: DestiladorTokens.space2),
             if (_sessions.isEmpty)
-              Text(
-                'Nenhuma sessão listada.',
-                style: textTheme.bodySmall,
-              )
+              Text('Nenhuma sessão listada.', style: textTheme.bodySmall)
             else
               ...List<Widget>.generate(_sessions.length, (i) {
                 final session = _sessions[i];
@@ -679,14 +826,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 final isRevoked =
                     session.revokedAt != null && session.revokedAt!.isNotEmpty;
                 return Padding(
-                  padding: const EdgeInsets.only(bottom: DestiladorTokens.space2),
+                  padding: const EdgeInsets.only(
+                    bottom: DestiladorTokens.space2,
+                  ),
                   child: Container(
                     key: Key('settings_session_${session.id}'),
                     padding: const EdgeInsets.all(DestiladorTokens.space3),
                     decoration: BoxDecoration(
                       color: const Color(0xFF16201A),
-                      borderRadius:
-                          BorderRadius.circular(DestiladorTokens.radiusSm),
+                      borderRadius: BorderRadius.circular(
+                        DestiladorTokens.radiusSm,
+                      ),
                       border: Border.all(color: DestiladorColors.border),
                     ),
                     child: Wrap(
@@ -731,8 +881,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               borderRadius: BorderRadius.circular(
                                 DestiladorTokens.radiusSm,
                               ),
-                              border:
-                                  Border.all(color: DestiladorColors.border),
+                              border: Border.all(
+                                color: DestiladorColors.border,
+                              ),
                             ),
                             child: Text(
                               'Revogada',

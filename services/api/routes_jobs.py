@@ -42,9 +42,7 @@ class DistillRequestIn(BaseModel):
         normalized = value.strip()
         if normalized not in SUPPORTED_MODEL_PROFILES:
             allowed = ", ".join(sorted(SUPPORTED_MODEL_PROFILES))
-            raise ValueError(
-                f"model_profile inválido: {value!r}. Valores suportados: {allowed}."
-            )
+            raise ValueError(f"model_profile inválido: {value!r}. Valores suportados: {allowed}.")
         return normalized
 
 
@@ -68,9 +66,7 @@ class BatchDistillRequestIn(BaseModel):
         normalized = value.strip()
         if normalized not in SUPPORTED_MODEL_PROFILES:
             allowed = ", ".join(sorted(SUPPORTED_MODEL_PROFILES))
-            raise ValueError(
-                f"model_profile inválido: {value!r}. Valores suportados: {allowed}."
-            )
+            raise ValueError(f"model_profile inválido: {value!r}. Valores suportados: {allowed}.")
         return normalized
 
 
@@ -232,7 +228,7 @@ def create_jobs_router(db: Database, auth_dep: Any) -> APIRouter:
 
     @router.get("/jobs/{job_id}")
     def get_job(job_id: str) -> dict[str, Any]:
-        job = repo.get_job(job_id)
+        job = repo.get_job_status(job_id)
         if job is None:
             raise DestiladorError(
                 ErrorCode.NOT_FOUND,
@@ -247,7 +243,7 @@ def create_jobs_router(db: Database, auth_dep: Any) -> APIRouter:
         last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
         follow: Annotated[bool, Query()] = False,
     ) -> StreamingResponse:
-        initial = repo.get_job(job_id)
+        initial = await asyncio.to_thread(repo.get_job_status, job_id)
         if initial is None:
             raise DestiladorError(
                 ErrorCode.NOT_FOUND,
@@ -260,9 +256,7 @@ def create_jobs_router(db: Database, auth_dep: Any) -> APIRouter:
             if last_event_id and last_event_id.isdigit():
                 seq = int(last_event_id) + 1
 
-            current = repo.get_job(job_id)
-            if current is None:
-                return
+            current = initial
             yield _format_sse(str(seq), "job_status", _public_job(current))
             last_signature = (
                 current["state"],
@@ -276,9 +270,10 @@ def create_jobs_router(db: Database, auth_dep: Any) -> APIRouter:
 
             for _ in range(60):
                 await asyncio.sleep(0.25)
-                current = repo.get_job(job_id)
-                if current is None:
+                next_job = await asyncio.to_thread(repo.get_job_status, job_id)
+                if next_job is None:
                     return
+                current = next_job
                 sig = (
                     current["state"],
                     current["stage"],

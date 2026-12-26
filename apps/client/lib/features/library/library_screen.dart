@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import '../../core/api_client.dart';
 import '../../core/models.dart';
 import '../../core/theme.dart';
+import '../../shared/destructive_confirm_dialog.dart';
+import '../../shared/inline_error_banner.dart';
 
 /// Tela 01 — Biblioteca do Destilador (`design.md` e §6).
 class LibraryScreen extends StatefulWidget {
@@ -43,9 +45,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
   String _selectedTag = '';
   bool _loading = true;
   String? _connectionError;
+  String? _groupsError;
+  String? _lensesError;
   bool _isUnauthorized = false;
   bool _activeJobVisible = false;
   String? _deletingId;
+  final Set<String> _organizingIds = <String>{};
 
   @override
   void initState() {
@@ -81,12 +86,15 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   DestiladorCollectionsApi? get _collectionsApi =>
       widget.apiClient is DestiladorCollectionsApi
-          ? widget.apiClient as DestiladorCollectionsApi
-          : null;
+      ? widget.apiClient as DestiladorCollectionsApi
+      : null;
 
   Future<void> _loadGroups() async {
     final groupsApi = _collectionsApi;
     if (groupsApi == null) return;
+    if (mounted && _groupsError != null) {
+      setState(() => _groupsError = null);
+    }
     try {
       final results = await Future.wait<Object>(<Future<Object>>[
         groupsApi.listCollections(),
@@ -96,9 +104,16 @@ class _LibraryScreenState extends State<LibraryScreen> {
       setState(() {
         _collections = results[0] as List<CollectionItem>;
         _tags = results[1] as List<TagItem>;
+        _groupsError = null;
       });
-    } catch (_) {
-      // Coleções e tags são opcionais; não bloqueia a listagem principal.
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _groupsError = e.message);
+    } catch (e) {
+      if (!mounted) return;
+      setState(
+        () => _groupsError = 'Não foi possível carregar coleções e tags: $e',
+      );
     }
   }
 
@@ -114,7 +129,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
       final job = await widget.apiClient.getJob(jobId);
       if (!mounted) return;
       final stateLower = job.state.toLowerCase();
-      final terminalDone = stateLower == 'canceled' ||
+      final terminalDone =
+          stateLower == 'canceled' ||
           stateLower == 'failed' ||
           stateLower == 'succeeded';
       setState(() => _activeJobVisible = !terminalDone);
@@ -133,12 +149,22 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   Future<void> _loadLenses() async {
+    if (mounted && _lensesError != null) {
+      setState(() => _lensesError = null);
+    }
     try {
       final items = await widget.apiClient.listLenses();
       if (!mounted) return;
-      setState(() => _lenses = items);
-    } catch (_) {
-      // Lentes são opcionais para filtro; não bloqueia a listagem principal.
+      setState(() {
+        _lenses = items;
+        _lensesError = null;
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _lensesError = e.message);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _lensesError = 'Não foi possível carregar as lentes: $e');
     }
   }
 
@@ -158,8 +184,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
         language: _selectedLanguage.isEmpty ? null : _selectedLanguage,
         status: _selectedStatus.isEmpty ? null : _selectedStatus,
         lens: _selectedLens.isEmpty ? null : _selectedLens,
-        collectionId:
-            _selectedCollectionId.isEmpty ? null : _selectedCollectionId,
+        collectionId: _selectedCollectionId.isEmpty
+            ? null
+            : _selectedCollectionId,
         tag: _selectedTag.isEmpty ? null : _selectedTag,
       );
       if (!mounted) return;
@@ -208,7 +235,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   Future<void> _openOrganizeDialog(SourceItem source) async {
     final groupsApi = _collectionsApi;
-    if (groupsApi == null) return;
+    if (groupsApi == null || _organizingIds.contains(source.id)) return;
 
     await _loadGroups();
     if (!mounted) return;
@@ -229,19 +256,23 @@ class _LibraryScreenState extends State<LibraryScreen> {
       ),
     );
 
-    if (saved != true || !mounted) return;
+    if (saved != true || !mounted || _organizingIds.contains(source.id)) return;
 
+    setState(() => _organizingIds.add(source.id));
     try {
-      final toAttachCols =
-          selectedCollectionIds.difference(initialCollectionIds);
-      final toDetachCols =
-          initialCollectionIds.difference(selectedCollectionIds);
+      final toAttachCols = selectedCollectionIds.difference(
+        initialCollectionIds,
+      );
+      final toDetachCols = initialCollectionIds.difference(
+        selectedCollectionIds,
+      );
       final toAttachTags = selectedTagIds.difference(initialTagIds);
       final toDetachTags = initialTagIds.difference(selectedTagIds);
 
       await Future.wait(<Future<void>>[
         ...toAttachCols.map(
-          (cid) => groupsApi.attachSourcesToCollection(cid, <String>[source.id]),
+          (cid) =>
+              groupsApi.attachSourcesToCollection(cid, <String>[source.id]),
         ),
         ...toDetachCols.map(
           (cid) =>
@@ -265,47 +296,30 @@ class _LibraryScreenState extends State<LibraryScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Erro ao atualizar vínculos: ${e.message}')),
       );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Erro ao atualizar vínculos: $e')));
+    } finally {
+      if (mounted) {
+        setState(() => _organizingIds.remove(source.id));
+      }
     }
   }
 
   Future<void> _confirmAndDelete(SourceItem source) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Excluir fonte da biblioteca?'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              source.title,
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-            const SizedBox(height: DestiladorTokens.space3),
-            const Text(
-              'Esta ação oculta a fonte imediatamente, remove índices e '
-              'arquivos derivados (transcrições e insights) e mantém blobs '
-              'compartilhados com outras fontes ativas.',
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Cancelar'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: DestiladorColors.danger,
-              foregroundColor: DestiladorColors.bg,
-            ),
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Excluir'),
-          ),
-        ],
-      ),
+    final confirmed = await showDestructiveConfirmDialog(
+      context,
+      title: 'Excluir fonte da biblioteca?',
+      itemLabel: source.title,
+      message:
+          'Esta ação oculta a fonte imediatamente, remove índices e '
+          'arquivos derivados (transcrições e insights) e mantém blobs '
+          'compartilhados com outras fontes ativas.',
+      confirmLabel: 'Excluir',
     );
-    if (confirmed != true || !mounted) return;
+    if (!confirmed || !mounted) return;
 
     setState(() => _deletingId = source.id);
     try {
@@ -321,9 +335,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() => _deletingId = null);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Erro ao excluir: ${e.message}')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Erro ao excluir: ${e.message}')));
     }
   }
 
@@ -413,6 +427,24 @@ class _LibraryScreenState extends State<LibraryScreen> {
             ),
             const SizedBox(height: DestiladorTokens.space3),
           ],
+          if (_connectionError == null && _groupsError != null) ...[
+            InlineErrorBanner(
+              key: const Key('library_groups_error_banner'),
+              message: _groupsError!,
+              onRetry: _loadGroups,
+              retryButtonKey: const Key('library_groups_retry_button'),
+            ),
+            const SizedBox(height: DestiladorTokens.space3),
+          ],
+          if (_connectionError == null && _lensesError != null) ...[
+            InlineErrorBanner(
+              key: const Key('library_lenses_error_banner'),
+              message: _lensesError!,
+              onRetry: _loadLenses,
+              retryButtonKey: const Key('library_lenses_retry_button'),
+            ),
+            const SizedBox(height: DestiladorTokens.space3),
+          ],
 
           TextField(
             key: const Key('library_search_field'),
@@ -489,6 +521,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   statusLabel: _statusLabel(item.status),
                   statusColor: _statusColor(item.status),
                   isDeleting: _deletingId == item.id,
+                  isOrganizing: _organizingIds.contains(item.id),
                   onTap: () => widget.onOpenSource(item),
                   onOrganize: _collectionsApi != null
                       ? () => _openOrganizeDialog(item)
@@ -537,10 +570,7 @@ class _ActiveJobBanner extends StatelessWidget {
               ),
             ],
           ),
-          TextButton(
-            onPressed: onOpen,
-            child: const Text('Acompanhar'),
-          ),
+          TextButton(onPressed: onOpen, child: const Text('Acompanhar')),
         ],
       ),
     );
@@ -585,9 +615,8 @@ class _ConnectionBanner extends StatelessWidget {
                   isUnauthorized
                       ? 'Autenticação necessária'
                       : 'Sem conexão ao motor local',
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        color: DestiladorColors.danger,
-                      ),
+                  style: Theme.of(context).textTheme.titleMedium
+                      ?.copyWith(color: DestiladorColors.danger),
                 ),
               ),
             ],
@@ -599,7 +628,7 @@ class _ConnectionBanner extends StatelessWidget {
             spacing: DestiladorTokens.space2,
             runSpacing: DestiladorTokens.space2,
             children: [
-              if (isUnauthorized && onConnectOrPair != null)
+              if (onConnectOrPair != null)
                 FilledButton.icon(
                   key: const Key('library_pair_button'),
                   onPressed: onConnectOrPair,
@@ -687,10 +716,8 @@ class _FilterBar extends StatelessWidget {
             items: <PopupMenuEntry<String>>[
               const PopupMenuItem(value: '', child: Text('Todas as coleções')),
               ...collections.map(
-                (col) => PopupMenuItem<String>(
-                  value: col.id,
-                  child: Text(col.name),
-                ),
+                (col) =>
+                    PopupMenuItem<String>(value: col.id, child: Text(col.name)),
               ),
             ],
             onSelected: onCollectionChanged,
@@ -713,7 +740,9 @@ class _FilterBar extends StatelessWidget {
           ),
         _FilterChipDropdown(
           key: const Key('library_filter_language'),
-          label: selectedLanguage.isEmpty ? 'Idioma' : 'Idioma: $selectedLanguage',
+          label: selectedLanguage.isEmpty
+              ? 'Idioma'
+              : 'Idioma: $selectedLanguage',
           selected: selectedLanguage.isNotEmpty,
           items: const <PopupMenuEntry<String>>[
             PopupMenuItem(value: '', child: Text('Todos os idiomas')),
@@ -872,7 +901,7 @@ class _EmptyLibraryState extends StatelessWidget {
             hasFilters
                 ? 'Limpe os filtros ou ajuste a busca para ver suas fontes.'
                 : 'Importe um áudio, vídeo, legenda ou feed RSS autorizado para '
-                    'extrair afirmações com origem visível.',
+                      'extrair afirmações com origem visível.',
             style: textTheme.bodyMedium?.copyWith(
               color: DestiladorColors.textSecondary,
             ),
@@ -902,6 +931,7 @@ class _SourceTile extends StatelessWidget {
     required this.statusLabel,
     required this.statusColor,
     required this.isDeleting,
+    required this.isOrganizing,
     required this.onTap,
     this.onOrganize,
     required this.onDelete,
@@ -911,6 +941,7 @@ class _SourceTile extends StatelessWidget {
   final String statusLabel;
   final Color statusColor;
   final bool isDeleting;
+  final bool isOrganizing;
   final VoidCallback onTap;
   final VoidCallback? onOrganize;
   final VoidCallback onDelete;
@@ -918,11 +949,12 @@ class _SourceTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    final isBusy = isDeleting || isOrganizing;
     return Material(
       color: DestiladorColors.surface,
       borderRadius: BorderRadius.circular(DestiladorTokens.radiusLg),
       child: InkWell(
-        onTap: isDeleting ? null : onTap,
+        onTap: isBusy ? null : onTap,
         borderRadius: BorderRadius.circular(DestiladorTokens.radiusLg),
         child: Container(
           decoration: BoxDecoration(
@@ -946,15 +978,12 @@ class _SourceTile extends StatelessWidget {
                     ),
                   ),
                   Expanded(
-                    child: Text(
-                      item.title,
-                      style: textTheme.titleMedium,
-                    ),
+                    child: Text(item.title, style: textTheme.titleMedium),
                   ),
                   PopupMenuButton<String>(
                     key: Key('source_menu_${item.id}'),
                     tooltip: 'Mais opções',
-                    enabled: !isDeleting,
+                    enabled: !isBusy,
                     onSelected: (value) {
                       if (value == 'organize') onOrganize?.call();
                       if (value == 'delete') onDelete();
@@ -1008,10 +1037,7 @@ class _SourceTile extends StatelessWidget {
                     '${item.insightsCount} insights',
                     style: textTheme.bodySmall,
                   ),
-                  Text(
-                    item.language.toUpperCase(),
-                    style: textTheme.bodySmall,
-                  ),
+                  Text(item.language.toUpperCase(), style: textTheme.bodySmall),
                   Text(
                     statusLabel,
                     style: textTheme.labelMedium?.copyWith(
@@ -1042,6 +1068,29 @@ class _SourceTile extends StatelessWidget {
                         style: textTheme.labelSmall?.copyWith(
                           color: DestiladorColors.textSecondary,
                         ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+              if (isOrganizing) ...[
+                const SizedBox(height: DestiladorTokens.space2),
+                Row(
+                  key: Key('source_organizing_indicator_${item.id}'),
+                  children: [
+                    const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: DestiladorColors.action,
+                      ),
+                    ),
+                    const SizedBox(width: DestiladorTokens.space2),
+                    Text(
+                      'Atualizando vínculos…',
+                      style: textTheme.bodySmall?.copyWith(
+                        color: DestiladorColors.action,
                       ),
                     ),
                   ],
@@ -1186,17 +1235,12 @@ class _OrganizeGroupsDialogState extends State<_OrganizeGroupsDialog> {
               if (_error != null) ...[
                 Text(
                   _error!,
-                  style: Theme.of(context)
-                      .textTheme
-                      .bodySmall
+                  style: Theme.of(context).textTheme.bodySmall
                       ?.copyWith(color: DestiladorColors.danger),
                 ),
                 const SizedBox(height: DestiladorTokens.space2),
               ],
-              Text(
-                'Coleções',
-                style: Theme.of(context).textTheme.titleSmall,
-              ),
+              Text('Coleções', style: Theme.of(context).textTheme.titleSmall),
               const SizedBox(height: DestiladorTokens.space2),
               Wrap(
                 spacing: DestiladorTokens.space2,
@@ -1248,10 +1292,7 @@ class _OrganizeGroupsDialogState extends State<_OrganizeGroupsDialog> {
                   ),
                 ),
               const Divider(),
-              Text(
-                'Tags',
-                style: Theme.of(context).textTheme.titleSmall,
-              ),
+              Text('Tags', style: Theme.of(context).textTheme.titleSmall),
               const SizedBox(height: DestiladorTokens.space2),
               Wrap(
                 spacing: DestiladorTokens.space2,

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:destilador_client/core/api_client_pr08.dart';
@@ -40,6 +41,18 @@ class _FakeMediaPlayer implements TranscriptMediaPlayer {
   }
 
   @override
+  Future<void> playFile(
+    String filePath, {
+    Duration? position,
+    double playbackRate = 1.0,
+  }) async {
+    playCalled = true;
+    lastPlaybackRate = playbackRate;
+    lastSeekPosition = position;
+    _playingController.add(true);
+  }
+
+  @override
   Future<void> pause() async {
     pauseCalled = true;
     _playingController.add(false);
@@ -68,16 +81,31 @@ class _FakeMediaPlayer implements TranscriptMediaPlayer {
 }
 
 class _HighlightFakeApi implements DestiladorReadingApi {
-  _HighlightFakeApi({
-    List<HighlightItem>? initialHighlights,
-    this.mediaBytes,
-  }) : highlights = List<HighlightItem>.from(
-          initialHighlights ?? const <HighlightItem>[],
-        );
+  _HighlightFakeApi({List<HighlightItem>? initialHighlights, this.mediaBytes})
+    : highlights = List<HighlightItem>.from(
+        initialHighlights ?? const <HighlightItem>[],
+      );
 
   final List<HighlightItem> highlights;
   final List<int>? mediaBytes;
   int _nextId = 1;
+
+  @override
+  Future<bool> hasSourceMedia(String sourceId) async =>
+      mediaBytes != null && mediaBytes!.isNotEmpty;
+
+  @override
+  Future<File?> downloadSourceMediaToFile(
+    String sourceId,
+    File destination,
+  ) async {
+    if (mediaBytes == null || mediaBytes!.isEmpty) return null;
+    destination.writeAsBytesSync(mediaBytes!, flush: true);
+    return destination;
+  }
+
+  @override
+  Future<List<BackupInfo>> listBackups() async => const <BackupInfo>[];
 
   final List<SegmentItem> segments = const <SegmentItem>[
     SegmentItem(
@@ -137,8 +165,7 @@ class _HighlightFakeApi implements DestiladorReadingApi {
     String? q,
     int? fromMs,
     int? toMs,
-  }) async =>
-      segments;
+  }) async => segments;
 
   @override
   Future<List<NoteItem>> listNotes(String sourceId) async => const <NoteItem>[];
@@ -148,8 +175,7 @@ class _HighlightFakeApi implements DestiladorReadingApi {
     String sourceId, {
     required String note,
     String? insightId,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<void> deleteNote(String noteId) async {}
@@ -174,7 +200,9 @@ class _HighlightFakeApi implements DestiladorReadingApi {
       startMs: seg.startMs,
       endMs: seg.endMs,
       formattedRange: seg.formattedRange,
-      quote: (quote != null && quote.trim().isNotEmpty) ? quote.trim() : seg.text,
+      quote: (quote != null && quote.trim().isNotEmpty)
+          ? quote.trim()
+          : seg.text,
       note: (note != null && note.trim().isNotEmpty) ? note.trim() : null,
       createdAt: '2026-12-25T10:00:00Z',
     );
@@ -201,8 +229,7 @@ class _HighlightFakeApi implements DestiladorReadingApi {
     String? kind,
     int limit = 20,
     bool vectorEnabled = false,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<QaResponse> askQa({
@@ -211,8 +238,7 @@ class _HighlightFakeApi implements DestiladorReadingApi {
     String? collectionId,
     List<String>? tagIds,
     String? sessionId,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<ExportResult> createExport({
@@ -225,8 +251,7 @@ class _HighlightFakeApi implements DestiladorReadingApi {
     String? markdownPreset,
     bool? includeFrontmatter,
     String? filenamePattern,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<List<int>> downloadExportBytes(String exportId) =>
@@ -244,8 +269,7 @@ class _HighlightFakeApi implements DestiladorReadingApi {
     required String profile,
     String? baseUrl,
     String? model,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<BackupInfo> createBackup() => throw UnimplementedError();
@@ -254,8 +278,7 @@ class _HighlightFakeApi implements DestiladorReadingApi {
   Future<Map<String, dynamic>> restoreBackup(
     String filename, {
     String? expectedSha256,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<List<SessionRecord>> listSessions() => throw UnimplementedError();
@@ -295,7 +318,10 @@ void main() {
       expect(api.highlights, hasLength(1));
       expect(api.highlights.first.segmentId, 'seg-2');
       expect(find.text('DESTAQUE'), findsOneWidget);
-      expect(find.byKey(const Key('transcript-highlights-strip')), findsOneWidget);
+      expect(
+        find.byKey(const Key('transcript-highlights-strip')),
+        findsOneWidget,
+      );
       expect(find.byKey(const Key('highlight-chip-hl-1')), findsOneWidget);
 
       // Highlight seg-1 with optional note
@@ -316,8 +342,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('00:15'), findsWidgets);
 
-      // Remove highlight from seg-2
+      // Remove highlight from seg-2 (with confirmation dialog)
       await tester.tap(find.byKey(const Key('highlight-toggle-seg-2')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('destructive_confirm_accept')));
       await tester.pumpAndSettle();
       expect(api.highlights, hasLength(1));
       expect(find.byKey(const Key('highlight-chip-hl-1')), findsNothing);
@@ -387,7 +415,10 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('transcript-media-controls')), findsOneWidget);
+      expect(
+        find.byKey(const Key('transcript-media-controls')),
+        findsOneWidget,
+      );
       expect(find.byKey(const Key('transcript-speed-1.0x')), findsOneWidget);
       expect(find.byKey(const Key('transcript-speed-1.25x')), findsOneWidget);
       expect(find.byKey(const Key('transcript-speed-1.5x')), findsOneWidget);
@@ -496,9 +527,8 @@ void main() {
         MaterialApp(
           theme: buildDestiladorTheme(),
           builder: (context, child) => MediaQuery(
-            data: MediaQuery.of(context).copyWith(
-              textScaler: const TextScaler.linear(2.0),
-            ),
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: const TextScaler.linear(2.0)),
             child: child!,
           ),
           home: TranscriptScreen(
@@ -516,9 +546,8 @@ void main() {
         MaterialApp(
           theme: buildDestiladorTheme(),
           builder: (context, child) => MediaQuery(
-            data: MediaQuery.of(context).copyWith(
-              textScaler: const TextScaler.linear(2.0),
-            ),
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: const TextScaler.linear(2.0)),
             child: child!,
           ),
           home: ResultScreen(

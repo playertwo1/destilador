@@ -44,9 +44,7 @@ def test_sqlite_fts5_available() -> None:
     try:
         conn.execute("CREATE VIRTUAL TABLE docs USING fts5(title, body)")
         conn.execute("INSERT INTO docs (title, body) VALUES (?, ?)", ("Teste", "destilador local"))
-        row = conn.execute(
-            "SELECT title FROM docs WHERE docs MATCH ?", ("destilador",)
-        ).fetchone()
+        row = conn.execute("SELECT title FROM docs WHERE docs MATCH ?", ("destilador",)).fetchone()
         assert row == ("Teste",)
     finally:
         conn.close()

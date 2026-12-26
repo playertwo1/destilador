@@ -6,6 +6,7 @@ import '../../core/api_client.dart';
 import '../../core/models.dart';
 import '../../core/session_store.dart';
 import '../../core/theme.dart';
+import '../../shared/destructive_confirm_dialog.dart';
 
 /// Etapas exibidas em coluna na Tela 04 (em ordem do pipeline).
 const List<String> _pipelineStages = <String>[
@@ -29,12 +30,9 @@ const Map<String, String> _stageLabels = <String, String>{
 const Map<String, String> _errorMessages = <String, String>{
   'SOURCE_UNSUPPORTED':
       'Fonte não suportada. Importe um arquivo ou legenda autorizada.',
-  'LLM_UNAVAILABLE':
-      'O motor de extração não está disponível. Verifique o serviço local e tente novamente.',
-  'BUDGET_EXCEEDED':
-      'Orçamento do perfil remoto atingido. Os resultados anteriores foram preservados.',
-  'TRANSCRIPTION_FAILED':
-      'Não foi possível concluir a transcrição. Tente novamente ou importe legenda.',
+  'LLM_UNAVAILABLE': 'O motor de extração não está disponível. Verifique o serviço local e tente novamente.',
+  'BUDGET_EXCEEDED': 'Orçamento do perfil remoto atingido. Os resultados anteriores foram preservados.',
+  'TRANSCRIPTION_FAILED': 'Não foi possível concluir a transcrição. Tente novamente ou importe legenda.',
   'CANCELED': 'Processamento cancelado pelo usuário.',
 };
 
@@ -168,6 +166,16 @@ class _ProcessingScreenState extends State<ProcessingScreen> {
 
   Future<void> _cancelJob() async {
     if (_actionBusy) return;
+    final confirmed = await showDestructiveConfirmDialog(
+      context,
+      title: 'Cancelar processamento?',
+      message:
+          'O processamento em andamento será interrompido. Etapas ainda não '
+          'concluídas precisarão ser retomadas depois.',
+      confirmLabel: 'Confirmar cancelamento',
+      cancelLabel: 'Voltar',
+    );
+    if (!confirmed || !mounted || _actionBusy) return;
     setState(() {
       _actionBusy = true;
       _errorMessage = null;
@@ -285,8 +293,7 @@ class _ProcessingScreenState extends State<ProcessingScreen> {
     final job = _job;
     final stateLower = job?.state.toLowerCase() ?? '';
     final isTerminal = job?.isTerminal ?? false;
-    final hasDeterminateTotal =
-        job?.workTotal != null && (job!.workTotal! > 0);
+    final hasDeterminateTotal = job?.workTotal != null && (job!.workTotal! > 0);
 
     return Scaffold(
       body: SafeArea(
@@ -328,11 +335,18 @@ class _ProcessingScreenState extends State<ProcessingScreen> {
                 const SizedBox(height: DestiladorTokens.space4),
                 if (_loading && job == null)
                   const Padding(
-                    padding: EdgeInsets.symmetric(vertical: DestiladorTokens.space6),
+                    padding: EdgeInsets.symmetric(
+                      vertical: DestiladorTokens.space6,
+                    ),
                     child: Center(child: CircularProgressIndicator()),
                   )
                 else ...<Widget>[
-                  _buildProgressSection(theme, job, hasDeterminateTotal, isTerminal),
+                  _buildProgressSection(
+                    theme,
+                    job,
+                    hasDeterminateTotal,
+                    isTerminal,
+                  ),
                   const SizedBox(height: DestiladorTokens.space4),
                   if (stateLower == 'partial') _buildPartialBanner(theme),
                   if (stateLower == 'failed' && job != null)

@@ -30,8 +30,9 @@ class _FakeGroupedApiClient
   final List<String> attachedTags = <String>[];
 
   @override
-  Future<Map<String, dynamic>> health() async =>
-      <String, dynamic>{'status': 'ok'};
+  Future<Map<String, dynamic>> health() async => <String, dynamic>{
+    'status': 'ok',
+  };
 
   @override
   Future<List<SourceItem>> listSources({
@@ -44,20 +45,21 @@ class _FakeGroupedApiClient
   }) async {
     lastCollectionIdFilter = collectionId;
     lastTagFilter = tag;
-    return sources.where((s) {
-      if (collectionId != null && collectionId.isNotEmpty) {
-        if (!s.collections.any((c) => c.id == collectionId)) return false;
-      }
-      if (tag != null && tag.isNotEmpty) {
-        if (!s.tags.any(
-          (t) =>
-              t.id == tag || t.name.toLowerCase() == tag.toLowerCase(),
-        )) {
-          return false;
-        }
-      }
-      return true;
-    }).toList(growable: false);
+    return sources
+        .where((s) {
+          if (collectionId != null && collectionId.isNotEmpty) {
+            if (!s.collections.any((c) => c.id == collectionId)) return false;
+          }
+          if (tag != null && tag.isNotEmpty) {
+            if (!s.tags.any(
+              (t) => t.id == tag || t.name.toLowerCase() == tag.toLowerCase(),
+            )) {
+              return false;
+            }
+          }
+          return true;
+        })
+        .toList(growable: false);
   }
 
   @override
@@ -83,8 +85,7 @@ class _FakeGroupedApiClient
     String collectionId, {
     required String name,
     String? description,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<void> deleteCollection(String collectionId) async {}
@@ -146,16 +147,14 @@ class _FakeGroupedApiClient
     String language = 'pt-BR',
     bool permissionConfirmed = false,
     String? url,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<BatchPreflightResult> preflightBatch({
     required List<Map<String, dynamic>> items,
     String language = 'pt-BR',
     bool permissionConfirmed = false,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<UploadResult> uploadFile({
@@ -166,8 +165,7 @@ class _FakeGroupedApiClient
     String permissionBasis = 'user_confirmed',
     List<int>? bytes,
     String? filename,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<BatchImportResult> uploadFilesBatch({
@@ -176,8 +174,7 @@ class _FakeGroupedApiClient
     String language = 'pt-BR',
     bool permissionConfirmed = true,
     String permissionBasis = 'user_confirmed',
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<SourceItem> createUrlSource({
@@ -187,8 +184,7 @@ class _FakeGroupedApiClient
     String language = 'pt-BR',
     bool permissionConfirmed = true,
     String permissionBasis = 'user_confirmed',
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<BatchImportResult> createUrlSourcesBatch({
@@ -198,8 +194,7 @@ class _FakeGroupedApiClient
     String permissionBasis = 'user_confirmed',
     int maxEpisodes = 10,
     bool expandRss = true,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<List<LensItem>> listLenses() async => const <LensItem>[];
@@ -210,8 +205,7 @@ class _FakeGroupedApiClient
     required String title,
     required String description,
     required String prompt,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<JobStatus> startDistill({
@@ -221,8 +215,7 @@ class _FakeGroupedApiClient
     bool reuseTranscript = true,
     String? objective,
     String? idempotencyKey,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<BatchDistillResult> startDistillBatch({
@@ -232,8 +225,7 @@ class _FakeGroupedApiClient
     bool reuseTranscript = true,
     String? objective,
     String? idempotencyKey,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<JobStatus> getJob(String jobId) => throw UnimplementedError();
@@ -255,6 +247,20 @@ class _FakeScopedReadingApi implements DestiladorReadingApi {
   String? lastQaCollectionId;
   List<String>? lastQaTagIds;
   List<String>? lastQaScopeIds;
+
+  String? lastQaScopeIdsNote;
+
+  @override
+  Future<bool> hasSourceMedia(String sourceId) async => false;
+
+  @override
+  Future<File?> downloadSourceMediaToFile(
+    String sourceId,
+    File destination,
+  ) async => null;
+
+  @override
+  Future<List<BackupInfo>> listBackups() async => const <BackupInfo>[];
 
   @override
   Future<SearchResponse> searchLibrary({
@@ -317,8 +323,7 @@ class _FakeScopedReadingApi implements DestiladorReadingApi {
     String sourceId, {
     String? lensId,
     String? kind,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<List<TranscriptInfo>> listTranscripts(String sourceId) async =>
@@ -330,8 +335,7 @@ class _FakeScopedReadingApi implements DestiladorReadingApi {
     String? q,
     int? fromMs,
     int? toMs,
-  }) async =>
-      const <SegmentItem>[];
+  }) async => const <SegmentItem>[];
 
   @override
   Future<List<NoteItem>> listNotes(String sourceId) async => const <NoteItem>[];
@@ -341,8 +345,7 @@ class _FakeScopedReadingApi implements DestiladorReadingApi {
     String sourceId, {
     required String note,
     String? insightId,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<void> deleteNote(String noteId) async {}
@@ -357,8 +360,7 @@ class _FakeScopedReadingApi implements DestiladorReadingApi {
     required String segmentId,
     String? note,
     String? quote,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<void> deleteHighlight(String highlightId) async {}
@@ -377,8 +379,7 @@ class _FakeScopedReadingApi implements DestiladorReadingApi {
     String? markdownPreset,
     bool? includeFrontmatter,
     String? filenamePattern,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<List<int>> downloadExportBytes(String exportId) =>
@@ -396,8 +397,7 @@ class _FakeScopedReadingApi implements DestiladorReadingApi {
     required String profile,
     String? baseUrl,
     String? model,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<BackupInfo> createBackup() => throw UnimplementedError();
@@ -406,8 +406,7 @@ class _FakeScopedReadingApi implements DestiladorReadingApi {
   Future<Map<String, dynamic>> restoreBackup(
     String filename, {
     String? expectedSha256,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<List<SessionRecord>> listSessions() => throw UnimplementedError();
@@ -439,9 +438,7 @@ void main() {
             collections: <CollectionSummary>[
               CollectionSummary(id: 'col-1', name: 'Projeto IA'),
             ],
-            tags: <TagSummary>[
-              TagSummary(id: 'tag-1', name: 'LLM'),
-            ],
+            tags: <TagSummary>[TagSummary(id: 'tag-1', name: 'LLM')],
           ),
           SourceItem(
             id: 'src-2',
@@ -469,7 +466,10 @@ void main() {
       // Both sources visible initially, with collection & tag labels on src-1
       expect(find.text('Palestra LLM'), findsOneWidget);
       expect(find.text('Podcast Finanças'), findsOneWidget);
-      expect(find.byKey(const Key('library_filter_collection')), findsOneWidget);
+      expect(
+        find.byKey(const Key('library_filter_collection')),
+        findsOneWidget,
+      );
       expect(find.byKey(const Key('library_filter_tag')), findsOneWidget);
 
       // Filter by collection
@@ -518,66 +518,63 @@ void main() {
     },
   );
 
-  testWidgets(
-    'SearchScreen filtra por coleção e tag e limpa filtros',
-    (WidgetTester tester) async {
-      final api = _FakeGroupedApiClient(
-        collections: const <CollectionItem>[
-          CollectionItem(id: 'col-1', name: 'Projeto Rust', sourceCount: 2),
-        ],
-        tags: const <TagItem>[
-          TagItem(id: 'tag-1', name: 'Sistemas', sourceCount: 2),
-        ],
-        sources: const <SourceItem>[],
-      );
-      final readingApi = _FakeScopedReadingApi();
+  testWidgets('SearchScreen filtra por coleção e tag e limpa filtros', (
+    WidgetTester tester,
+  ) async {
+    final api = _FakeGroupedApiClient(
+      collections: const <CollectionItem>[
+        CollectionItem(id: 'col-1', name: 'Projeto Rust', sourceCount: 2),
+      ],
+      tags: const <TagItem>[
+        TagItem(id: 'tag-1', name: 'Sistemas', sourceCount: 2),
+      ],
+      sources: const <SourceItem>[],
+    );
+    final readingApi = _FakeScopedReadingApi();
 
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: buildDestiladorTheme(),
-          home: Scaffold(
-            body: SearchScreen(
-              readingApi: readingApi,
-              apiClient: api,
-              onOpenHit: (_, _, _, _, _) {},
-            ),
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildDestiladorTheme(),
+        home: Scaffold(
+          body: SearchScreen(
+            readingApi: readingApi,
+            apiClient: api,
+            onOpenHit: (_, _, _, _, _) {},
           ),
         ),
-      );
-      await tester.pumpAndSettle();
+      ),
+    );
+    await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('search_filter_collection')), findsOneWidget);
-      expect(find.byKey(const Key('search_filter_tag')), findsOneWidget);
+    expect(find.byKey(const Key('search_filter_collection')), findsOneWidget);
+    expect(find.byKey(const Key('search_filter_tag')), findsOneWidget);
 
-      await tester.tap(find.byKey(const Key('search_filter_collection')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Projeto Rust').last);
-      await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('search_filter_collection')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Projeto Rust').last);
+    await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const Key('search_filter_tag')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('#Sistemas').last);
-      await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('search_filter_tag')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('#Sistemas').last);
+    await tester.pumpAndSettle();
 
-      await tester.enterText(
-        find.byKey(const Key('search_query_field')),
-        'ownership',
-      );
-      await tester.tap(find.byKey(const Key('search_submit_button')));
-      await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('search_query_field')),
+      'ownership',
+    );
+    await tester.tap(find.byKey(const Key('search_submit_button')));
+    await tester.pumpAndSettle();
 
-      expect(readingApi.lastSearchCollectionId, 'col-1');
-      expect(readingApi.lastSearchTagIds, <String>['tag-1']);
+    expect(readingApi.lastSearchCollectionId, 'col-1');
+    expect(readingApi.lastSearchTagIds, <String>['tag-1']);
 
-      // Clear filters button removes collection & tag filters in one tap
-      await tester.tap(
-        find.byKey(const Key('search_clear_filters_row_button')),
-      );
-      await tester.pumpAndSettle();
-      expect(find.text('Coleção: Todas'), findsOneWidget);
-      expect(find.text('Tag: Todas'), findsOneWidget);
-    },
-  );
+    // Clear filters button removes collection & tag filters in one tap
+    await tester.tap(find.byKey(const Key('search_clear_filters_row_button')));
+    await tester.pumpAndSettle();
+    expect(find.text('Coleção: Todas'), findsOneWidget);
+    expect(find.text('Tag: Todas'), findsOneWidget);
+  });
 
   testWidgets(
     'QaScreen exibe coleções e tags no seletor, mostra rótulo ativo e envia collectionId',
@@ -667,9 +664,7 @@ void main() {
             collections: <CollectionSummary>[
               CollectionSummary(id: 'col-1', name: 'Projeto IA'),
             ],
-            tags: <TagSummary>[
-              TagSummary(id: 'tag-1', name: 'LLM'),
-            ],
+            tags: <TagSummary>[TagSummary(id: 'tag-1', name: 'LLM')],
           ),
         ],
       );
@@ -678,9 +673,8 @@ void main() {
         MaterialApp(
           theme: buildDestiladorTheme(),
           builder: (context, child) => MediaQuery(
-            data: MediaQuery.of(context).copyWith(
-              textScaler: const TextScaler.linear(2.0),
-            ),
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: const TextScaler.linear(2.0)),
             child: child!,
           ),
           home: Scaffold(
@@ -706,114 +700,114 @@ void main() {
     },
   );
 
-  test(
-    'HttpDestiladorApiClient e HttpDestiladorReadingApi enviam filtros de coleção e tag',
-    () async {
-      final previousOverrides = HttpOverrides.current;
-      HttpOverrides.global = null;
-      addTearDown(() {
-        HttpOverrides.global = previousOverrides;
-      });
-      final capturedRequests = <String>[];
-      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      addTearDown(() => server.close(force: true));
+  test('HttpDestiladorApiClient e HttpDestiladorReadingApi enviam filtros de coleção e tag', () async {
+    final previousOverrides = HttpOverrides.current;
+    HttpOverrides.global = null;
+    addTearDown(() {
+      HttpOverrides.global = previousOverrides;
+    });
+    final capturedRequests = <String>[];
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
 
-      server.listen((HttpRequest req) async {
-        final body = await utf8.decoder.bind(req).join();
-        capturedRequests.add('${req.method} ${req.uri} $body');
-        req.response.headers.contentType = ContentType.json;
-        if (req.uri.path == '/v1/collections' && req.method == 'GET') {
-          req.response.write(
-            jsonEncode(<Map<String, dynamic>>[
-              <String, dynamic>{'id': 'c1', 'name': 'Col 1', 'source_count': 1},
-            ]),
-          );
-        } else if (req.uri.path == '/v1/tags' && req.method == 'GET') {
-          req.response.write(
-            jsonEncode(<Map<String, dynamic>>[
-              <String, dynamic>{'id': 't1', 'name': 'Tag1', 'source_count': 1},
-            ]),
-          );
-        } else if (req.uri.path == '/v1/sources') {
-          req.response.write(
-            jsonEncode(<String, dynamic>{'items': <dynamic>[], 'next_cursor': null}),
-          );
-        } else if (req.uri.path == '/v1/search') {
-          req.response.write(
-            jsonEncode(<String, dynamic>{
-              'hits': <dynamic>[],
-              'search_mode': 'lexical',
-              'total': 0,
-            }),
-          );
-        } else if (req.uri.path == '/v1/qa') {
-          req.response.write(
-            jsonEncode(<String, dynamic>{
-              'session_id': 's1',
-              'message_id': 'm1',
-              'status': 'insufficient_evidence',
-              'answer': 'Sem evidências.',
-              'references': <dynamic>[],
-              'search_mode': 'lexical',
-            }),
-          );
-        } else {
-          req.response.write(jsonEncode(<String, dynamic>{'ok': true}));
-        }
-        await req.response.close();
-      });
+    server.listen((HttpRequest req) async {
+      final body = await utf8.decoder.bind(req).join();
+      capturedRequests.add('${req.method} ${req.uri} $body');
+      req.response.headers.contentType = ContentType.json;
+      if (req.uri.path == '/v1/collections' && req.method == 'GET') {
+        req.response.write(
+          jsonEncode(<Map<String, dynamic>>[
+            <String, dynamic>{'id': 'c1', 'name': 'Col 1', 'source_count': 1},
+          ]),
+        );
+      } else if (req.uri.path == '/v1/tags' && req.method == 'GET') {
+        req.response.write(
+          jsonEncode(<Map<String, dynamic>>[
+            <String, dynamic>{'id': 't1', 'name': 'Tag1', 'source_count': 1},
+          ]),
+        );
+      } else if (req.uri.path == '/v1/sources') {
+        req.response.write(
+          jsonEncode(<String, dynamic>{
+            'items': <dynamic>[],
+            'next_cursor': null,
+          }),
+        );
+      } else if (req.uri.path == '/v1/search') {
+        req.response.write(
+          jsonEncode(<String, dynamic>{
+            'hits': <dynamic>[],
+            'search_mode': 'lexical',
+            'total': 0,
+          }),
+        );
+      } else if (req.uri.path == '/v1/qa') {
+        req.response.write(
+          jsonEncode(<String, dynamic>{
+            'session_id': 's1',
+            'message_id': 'm1',
+            'status': 'insufficient_evidence',
+            'answer': 'Sem evidências.',
+            'references': <dynamic>[],
+            'search_mode': 'lexical',
+          }),
+        );
+      } else {
+        req.response.write(jsonEncode(<String, dynamic>{'ok': true}));
+      }
+      await req.response.close();
+    });
 
-      final client = HttpDestiladorApiClient(
-        baseUrl: 'http://127.0.0.1:${server.port}',
-        token: 'secret-tok',
-      );
-      addTearDown(client.close);
-      final reading = HttpDestiladorReadingApi(client);
+    final client = HttpDestiladorApiClient(
+      baseUrl: 'http://127.0.0.1:${server.port}',
+      token: 'secret-tok',
+    );
+    addTearDown(client.close);
+    final reading = HttpDestiladorReadingApi(client);
 
-      final cols = await client.listCollections();
-      expect(cols.single.name, 'Col 1');
-      final tags = await client.listTags();
-      expect(tags.single.name, 'Tag1');
+    final cols = await client.listCollections();
+    expect(cols.single.name, 'Col 1');
+    final tags = await client.listTags();
+    expect(tags.single.name, 'Tag1');
 
-      await client.listSources(collectionId: 'c1', tag: 'Tag1');
-      await reading.searchLibrary(
-        query: 'teste',
-        collectionId: 'c1',
-        tagIds: const <String>['t1'],
-      );
-      await reading.askQa(
-        question: 'oi?',
-        collectionId: 'c1',
-        tagIds: const <String>['t1'],
-      );
+    await client.listSources(collectionId: 'c1', tag: 'Tag1');
+    await reading.searchLibrary(
+      query: 'teste',
+      collectionId: 'c1',
+      tagIds: const <String>['t1'],
+    );
+    await reading.askQa(
+      question: 'oi?',
+      collectionId: 'c1',
+      tagIds: const <String>['t1'],
+    );
 
-      expect(
-        capturedRequests.any(
-          (r) =>
-              r.contains('GET /v1/sources?') &&
-              r.contains('collection_id=c1') &&
-              r.contains('tag=Tag1'),
-        ),
-        isTrue,
-      );
-      expect(
-        capturedRequests.any(
-          (r) =>
-              r.contains('POST /v1/search') &&
-              r.contains('"collection_id":"c1"') &&
-              r.contains('"tag_ids":["t1"]'),
-        ),
-        isTrue,
-      );
-      expect(
-        capturedRequests.any(
-          (r) =>
-              r.contains('POST /v1/qa') &&
-              r.contains('"collection_id":"c1"') &&
-              r.contains('"tag_ids":["t1"]'),
-        ),
-        isTrue,
-      );
-    },
-  );
+    expect(
+      capturedRequests.any(
+        (r) =>
+            r.contains('GET /v1/sources?') &&
+            r.contains('collection_id=c1') &&
+            r.contains('tag=Tag1'),
+      ),
+      isTrue,
+    );
+    expect(
+      capturedRequests.any(
+        (r) =>
+            r.contains('POST /v1/search') &&
+            r.contains('"collection_id":"c1"') &&
+            r.contains('"tag_ids":["t1"]'),
+      ),
+      isTrue,
+    );
+    expect(
+      capturedRequests.any(
+        (r) =>
+            r.contains('POST /v1/qa') &&
+            r.contains('"collection_id":"c1"') &&
+            r.contains('"tag_ids":["t1"]'),
+      ),
+      isTrue,
+    );
+  });
 }

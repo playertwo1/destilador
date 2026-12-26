@@ -1,10 +1,14 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
 import '../core/api_client.dart';
 import '../core/api_client_pr08.dart';
 import '../core/models.dart';
+import '../core/platform_file_service.dart';
 import '../core/session_store.dart';
 import '../core/theme.dart';
+import '../core/ui_labels.dart';
 import '../features/export/export_screen.dart';
 import '../features/import/import_screen.dart';
 import '../features/lenses/lenses_screen.dart';
@@ -40,6 +44,8 @@ class DestiladorApp extends StatelessWidget {
     this.apiClient,
     this.readingApi,
     this.stateStore,
+    this.fileService,
+    this.requireInitialPairing,
     this.lensesBuilder,
     this.processingBuilder,
   });
@@ -47,22 +53,27 @@ class DestiladorApp extends StatelessWidget {
   final DestiladorApiClient? apiClient;
   final DestiladorReadingApi? readingApi;
   final ClientStateStore? stateStore;
+  final PlatformFileService? fileService;
+  final bool? requireInitialPairing;
   final Widget Function(
     BuildContext context,
     String sourceId,
     String sourceTitle,
     void Function(String jobId) onStarted,
-  )? lensesBuilder;
+  )?
+  lensesBuilder;
   final Widget Function(
     BuildContext context,
     String jobId,
     VoidCallback onFinished,
-  )? processingBuilder;
+  )?
+  processingBuilder;
 
   @override
   Widget build(BuildContext context) {
     final resolvedClient = apiClient ?? HttpDestiladorApiClient();
-    final resolvedReading = readingApi ??
+    final resolvedReading =
+        readingApi ??
         (resolvedClient is HttpDestiladorApiClient
             ? HttpDestiladorReadingApi(resolvedClient)
             : HttpDestiladorReadingApi(HttpDestiladorApiClient()));
@@ -74,6 +85,8 @@ class DestiladorApp extends StatelessWidget {
         apiClient: resolvedClient,
         readingApi: resolvedReading,
         stateStore: stateStore ?? FileClientStateStore(),
+        fileService: fileService,
+        requireInitialPairing: requireInitialPairing,
         lensesBuilder: lensesBuilder,
         processingBuilder: processingBuilder,
       ),
@@ -87,6 +100,8 @@ class DestiladorShell extends StatefulWidget {
     required this.apiClient,
     this.readingApi,
     required this.stateStore,
+    this.fileService,
+    this.requireInitialPairing,
     this.lensesBuilder,
     this.processingBuilder,
   });
@@ -94,17 +109,21 @@ class DestiladorShell extends StatefulWidget {
   final DestiladorApiClient apiClient;
   final DestiladorReadingApi? readingApi;
   final ClientStateStore stateStore;
+  final PlatformFileService? fileService;
+  final bool? requireInitialPairing;
   final Widget Function(
     BuildContext context,
     String sourceId,
     String sourceTitle,
     void Function(String jobId) onStarted,
-  )? lensesBuilder;
+  )?
+  lensesBuilder;
   final Widget Function(
     BuildContext context,
     String jobId,
     VoidCallback onFinished,
-  )? processingBuilder;
+  )?
+  processingBuilder;
 
   @override
   State<DestiladorShell> createState() => _DestiladorShellState();
@@ -128,13 +147,17 @@ class _DestiladorShellState extends State<DestiladorShell> {
   int? _highlightEndMs;
   int _libraryRefreshToken = 0;
   bool _sessionReady = false;
+  String _currentBaseUrl = 'http://127.0.0.1:8765';
+  bool _hasToken = false;
+  bool _pairingDismissed = false;
 
   late final DestiladorReadingApi _readingApi;
 
   @override
   void initState() {
     super.initState();
-    _readingApi = widget.readingApi ??
+    _readingApi =
+        widget.readingApi ??
         (widget.apiClient is HttpDestiladorApiClient
             ? HttpDestiladorReadingApi(
                 widget.apiClient as HttpDestiladorApiClient,
@@ -161,11 +184,32 @@ class _DestiladorShellState extends State<DestiladorShell> {
     if (!mounted) return;
     setState(() {
       _sessionReady = true;
+      _currentBaseUrl = (savedBaseUrl != null && savedBaseUrl.isNotEmpty)
+          ? savedBaseUrl
+          : (widget.apiClient is HttpDestiladorApiClient
+                ? (widget.apiClient as HttpDestiladorApiClient).baseUrl
+                : 'http://127.0.0.1:8765');
+      _hasToken = savedToken != null && savedToken.trim().isNotEmpty;
       if (savedJobId != null && savedJobId.isNotEmpty) {
         _activeJobId = savedJobId;
         _viewedJobId = savedJobId;
         _panel = _ActivePanel.processing;
       }
+    });
+  }
+
+  Future<void> _refreshConnectionStatus() async {
+    final savedBaseUrl = await widget.stateStore.loadBaseUrl();
+    final savedToken = await widget.stateStore.loadToken();
+    if (!mounted) return;
+    setState(() {
+      if (savedBaseUrl != null && savedBaseUrl.isNotEmpty) {
+        _currentBaseUrl = savedBaseUrl;
+      } else if (widget.apiClient is HttpDestiladorApiClient) {
+        _currentBaseUrl = (widget.apiClient as HttpDestiladorApiClient).baseUrl;
+      }
+      _hasToken = savedToken != null && savedToken.trim().isNotEmpty;
+      _libraryRefreshToken += 1;
     });
   }
 
@@ -386,9 +430,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
       ),
     );
     if (connected == true && mounted) {
-      setState(() {
-        _libraryRefreshToken += 1;
-      });
+      await _refreshConnectionStatus();
     }
   }
 
@@ -461,11 +503,8 @@ class _DestiladorShellState extends State<DestiladorShell> {
           apiClient: widget.apiClient,
           readingApi: _readingApi,
           stateStore: widget.stateStore,
-          onAuthUpdated: () {
-            if (mounted) {
-              setState(() => _libraryRefreshToken += 1);
-            }
-          },
+          onConnectOrPair: _showConnectPairDialog,
+          onAuthUpdated: _refreshConnectionStatus,
         );
     }
   }
@@ -477,6 +516,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
       case _ActivePanel.importSource:
         return ImportScreen(
           apiClient: widget.apiClient,
+          fileService: widget.fileService,
           onImported: _onImported,
           onBatchImported: _onBatchImported,
           onOpenExistingSource: _onOpenExistingSource,
@@ -486,12 +526,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
         final sourceId = _selectedSourceId ?? '';
         final title = _selectedSourceTitle ?? sourceId;
         if (widget.lensesBuilder != null) {
-          return widget.lensesBuilder!(
-            context,
-            sourceId,
-            title,
-            _onJobStarted,
-          );
+          return widget.lensesBuilder!(context, sourceId, title, _onJobStarted);
         }
         return LensesScreen(
           api: widget.apiClient,
@@ -640,6 +675,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
         return ExportScreen(
           key: ValueKey<String>('export-$sourceId'),
           readingApi: _readingApi,
+          fileService: widget.fileService,
           sourceId: sourceId,
           sourceTitle: title,
           onBack: () {
@@ -649,6 +685,53 @@ class _DestiladorShellState extends State<DestiladorShell> {
     }
   }
 
+  Widget _buildPairedHostBar(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+    return Container(
+      key: const Key('shell_paired_host_bar'),
+      padding: const EdgeInsets.symmetric(
+        horizontal: DestiladorTokens.space3,
+        vertical: DestiladorTokens.space1,
+      ),
+      decoration: const BoxDecoration(
+        color: DestiladorColors.surface,
+        border: Border(bottom: BorderSide(color: DestiladorColors.border)),
+      ),
+      child: Row(
+        children: <Widget>[
+          Icon(
+            _hasToken ? Icons.verified_user_outlined : Icons.dns_outlined,
+            size: 16,
+            color: _hasToken
+                ? DestiladorColors.action
+                : DestiladorColors.textSecondary,
+          ),
+          const SizedBox(width: DestiladorTokens.space2),
+          Expanded(
+            child: Text(
+              'Motor: ${formatHostSummary(_currentBaseUrl)}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: textTheme.bodySmall?.copyWith(
+                color: DestiladorColors.textSecondary,
+              ),
+            ),
+          ),
+          TextButton.icon(
+            key: const Key('shell_pair_button'),
+            onPressed: _showConnectPairDialog,
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            ),
+            icon: const Icon(Icons.link, size: 16),
+            label: Text(_hasToken ? 'Trocar host' : 'Parear'),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (!_sessionReady) {
@@ -656,6 +739,25 @@ class _DestiladorShellState extends State<DestiladorShell> {
         body: Center(
           child: CircularProgressIndicator(color: DestiladorColors.action),
         ),
+      );
+    }
+
+    final shouldShowFirstRunPairing =
+        (widget.requireInitialPairing ?? Platform.isAndroid) &&
+        !_hasToken &&
+        !_pairingDismissed;
+    if (shouldShowFirstRunPairing) {
+      return _FirstRunPairingScreen(
+        apiClient: widget.apiClient,
+        stateStore: widget.stateStore,
+        initialBaseUrl: _currentBaseUrl,
+        onPaired: () {
+          setState(() => _pairingDismissed = true);
+          _refreshConnectionStatus();
+        },
+        onSkip: () {
+          setState(() => _pairingDismissed = true);
+        },
       );
     }
 
@@ -725,15 +827,20 @@ class _DestiladorShellState extends State<DestiladorShell> {
                 const VerticalDivider(width: 1),
                 SizedBox(
                   width: 360,
-                  child: _buildPrimaryTab(),
+                  child: Column(
+                    children: <Widget>[
+                      _buildPairedHostBar(context),
+                      Expanded(child: _buildPrimaryTab()),
+                    ],
+                  ),
                 ),
                 const VerticalDivider(width: 1),
                 Expanded(
-                  child: detail ??
+                  child:
+                      detail ??
                       const _PlaceholderPanel(
                         title: 'Leitura com origem visível',
-                        subtitle:
-                            'Selecione uma fonte na Biblioteca ou importe um novo conteúdo.',
+                        subtitle: 'Selecione uma fonte na Biblioteca ou importe um novo conteúdo.',
                         icon: Icons.menu_book_outlined,
                       ),
                 ),
@@ -753,13 +860,20 @@ class _DestiladorShellState extends State<DestiladorShell> {
       },
       child: Scaffold(
         body: SafeArea(
-          child: Stack(
-            children: [
-              Offstage(
-                offstage: detail != null,
-                child: _buildPrimaryTab(),
+          child: Column(
+            children: <Widget>[
+              if (detail == null) _buildPairedHostBar(context),
+              Expanded(
+                child: Stack(
+                  children: [
+                    Offstage(
+                      offstage: detail != null,
+                      child: _buildPrimaryTab(),
+                    ),
+                    ?detail,
+                  ],
+                ),
               ),
-              ?detail,
             ],
           ),
         ),
@@ -799,6 +913,203 @@ class _DestiladorShellState extends State<DestiladorShell> {
   }
 }
 
+class _FirstRunPairingScreen extends StatefulWidget {
+  const _FirstRunPairingScreen({
+    required this.apiClient,
+    required this.stateStore,
+    required this.initialBaseUrl,
+    required this.onPaired,
+    required this.onSkip,
+  });
+
+  final DestiladorApiClient apiClient;
+  final ClientStateStore stateStore;
+  final String initialBaseUrl;
+  final VoidCallback onPaired;
+  final VoidCallback onSkip;
+
+  @override
+  State<_FirstRunPairingScreen> createState() => _FirstRunPairingScreenState();
+}
+
+class _FirstRunPairingScreenState extends State<_FirstRunPairingScreen> {
+  late final TextEditingController _urlController;
+  final TextEditingController _codeController = TextEditingController();
+  final TextEditingController _deviceController = TextEditingController(
+    text: Platform.isAndroid ? 'Android' : 'Cliente',
+  );
+  bool _submitting = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _urlController = TextEditingController(text: widget.initialBaseUrl);
+  }
+
+  @override
+  void dispose() {
+    _urlController.dispose();
+    _codeController.dispose();
+    _deviceController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final url = _urlController.text.trim();
+    final code = _codeController.text.trim();
+    final device = _deviceController.text.trim().isEmpty
+        ? 'Dispositivo'
+        : _deviceController.text.trim();
+    if (url.isEmpty || code.isEmpty) {
+      setState(() {
+        _error = 'Informe o endereço do computador e o código de 6 dígitos.';
+      });
+      return;
+    }
+    setState(() {
+      _submitting = true;
+      _error = null;
+    });
+    try {
+      await widget.stateStore.saveBaseUrl(url);
+      if (widget.apiClient is HttpDestiladorApiClient) {
+        (widget.apiClient as HttpDestiladorApiClient).setBaseUrl(url);
+      }
+      final token = await widget.apiClient.exchangePairingCode(code, device);
+      await widget.stateStore.saveToken(token);
+      if (widget.apiClient is HttpDestiladorApiClient) {
+        (widget.apiClient as HttpDestiladorApiClient).setToken(token);
+      }
+      if (!mounted) return;
+      widget.onPaired();
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _submitting = false;
+        _error = e.message;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _submitting = false;
+        _error = 'Não foi possível parear com o computador: $e';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+    return Scaffold(
+      key: const Key('first_run_pairing_overlay'),
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(DestiladorTokens.space6),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 460),
+              child: Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(DestiladorTokens.space6),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      const Icon(
+                        Icons.devices_outlined,
+                        size: 44,
+                        color: DestiladorColors.action,
+                      ),
+                      const SizedBox(height: DestiladorTokens.space3),
+                      Text(
+                        'Conectar ao seu computador',
+                        style: textTheme.headlineSmall,
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: DestiladorTokens.space2),
+                      Text(
+                        'No Destilador do computador, abra Ajustes > Gerar código de pareamento e informe os dados abaixo.',
+                        style: textTheme.bodyMedium?.copyWith(
+                          color: DestiladorColors.textSecondary,
+                        ),
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: DestiladorTokens.space4),
+                      TextField(
+                        key: const Key('first_run_url_field'),
+                        controller: _urlController,
+                        enabled: !_submitting,
+                        decoration: const InputDecoration(
+                          labelText: 'Endereço do computador na rede',
+                          hintText: 'http://192.168.1.10:8765',
+                        ),
+                      ),
+                      const SizedBox(height: DestiladorTokens.space3),
+                      TextField(
+                        key: const Key('first_run_code_field'),
+                        controller: _codeController,
+                        enabled: !_submitting,
+                        keyboardType: TextInputType.number,
+                        decoration: const InputDecoration(
+                          labelText: 'Código de pareamento (6 dígitos)',
+                          hintText: '123456',
+                        ),
+                      ),
+                      const SizedBox(height: DestiladorTokens.space3),
+                      TextField(
+                        key: const Key('first_run_device_field'),
+                        controller: _deviceController,
+                        enabled: !_submitting,
+                        decoration: const InputDecoration(
+                          labelText: 'Nome deste dispositivo',
+                        ),
+                      ),
+                      if (_error != null) ...<Widget>[
+                        const SizedBox(height: DestiladorTokens.space3),
+                        Text(
+                          _error!,
+                          style: textTheme.bodySmall?.copyWith(
+                            color: DestiladorColors.danger,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: DestiladorTokens.space4),
+                      FilledButton.icon(
+                        key: const Key('first_run_pair_submit_button'),
+                        onPressed: _submitting ? null : _submit,
+                        icon: _submitting
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: DestiladorColors.bg,
+                                ),
+                              )
+                            : const Icon(Icons.vpn_key_outlined),
+                        label: Text(
+                          _submitting ? 'Conectando…' : 'Conectar e parear',
+                        ),
+                      ),
+                      const SizedBox(height: DestiladorTokens.space2),
+                      TextButton(
+                        key: const Key('first_run_pair_skip_button'),
+                        onPressed: _submitting ? null : widget.onSkip,
+                        child: const Text('Configurar depois'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _ConnectPairDialog extends StatefulWidget {
   const _ConnectPairDialog({
     required this.apiClient,
@@ -815,11 +1126,13 @@ class _ConnectPairDialog extends StatefulWidget {
 }
 
 class _ConnectPairDialogState extends State<_ConnectPairDialog> {
-  late final TextEditingController _baseUrlController =
-      TextEditingController(text: widget.initialBaseUrl);
+  late final TextEditingController _baseUrlController = TextEditingController(
+    text: widget.initialBaseUrl,
+  );
   final TextEditingController _credentialController = TextEditingController();
-  final TextEditingController _deviceNameController =
-      TextEditingController(text: 'Destilador Flutter');
+  final TextEditingController _deviceNameController = TextEditingController(
+    text: 'Destilador Flutter',
+  );
 
   bool _usePairingCode = true;
   bool _submitting = false;
@@ -859,8 +1172,10 @@ class _ConnectPairDialogState extends State<_ConnectPairDialog> {
         final deviceName = _deviceNameController.text.trim().isEmpty
             ? 'Destilador Flutter'
             : _deviceNameController.text.trim();
-        resolvedToken =
-            await widget.apiClient.exchangePairingCode(secret, deviceName);
+        resolvedToken = await widget.apiClient.exchangePairingCode(
+          secret,
+          deviceName,
+        );
       } else {
         resolvedToken = secret;
         if (widget.apiClient is HttpDestiladorApiClient) {
@@ -957,9 +1272,7 @@ class _ConnectPairDialogState extends State<_ConnectPairDialog> {
               const SizedBox(height: DestiladorTokens.space3),
               Text(
                 _error!,
-                style: Theme.of(context)
-                    .textTheme
-                    .bodySmall
+                style: Theme.of(context).textTheme.bodySmall
                     ?.copyWith(color: DestiladorColors.danger),
               ),
             ],
@@ -968,8 +1281,9 @@ class _ConnectPairDialogState extends State<_ConnectPairDialog> {
       ),
       actions: [
         TextButton(
-          onPressed:
-              _submitting ? null : () => Navigator.of(context).pop(false),
+          onPressed: _submitting
+              ? null
+              : () => Navigator.of(context).pop(false),
           child: const Text('Cancelar'),
         ),
         FilledButton(
