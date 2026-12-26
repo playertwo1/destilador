@@ -9,6 +9,8 @@ import '../../core/models.dart';
 import '../../core/models_pr08.dart';
 import '../../core/theme.dart';
 import '../../core/ui_labels.dart';
+import '../../shared/destructive_confirm_dialog.dart';
+import '../../shared/inline_error_banner.dart';
 import 'transcript_media_controller.dart';
 
 /// Converte string `MM:SS` ou `HH:MM:SS` para milissegundos; retorna `null` se inválida.
@@ -110,6 +112,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
   List<SegmentItem> _segments = const <SegmentItem>[];
   List<HighlightItem> _highlights = const <HighlightItem>[];
   final Set<String> _busySegmentIds = <String>{};
+  String? _highlightsLoadError;
   String? _highlightError;
 
   bool _mediaAvailable = false;
@@ -197,15 +200,27 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
   }
 
   Future<void> _loadHighlights() async {
+    if (mounted && _highlightsLoadError != null) {
+      setState(() => _highlightsLoadError = null);
+    }
     try {
       final items = await widget.readingApi.listHighlights(widget.sourceId);
       if (!mounted) return;
       setState(() {
         _highlights = items;
+        _highlightsLoadError = null;
         _highlightError = null;
       });
-    } catch (_) {
-      // Falha ao carregar destaques não deve bloquear a leitura da transcrição.
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _highlightsLoadError = e.message;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _highlightsLoadError = 'Não foi possível carregar os destaques: $e';
+      });
     }
   }
 
@@ -565,6 +580,23 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
 
   Future<void> _deleteHighlight(HighlightItem highlight) async {
     if (_busySegmentIds.contains(highlight.segmentId)) return;
+    final hasNote = highlight.note != null && highlight.note!.trim().isNotEmpty;
+    final confirmed = await showDestructiveConfirmDialog(
+      context,
+      title: 'Remover destaque?',
+      itemLabel: highlight.formattedRange,
+      message: hasNote
+          ? 'Este destaque possui uma nota pessoal vinculada que também será '
+                'removida. A transcrição original não será alterada.'
+          : 'Esta ação remove o destaque salvo deste trecho. A transcrição '
+                'original não será alterada.',
+      confirmLabel: 'Remover',
+    );
+    if (!confirmed ||
+        !mounted ||
+        _busySegmentIds.contains(highlight.segmentId)) {
+      return;
+    }
     setState(() {
       _busySegmentIds.add(highlight.segmentId);
       _highlightError = null;
@@ -630,35 +662,45 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
       );
     }
 
+    Widget buildEmptySegmentsCard() {
+      return Card(
+        key: const Key('transcript_empty_segments_card'),
+        child: Padding(
+          padding: const EdgeInsets.all(DestiladorTokens.space4),
+          child: Text(
+            'Nenhum segmento encontrado para esta transcrição.',
+            style: textTheme.bodyMedium?.copyWith(
+              color: DestiladorColors.textSecondary,
+            ),
+          ),
+        ),
+      );
+    }
+
+    Widget compactStatusBody;
     Widget listBody;
     if (_loading) {
-      listBody = const Center(
+      compactStatusBody = const Center(
         child: Padding(
           padding: EdgeInsets.all(DestiladorTokens.space6),
           child: CircularProgressIndicator(),
         ),
       );
+      listBody = compactStatusBody;
     } else if (_error != null) {
-      listBody = SingleChildScrollView(
+      compactStatusBody = Padding(
         padding: const EdgeInsets.all(DestiladorTokens.space4),
         child: _buildErrorCard(textTheme),
       );
+      listBody = SingleChildScrollView(child: compactStatusBody);
     } else if (_segments.isEmpty) {
-      listBody = SingleChildScrollView(
+      compactStatusBody = Padding(
         padding: const EdgeInsets.all(DestiladorTokens.space4),
-        child: Card(
-          child: Padding(
-            padding: const EdgeInsets.all(DestiladorTokens.space4),
-            child: Text(
-              'Nenhum segmento encontrado para esta transcrição.',
-              style: textTheme.bodyMedium?.copyWith(
-                color: DestiladorColors.textSecondary,
-              ),
-            ),
-          ),
-        ),
+        child: buildEmptySegmentsCard(),
       );
+      listBody = SingleChildScrollView(child: compactStatusBody);
     } else if (highlightedIndex != null && highlightedIndex > 0) {
+      compactStatusBody = const SizedBox.shrink();
       // CustomScrollView ancorado no segmento destacado: garante posicionamento
       // exato no 1o frame independente de fonte, largura, escala ou altura.
       listBody = CustomScrollView(
@@ -716,6 +758,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
         ],
       );
     } else {
+      compactStatusBody = const SizedBox.shrink();
       listBody = ListView.builder(
         controller: _scrollController,
         padding: const EdgeInsets.fromLTRB(
@@ -739,10 +782,6 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
       );
     }
 
-    final isCompactHeight =
-        MediaQuery.sizeOf(context).height < 520 ||
-        MediaQuery.textScalerOf(context).scale(16) > 26;
-
     return Scaffold(
       appBar: AppBar(
         leading: widget.onBack != null
@@ -759,18 +798,34 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
         ),
       ),
       body: SafeArea(
-        child: isCompactHeight && !hasSegments
-            ? SingleChildScrollView(child: buildHeader())
-            : Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  Flexible(
-                    flex: isCompactHeight ? 2 : 0,
-                    child: SingleChildScrollView(child: buildHeader()),
-                  ),
-                  Expanded(flex: 3, child: listBody),
-                ],
-              ),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final isCompactHeight =
+                constraints.maxHeight < 520 ||
+                MediaQuery.sizeOf(context).height < 520 ||
+                MediaQuery.textScalerOf(context).scale(16) > 26;
+            if (isCompactHeight && !hasSegments) {
+              return SingleChildScrollView(
+                key: const Key('transcript_compact_scroll'),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[buildHeader(), compactStatusBody],
+                ),
+              );
+            }
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Flexible(
+                  flex: isCompactHeight ? 2 : 0,
+                  child: SingleChildScrollView(child: buildHeader()),
+                ),
+                Expanded(flex: 3, child: listBody),
+              ],
+            );
+          },
+        ),
       ),
     );
   }
@@ -930,6 +985,15 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
                       onPressed: () => _jumpToHighlight(hl),
                     ),
                 ],
+              ),
+            ],
+            if (_highlightsLoadError != null) ...<Widget>[
+              const SizedBox(height: DestiladorTokens.space3),
+              InlineErrorBanner(
+                key: const Key('transcript_highlights_error_banner'),
+                message: _highlightsLoadError!,
+                onRetry: _loadHighlights,
+                retryButtonKey: const Key('transcript_highlights_retry_button'),
               ),
             ],
             if (_highlightError != null) ...<Widget>[

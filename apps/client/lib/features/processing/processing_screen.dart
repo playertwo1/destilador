@@ -6,6 +6,7 @@ import '../../core/api_client.dart';
 import '../../core/models.dart';
 import '../../core/session_store.dart';
 import '../../core/theme.dart';
+import '../../shared/destructive_confirm_dialog.dart';
 
 /// Etapas exibidas em coluna na Tela 04 (em ordem do pipeline).
 const List<String> _pipelineStages = <String>[
@@ -165,6 +166,16 @@ class _ProcessingScreenState extends State<ProcessingScreen> {
 
   Future<void> _cancelJob() async {
     if (_actionBusy) return;
+    final confirmed = await showDestructiveConfirmDialog(
+      context,
+      title: 'Cancelar processamento?',
+      message:
+          'O processamento em andamento será interrompido. Etapas ainda não '
+          'concluídas precisarão ser retomadas depois.',
+      confirmLabel: 'Confirmar cancelamento',
+      cancelLabel: 'Voltar',
+    );
+    if (!confirmed || !mounted || _actionBusy) return;
     setState(() {
       _actionBusy = true;
       _errorMessage = null;

@@ -10,6 +10,8 @@ import '../../core/models_pr08.dart';
 import '../../core/session_store.dart';
 import '../../core/theme.dart';
 import '../../core/ui_labels.dart';
+import '../../shared/destructive_confirm_dialog.dart';
+import '../../shared/inline_error_banner.dart';
 
 List<({String id, String label})> _availableProviderOptions() =>
     <({String id, String label})>[
@@ -64,6 +66,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   List<SessionRecord> _sessions = const <SessionRecord>[];
   String? _statusMessage;
   String? _errorMessage;
+  bool _hasLoadError = false;
 
   bool get _isMobileCompanion =>
       widget.isMobileCompanion ?? (Platform.isAndroid || Platform.isIOS);
@@ -81,6 +84,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _loadInitial() async {
+    if (mounted) {
+      setState(() {
+        _errorMessage = null;
+        _hasLoadError = false;
+      });
+    }
     final storedUrl = await widget.stateStore.loadBaseUrl();
     if (mounted) {
       _baseUrlController.text = storedUrl ?? 'http://127.0.0.1:8765';
@@ -102,11 +111,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
       }
     } on ApiException catch (e) {
       if (mounted) {
-        setState(() => _errorMessage = e.message);
+        setState(() {
+          _errorMessage = e.message;
+          _hasLoadError = true;
+        });
       }
     } catch (e) {
       if (mounted) {
-        setState(() => _errorMessage = 'Erro ao carregar ajustes: $e');
+        setState(() {
+          _errorMessage = 'Erro ao carregar ajustes: $e';
+          _hasLoadError = true;
+        });
       }
     }
 
@@ -116,6 +131,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (mounted) {
       setState(() => _loading = false);
     }
+  }
+
+  Future<void> _retryLoadInitial() async {
+    setState(() {
+      _loading = true;
+      _errorMessage = null;
+      _hasLoadError = false;
+    });
+    await _loadInitial();
   }
 
   Future<void> _loadBackups() async {
@@ -151,11 +175,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (!mounted) return;
       setState(() {
         _errorMessage ??= e.message;
+        _hasLoadError = true;
       });
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _errorMessage ??= 'Erro ao carregar sessões: $e';
+        _hasLoadError = true;
       });
     }
   }
@@ -453,6 +479,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _revokeSession(SessionRecord session) async {
+    if (_revokingSessionId != null) return;
+    final confirmed = await showDestructiveConfirmDialog(
+      context,
+      title: 'Revogar sessão pareada?',
+      itemLabel: session.label,
+      message:
+          'O dispositivo perderá acesso imediato ao motor local e precisará '
+          'ser pareado novamente.',
+      confirmLabel: 'Revogar',
+    );
+    if (!confirmed || !mounted || _revokingSessionId != null) return;
     setState(() {
       _revokingSessionId = session.id;
       _errorMessage = null;
@@ -496,20 +533,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
         Text('Ajustes', style: textTheme.headlineMedium),
         const SizedBox(height: DestiladorTokens.space4),
         if (_errorMessage != null) ...[
-          Container(
+          InlineErrorBanner(
             key: const Key('settings_error_banner'),
-            padding: const EdgeInsets.all(DestiladorTokens.space3),
-            decoration: BoxDecoration(
-              color: const Color(0xFF2D1E1E),
-              borderRadius: BorderRadius.circular(DestiladorTokens.radiusSm),
-              border: Border.all(color: DestiladorColors.danger),
-            ),
-            child: Text(
-              _errorMessage!,
-              style: textTheme.bodyMedium?.copyWith(
-                color: DestiladorColors.danger,
-              ),
-            ),
+            message: _errorMessage!,
+            onRetry: _hasLoadError ? _retryLoadInitial : null,
+            retryButtonKey: const Key('settings_error_retry_button'),
           ),
           const SizedBox(height: DestiladorTokens.space3),
         ],

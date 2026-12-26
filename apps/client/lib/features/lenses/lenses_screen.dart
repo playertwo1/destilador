@@ -5,6 +5,7 @@ import '../../core/api_client.dart';
 import '../../core/models.dart';
 import '../../core/session_store.dart';
 import '../../core/theme.dart';
+import '../../shared/actionable_empty_state.dart';
 import 'custom_lens_dialog.dart';
 
 /// Perfis de modelo disponíveis para seleção na Tela 03.
@@ -517,24 +518,15 @@ class _LensesScreenState extends State<LensesScreen> {
   }
 
   Widget _buildEmptyLenses(ThemeData theme) {
-    return Container(
-      padding: const EdgeInsets.all(DestiladorTokens.space4),
-      decoration: BoxDecoration(
-        color: DestiladorColors.surface,
-        borderRadius: BorderRadius.circular(DestiladorTokens.radiusLg),
-        border: Border.all(color: DestiladorColors.border),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Text('Nenhuma lente disponível', style: theme.textTheme.titleMedium),
-          const SizedBox(height: DestiladorTokens.space1),
-          Text(
-            'Crie uma lente personalizada para começar a destilação.',
-            style: theme.textTheme.bodySmall,
-          ),
-        ],
-      ),
+    return ActionableEmptyState(
+      key: const Key('lenses_empty_state'),
+      icon: Icons.tune,
+      title: 'Nenhuma lente disponível',
+      message: 'Crie uma lente personalizada para começar a destilação.',
+      actionLabel: 'Criar lente personalizada',
+      actionIcon: Icons.add,
+      actionButtonKey: const Key('empty_create_custom_lens_button'),
+      onAction: _openCreateCustomLensDialog,
     );
   }
 

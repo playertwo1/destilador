@@ -568,6 +568,8 @@ void main() {
         await tester.ensureVisible(find.byKey(const Key('cancel_job_button')));
         await tester.tap(find.byKey(const Key('cancel_job_button')));
         await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('destructive_confirm_accept')));
+        await tester.pumpAndSettle();
 
         expect(api.cancelJobCalls, 1);
         expect(await store.loadActiveJobId(), isNull);
