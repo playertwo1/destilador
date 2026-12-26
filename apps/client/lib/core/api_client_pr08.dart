@@ -1,8 +1,7 @@
-import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'api_client.dart';
+import 'http_transport.dart';
 import 'models.dart';
 import 'models_pr08.dart';
 
@@ -46,6 +45,13 @@ abstract class DestiladorReadingApi {
   Future<void> deleteHighlight(String highlightId);
 
   Future<List<int>?> fetchSourceMediaBytes(String sourceId);
+
+  Future<bool> hasSourceMedia(String sourceId) async => false;
+
+  Future<File?> downloadSourceMediaToFile(
+    String sourceId,
+    File destination,
+  ) async => null;
 
   Future<SearchResponse> searchLibrary({
     required String query,
@@ -91,6 +97,8 @@ abstract class DestiladorReadingApi {
     String? model,
   });
 
+  Future<List<BackupInfo>> listBackups() async => const <BackupInfo>[];
+
   Future<BackupInfo> createBackup();
 
   Future<Map<String, dynamic>> restoreBackup(
@@ -108,175 +116,32 @@ abstract class DestiladorReadingApi {
 /// Implementação HTTP usando `dart:io` `HttpClient` reutilizando `baseUrl` e
 /// `token` do [HttpDestiladorApiClient] (sempre no header `Authorization: Bearer`).
 class HttpDestiladorReadingApi implements DestiladorReadingApi {
-  HttpDestiladorReadingApi(
-    this.baseClient, {
-    HttpClient? httpClient,
-  }) : _httpClient = httpClient ?? HttpClient();
+  HttpDestiladorReadingApi(this.baseClient, {HttpClient? httpClient})
+    : _ownsTransport = httpClient != null,
+      _transport = httpClient != null
+          ? DestiladorHttpTransport(
+              baseUrlProvider: () => baseClient.baseUrl,
+              tokenProvider: () => baseClient.token,
+              timeout: baseClient.timeout,
+              httpClient: httpClient,
+            )
+          : baseClient.transport;
 
   final HttpDestiladorApiClient baseClient;
-  final HttpClient _httpClient;
-
-  Uri _buildUri(String path, [Map<String, String?>? query]) {
-    final base = baseClient.baseUrl;
-    final normalizedBase =
-        base.endsWith('/') ? base.substring(0, base.length - 1) : base;
-    final cleanPath = path.startsWith('/') ? path : '/$path';
-    final uri = Uri.parse('$normalizedBase$cleanPath');
-    if (query == null) return uri;
-    final filtered = <String, String>{};
-    for (final entry in query.entries) {
-      final value = entry.value?.trim();
-      if (value != null && value.isNotEmpty) {
-        filtered[entry.key] = value;
-      }
-    }
-    if (filtered.isEmpty) return uri;
-    return uri.replace(queryParameters: filtered);
-  }
-
-  void _applyHeaders(
-    HttpClientRequest request, {
-    bool json = true,
-    String accept = 'application/json',
-  }) {
-    request.headers.set(HttpHeaders.acceptHeader, accept);
-    if (json) {
-      request.headers.set(
-        HttpHeaders.contentTypeHeader,
-        'application/json; charset=utf-8',
-      );
-    }
-    final tok = baseClient.token?.trim();
-    if (tok != null && tok.isNotEmpty) {
-      request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $tok');
-    }
-  }
-
-  dynamic _tryDecode(String raw) {
-    if (raw.trim().isEmpty) return null;
-    try {
-      return jsonDecode(raw);
-    } catch (_) {
-      return null;
-    }
-  }
-
-  ApiException _parseError(int statusCode, dynamic decoded, String raw) {
-    if (decoded is Map<String, dynamic>) {
-      final errorObj = decoded['error'];
-      if (errorObj is Map<String, dynamic>) {
-        return ApiException(
-          statusCode,
-          (errorObj['code'] ?? 'HTTP_$statusCode').toString(),
-          (errorObj['message'] ?? 'Erro HTTP $statusCode.').toString(),
-          retryable: errorObj['retryable'] == true,
-          requestId: errorObj['request_id']?.toString(),
-        );
-      }
-      final detail = decoded['detail']?.toString();
-      if (detail != null && detail.isNotEmpty) {
-        return ApiException(statusCode, 'HTTP_$statusCode', detail);
-      }
-    }
-    final fallback =
-        raw.trim().isNotEmpty ? raw.trim() : 'Erro HTTP $statusCode.';
-    return ApiException(statusCode, 'HTTP_$statusCode', fallback);
-  }
+  final bool _ownsTransport;
+  final DestiladorHttpTransport _transport;
 
   Future<dynamic> _sendJson(
     String method,
     String path, {
     Map<String, String?>? query,
     Map<String, dynamic>? body,
-  }) async {
-    HttpClientResponse response;
-    try {
-      final uri = _buildUri(path, query);
-      final request =
-          await _httpClient.openUrl(method, uri).timeout(baseClient.timeout);
-      _applyHeaders(request, json: body != null);
-      if (body != null) {
-        final encoded = utf8.encode(jsonEncode(body));
-        request.contentLength = encoded.length;
-        request.add(encoded);
-      }
-      response = await request.close().timeout(baseClient.timeout);
-    } on SocketException catch (e) {
-      throw ApiException(
-        0,
-        'CONNECTION_ERROR',
-        'Sem conexão com o motor local: ${e.message}',
-        retryable: true,
-      );
-    } on HttpException catch (e) {
-      throw ApiException(
-        0,
-        'HTTP_ERROR',
-        'Falha de comunicação com o motor local: ${e.message}',
-        retryable: true,
-      );
-    } on Exception catch (e) {
-      throw ApiException(
-        0,
-        'NETWORK_ERROR',
-        'Não foi possível contatar o motor local: $e',
-        retryable: true,
-      );
-    }
-
-    final raw = await response
-        .transform(utf8.decoder)
-        .join()
-        .timeout(baseClient.timeout);
-    final decoded = _tryDecode(raw);
-
-    if (response.statusCode >= 200 && response.statusCode < 300) {
-      return decoded;
-    }
-    throw _parseError(response.statusCode, decoded, raw);
+  }) {
+    return _transport.sendJson(method, path, query: query, body: body);
   }
 
-  Future<List<int>> _sendBytes(String method, String path) async {
-    HttpClientResponse response;
-    try {
-      final uri = _buildUri(path);
-      final request =
-          await _httpClient.openUrl(method, uri).timeout(baseClient.timeout);
-      _applyHeaders(request, json: false, accept: '*/*');
-      response = await request.close().timeout(baseClient.timeout);
-    } on SocketException catch (e) {
-      throw ApiException(
-        0,
-        'CONNECTION_ERROR',
-        'Sem conexão com o motor local: ${e.message}',
-        retryable: true,
-      );
-    } on HttpException catch (e) {
-      throw ApiException(
-        0,
-        'HTTP_ERROR',
-        'Falha de comunicação com o motor local: ${e.message}',
-        retryable: true,
-      );
-    } on Exception catch (e) {
-      throw ApiException(
-        0,
-        'NETWORK_ERROR',
-        'Não foi possível contatar o motor local: $e',
-        retryable: true,
-      );
-    }
-
-    final builder = BytesBuilder(copy: false);
-    await for (final chunk in response.timeout(baseClient.timeout)) {
-      builder.add(chunk);
-    }
-    final bytes = builder.takeBytes();
-    if (response.statusCode >= 200 && response.statusCode < 300) {
-      return bytes;
-    }
-    final raw = utf8.decode(bytes, allowMalformed: true);
-    throw _parseError(response.statusCode, _tryDecode(raw), raw);
+  Future<List<int>> _sendBytes(String method, String path) {
+    return _transport.sendBytes(method, path);
   }
 
   @override
@@ -288,10 +153,7 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
     final res = await _sendJson(
       'GET',
       '/v1/sources/$sourceId/insights',
-      query: <String, String?>{
-        'lens_id': lensId,
-        'kind': kind,
-      },
+      query: <String, String?>{'lens_id': lensId, 'kind': kind},
     );
     if (res is Map<String, dynamic>) {
       return SourceInsightsResponse.fromJson(res);
@@ -346,9 +208,9 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
       );
       if (res is Map<String, dynamic> && res['items'] is List) {
         items.addAll(
-          (res['items'] as List)
-              .whereType<Map<String, dynamic>>()
-              .map(SegmentItem.fromJson),
+          (res['items'] as List).whereType<Map<String, dynamic>>().map(
+            SegmentItem.fromJson,
+          ),
         );
         final next = res['next_cursor']?.toString().trim();
         if (next == null || next.isEmpty || next == cursor) {
@@ -466,6 +328,19 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
       }
       rethrow;
     }
+  }
+
+  @override
+  Future<bool> hasSourceMedia(String sourceId) {
+    return _transport.sendHead('/v1/sources/$sourceId/media');
+  }
+
+  @override
+  Future<File?> downloadSourceMediaToFile(String sourceId, File destination) {
+    return _transport.downloadToFile(
+      '/v1/sources/$sourceId/media',
+      destination,
+    );
   }
 
   @override
@@ -615,6 +490,24 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
   }
 
   @override
+  Future<List<BackupInfo>> listBackups() async {
+    final res = await _sendJson('GET', '/v1/backups');
+    if (res is List) {
+      return res
+          .whereType<Map<String, dynamic>>()
+          .map(BackupInfo.fromJson)
+          .toList(growable: false);
+    }
+    if (res is Map<String, dynamic> && res['items'] is List) {
+      return (res['items'] as List)
+          .whereType<Map<String, dynamic>>()
+          .map(BackupInfo.fromJson)
+          .toList(growable: false);
+    }
+    return const <BackupInfo>[];
+  }
+
+  @override
   Future<BackupInfo> createBackup() async {
     final res = await _sendJson('POST', '/v1/backups');
     if (res is Map<String, dynamic>) {
@@ -667,6 +560,8 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
   }
 
   void close() {
-    _httpClient.close(force: true);
+    if (_ownsTransport) {
+      _transport.close(force: true);
+    }
   }
 }

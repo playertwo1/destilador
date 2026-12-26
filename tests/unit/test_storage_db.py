@@ -37,6 +37,11 @@ def test_migrations_from_scratch_and_idempotency(tmp_path: Path) -> None:
         "0002_indexes_and_triggers.sql",
         "0003_transcript_highlights.sql",
         "0004_collections_and_tags.sql",
+        "0005_job_indexes.sql",
+        "0006_sources_lookup_indexes.sql",
+        "0007_embeddings_binary_index.sql",
+        "0008_job_asr_windows.sql",
+        "0009_export_sources.sql",
     ]
     assert db.integrity_check() is True
 
@@ -49,6 +54,11 @@ def test_migrations_from_scratch_and_idempotency(tmp_path: Path) -> None:
         "0002_indexes_and_triggers.sql",
         "0003_transcript_highlights.sql",
         "0004_collections_and_tags.sql",
+        "0005_job_indexes.sql",
+        "0006_sources_lookup_indexes.sql",
+        "0007_embeddings_binary_index.sql",
+        "0008_job_asr_windows.sql",
+        "0009_export_sources.sql",
     ]
 
     expected_tables = {
@@ -73,6 +83,8 @@ def test_migrations_from_scratch_and_idempotency(tmp_path: Path) -> None:
         "tags",
         "source_tags",
         "exports",
+        "export_sources",
+        "job_asr_windows",
         "integration_events",
         "auth_sessions",
         "pairing_codes",
@@ -324,6 +336,11 @@ def test_concurrent_migrate_threads_and_processes(tmp_path: Path) -> None:
         "0002_indexes_and_triggers.sql",
         "0003_transcript_highlights.sql",
         "0004_collections_and_tags.sql",
+        "0005_job_indexes.sql",
+        "0006_sources_lookup_indexes.sql",
+        "0007_embeddings_binary_index.sql",
+        "0008_job_asr_windows.sql",
+        "0009_export_sources.sql",
     ]
     tdb = Database(thread_db_path)
     assert tdb.integrity_check() is True
@@ -357,6 +374,11 @@ def test_concurrent_migrate_threads_and_processes(tmp_path: Path) -> None:
         "0002_indexes_and_triggers.sql",
         "0003_transcript_highlights.sql",
         "0004_collections_and_tags.sql",
+        "0005_job_indexes.sql",
+        "0006_sources_lookup_indexes.sql",
+        "0007_embeddings_binary_index.sql",
+        "0008_job_asr_windows.sql",
+        "0009_export_sources.sql",
     ]
 
 
@@ -376,12 +398,12 @@ def test_migrate_creates_pre_upgrade_backup_when_pending_migration_exists(tmp_pa
     pre_upgrade_dir = db_path.parent / "pre_upgrade_backups"
     assert not pre_upgrade_dir.exists()
 
-    (mig_dir / "0005_add_extra_table.sql").write_text(
+    (mig_dir / "0010_add_extra_table.sql").write_text(
         "CREATE TABLE IF NOT EXISTS extra_upgrade_check (id TEXT PRIMARY KEY);\n",
         encoding="utf-8",
     )
     applied = db.migrate()
-    assert applied == ["0005_add_extra_table.sql"]
+    assert applied == ["0010_add_extra_table.sql"]
 
     backups = list(pre_upgrade_dir.glob("*.sqlite"))
     assert len(backups) == 1

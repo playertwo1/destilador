@@ -4,6 +4,7 @@ import '../../core/api_client_pr08.dart';
 import '../../core/models.dart';
 import '../../core/models_pr08.dart';
 import '../../core/theme.dart';
+import '../../core/ui_labels.dart';
 
 /// Rótulo legível em português para o tipo de suporte do insight.
 String _supportKindLabel(String raw) {
@@ -59,7 +60,8 @@ class ResultScreen extends StatefulWidget {
     String? segmentId,
     int startMs,
     int endMs,
-  ) onOpenEvidence;
+  )
+  onOpenEvidence;
   final VoidCallback? onOpenTranscript;
   final VoidCallback? onOpenExport;
   final VoidCallback? onChooseLenses;
@@ -148,19 +150,21 @@ class _ResultScreenState extends State<ResultScreen> {
 
   List<InsightItem> get _filteredInsights {
     final items = _response?.items ?? const <InsightItem>[];
-    return items.where((item) {
-      if (_selectedLensKey != null &&
-          _selectedLensKey!.isNotEmpty &&
-          item.lensKey != _selectedLensKey) {
-        return false;
-      }
-      if (_selectedSupportKind != null &&
-          _selectedSupportKind!.isNotEmpty &&
-          item.supportKind.toLowerCase() != _selectedSupportKind) {
-        return false;
-      }
-      return true;
-    }).toList(growable: false);
+    return items
+        .where((item) {
+          if (_selectedLensKey != null &&
+              _selectedLensKey!.isNotEmpty &&
+              item.lensKey != _selectedLensKey) {
+            return false;
+          }
+          if (_selectedSupportKind != null &&
+              _selectedSupportKind!.isNotEmpty &&
+              item.supportKind.toLowerCase() != _selectedSupportKind) {
+            return false;
+          }
+          return true;
+        })
+        .toList(growable: false);
   }
 
   Future<void> _createNote() async {
@@ -252,24 +256,24 @@ class _ResultScreenState extends State<ResultScreen> {
         child: _loading
             ? const Center(child: CircularProgressIndicator())
             : _error != null
-                ? _buildErrorState(textTheme)
-                : RefreshIndicator(
-                    onRefresh: _loadData,
-                    child: ListView(
-                      padding: const EdgeInsets.all(DestiladorTokens.space4),
-                      children: <Widget>[
-                        _buildQuickActions(),
-                        const SizedBox(height: DestiladorTokens.space4),
-                        _buildRelevanceMapSection(textTheme),
-                        const SizedBox(height: DestiladorTokens.space4),
-                        _buildFiltersSection(textTheme),
-                        const SizedBox(height: DestiladorTokens.space4),
-                        _buildInsightsSection(textTheme),
-                        const SizedBox(height: DestiladorTokens.space6),
-                        _buildNotesSection(textTheme),
-                      ],
-                    ),
-                  ),
+            ? _buildErrorState(textTheme)
+            : RefreshIndicator(
+                onRefresh: _loadData,
+                child: ListView(
+                  padding: const EdgeInsets.all(DestiladorTokens.space4),
+                  children: <Widget>[
+                    _buildQuickActions(),
+                    const SizedBox(height: DestiladorTokens.space4),
+                    _buildRelevanceMapSection(textTheme),
+                    const SizedBox(height: DestiladorTokens.space4),
+                    _buildFiltersSection(textTheme),
+                    const SizedBox(height: DestiladorTokens.space4),
+                    _buildInsightsSection(textTheme),
+                    const SizedBox(height: DestiladorTokens.space6),
+                    _buildNotesSection(textTheme),
+                  ],
+                ),
+              ),
       ),
     );
   }
@@ -351,8 +355,9 @@ class _ResultScreenState extends State<ResultScreen> {
                   label:
                       'Janela ${bucket.formattedRange}: ${bucket.insightCount} insight(s), pontuação ${bucket.score.toStringAsFixed(0)}. Abrir na transcrição.',
                   child: InkWell(
-                    borderRadius:
-                        BorderRadius.circular(DestiladorTokens.radiusSm),
+                    borderRadius: BorderRadius.circular(
+                      DestiladorTokens.radiusSm,
+                    ),
                     onTap: () => widget.onOpenEvidence(
                       widget.sourceId,
                       null,
@@ -439,7 +444,7 @@ class _ResultScreenState extends State<ResultScreen> {
             ),
             for (final key in lensKeys)
               _buildMinTouchFilterChip(
-                label: key,
+                label: formatLensKeyLabel(key),
                 selected: _selectedLensKey == key,
                 onSelected: (_) {
                   setState(() => _selectedLensKey = key);
@@ -516,10 +521,7 @@ class _ResultScreenState extends State<ResultScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        Text(
-          'Insights (${insights.length})',
-          style: textTheme.titleLarge,
-        ),
+        Text('Insights (${insights.length})', style: textTheme.titleLarge),
         const SizedBox(height: DestiladorTokens.space3),
         for (final insight in insights) ...<Widget>[
           _buildInsightCard(insight, textTheme),
@@ -542,8 +544,10 @@ class _ResultScreenState extends State<ResultScreen> {
               runSpacing: DestiladorTokens.space1,
               children: <Widget>[
                 Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(8),
                     border: Border.all(color: supportColor),
@@ -557,8 +561,10 @@ class _ResultScreenState extends State<ResultScreen> {
                   ),
                 ),
                 Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(8),
                     border: Border.all(color: DestiladorColors.border),
@@ -569,10 +575,7 @@ class _ResultScreenState extends State<ResultScreen> {
                   ),
                 ),
                 if (insight.lensKey.isNotEmpty)
-                  Text(
-                    insight.lensKey,
-                    style: textTheme.bodySmall,
-                  ),
+                  Text(insight.lensKey, style: textTheme.bodySmall),
               ],
             ),
             const SizedBox(height: DestiladorTokens.space2),
@@ -588,8 +591,9 @@ class _ResultScreenState extends State<ResultScreen> {
                   button: true,
                   label: 'Evidência ${ev.formattedRange}: ${ev.quote}',
                   child: InkWell(
-                    borderRadius:
-                        BorderRadius.circular(DestiladorTokens.radiusSm),
+                    borderRadius: BorderRadius.circular(
+                      DestiladorTokens.radiusSm,
+                    ),
                     onTap: () => widget.onOpenEvidence(
                       ev.sourceId.isNotEmpty ? ev.sourceId : widget.sourceId,
                       ev.segmentId.isNotEmpty ? ev.segmentId : null,
@@ -605,8 +609,9 @@ class _ResultScreenState extends State<ResultScreen> {
                         padding: const EdgeInsets.all(DestiladorTokens.space3),
                         decoration: BoxDecoration(
                           color: DestiladorColors.bg,
-                          borderRadius:
-                              BorderRadius.circular(DestiladorTokens.radiusSm),
+                          borderRadius: BorderRadius.circular(
+                            DestiladorTokens.radiusSm,
+                          ),
                           border: Border.all(color: DestiladorColors.border),
                         ),
                         child: Column(
@@ -707,8 +712,9 @@ class _ResultScreenState extends State<ResultScreen> {
                   padding: const EdgeInsets.all(DestiladorTokens.space3),
                   decoration: BoxDecoration(
                     color: DestiladorColors.bg,
-                    borderRadius:
-                        BorderRadius.circular(DestiladorTokens.radiusSm),
+                    borderRadius: BorderRadius.circular(
+                      DestiladorTokens.radiusSm,
+                    ),
                     border: Border.all(color: DestiladorColors.border),
                   ),
                   child: Row(
@@ -746,8 +752,9 @@ class _ResultScreenState extends State<ResultScreen> {
                   width: double.infinity,
                   decoration: BoxDecoration(
                     color: DestiladorColors.bg,
-                    borderRadius:
-                        BorderRadius.circular(DestiladorTokens.radiusSm),
+                    borderRadius: BorderRadius.circular(
+                      DestiladorTokens.radiusSm,
+                    ),
                     border: Border.all(color: DestiladorColors.border),
                   ),
                   child: Row(

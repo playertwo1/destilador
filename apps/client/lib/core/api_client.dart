@@ -1,8 +1,8 @@
-import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
+import 'http_transport.dart';
 import 'models.dart';
+import 'platform_file_service.dart';
 
 /// Contrato do cliente HTTP v1 do Destilador.
 abstract class DestiladorApiClient {
@@ -157,17 +157,25 @@ class HttpDestiladorApiClient
     String? token,
     this.timeout = const Duration(seconds: 20),
     HttpClient? httpClient,
-  })  : _baseUrl = baseUrl, // ignore: prefer_initializing_formals
-        _token = token, // ignore: prefer_initializing_formals
-        _httpClient = httpClient ?? HttpClient();
+  }) : _baseUrl = baseUrl, // ignore: prefer_initializing_formals
+       _token = token {
+    // ignore: prefer_initializing_formals
+    _transport = DestiladorHttpTransport(
+      baseUrlProvider: () => _baseUrl,
+      tokenProvider: () => _token,
+      timeout: timeout,
+      httpClient: httpClient,
+    );
+  }
 
   String _baseUrl;
   String? _token;
   final Duration timeout;
-  final HttpClient _httpClient;
+  late final DestiladorHttpTransport _transport;
 
   String get baseUrl => _baseUrl;
   String? get token => _token;
+  DestiladorHttpTransport get transport => _transport;
 
   void setBaseUrl(String url) {
     final trimmed = url.trim();
@@ -181,124 +189,20 @@ class HttpDestiladorApiClient
     _token = (trimmed == null || trimmed.isEmpty) ? null : trimmed;
   }
 
-  Uri _buildUri(String path, [Map<String, String?>? query]) {
-    final normalizedBase = _baseUrl.endsWith('/')
-        ? _baseUrl.substring(0, _baseUrl.length - 1)
-        : _baseUrl;
-    final cleanPath = path.startsWith('/') ? path : '/$path';
-    final uri = Uri.parse('$normalizedBase$cleanPath');
-    if (query == null) return uri;
-    final filtered = <String, String>{};
-    for (final entry in query.entries) {
-      final value = entry.value?.trim();
-      if (value != null && value.isNotEmpty) {
-        filtered[entry.key] = value;
-      }
-    }
-    if (filtered.isEmpty) return uri;
-    return uri.replace(queryParameters: filtered);
-  }
-
-  void _applyHeaders(HttpClientRequest request, {bool json = true}) {
-    request.headers.set(HttpHeaders.acceptHeader, 'application/json');
-    if (json) {
-      request.headers.set(
-        HttpHeaders.contentTypeHeader,
-        'application/json; charset=utf-8',
-      );
-    }
-    final tok = _token?.trim();
-    if (tok != null && tok.isNotEmpty) {
-      request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $tok');
-    }
-  }
-
   Future<dynamic> _sendJson(
     String method,
     String path, {
     Map<String, String?>? query,
     Map<String, dynamic>? body,
     Map<String, String>? extraHeaders,
-  }) async {
-    HttpClientResponse response;
-    try {
-      final uri = _buildUri(path, query);
-      final request = await _httpClient.openUrl(method, uri).timeout(timeout);
-      _applyHeaders(request, json: body != null);
-      extraHeaders?.forEach(request.headers.set);
-      if (body != null) {
-        final encoded = utf8.encode(jsonEncode(body));
-        request.contentLength = encoded.length;
-        request.add(encoded);
-      }
-      response = await request.close().timeout(timeout);
-    } on SocketException catch (e) {
-      throw ApiException(
-        0,
-        'CONNECTION_ERROR',
-        'Sem conexão com o motor local: ${e.message}',
-        retryable: true,
-      );
-    } on HttpException catch (e) {
-      throw ApiException(
-        0,
-        'HTTP_ERROR',
-        'Falha de comunicação com o motor local: ${e.message}',
-        retryable: true,
-      );
-    } on Exception catch (e) {
-      throw ApiException(
-        0,
-        'NETWORK_ERROR',
-        'Não foi possível contatar o motor local: $e',
-        retryable: true,
-      );
-    }
-
-    final raw = await response.transform(utf8.decoder).join().timeout(timeout);
-    final decoded = _tryDecode(raw);
-
-    if (response.statusCode >= 200 && response.statusCode < 300) {
-      return decoded;
-    }
-    throw _parseError(response.statusCode, decoded, raw);
-  }
-
-  dynamic _tryDecode(String raw) {
-    if (raw.trim().isEmpty) return null;
-    try {
-      return jsonDecode(raw);
-    } catch (_) {
-      return null;
-    }
-  }
-
-  ApiException _parseError(int statusCode, dynamic decoded, String raw) {
-    if (decoded is Map<String, dynamic>) {
-      final errorObj = decoded['error'];
-      final existingSourceId = decoded['existing_source_id']?.toString();
-      if (errorObj is Map<String, dynamic>) {
-        return ApiException(
-          statusCode,
-          (errorObj['code'] ?? 'HTTP_$statusCode').toString(),
-          (errorObj['message'] ?? 'Erro HTTP $statusCode.').toString(),
-          retryable: errorObj['retryable'] == true,
-          requestId: errorObj['request_id']?.toString(),
-          existingSourceId: existingSourceId,
-        );
-      }
-      final detail = decoded['detail']?.toString();
-      if (detail != null && detail.isNotEmpty) {
-        return ApiException(
-          statusCode,
-          'HTTP_$statusCode',
-          detail,
-          existingSourceId: existingSourceId,
-        );
-      }
-    }
-    final fallback = raw.trim().isNotEmpty ? raw.trim() : 'Erro HTTP $statusCode.';
-    return ApiException(statusCode, 'HTTP_$statusCode', fallback);
+  }) {
+    return _transport.sendJson(
+      method,
+      path,
+      query: query,
+      body: body,
+      extraHeaders: extraHeaders,
+    );
   }
 
   @override
@@ -428,72 +332,35 @@ class HttpDestiladorApiClient
     List<int>? bytes,
     String? filename,
   }) async {
-    final resolvedBytes = bytes ?? await File(filePath).readAsBytes();
-    final resolvedName =
-        filename ?? filePath.split(RegExp(r'[/\\]')).last;
-    final boundary = '----destilador-${DateTime.now().microsecondsSinceEpoch}';
-
-    final uri = _buildUri('/v1/sources/upload');
-    HttpClientResponse response;
-    try {
-      final request = await _httpClient.openUrl('POST', uri).timeout(timeout);
-      _applyHeaders(request, json: false);
-      request.headers.set(
-        HttpHeaders.contentTypeHeader,
-        'multipart/form-data; boundary=$boundary',
-      );
-
-      final builder = BytesBuilder(copy: false);
-      void addField(String name, String value) {
-        builder.add(utf8.encode('--$boundary\r\n'));
-        builder.add(
-          utf8.encode('Content-Disposition: form-data; name="$name"\r\n\r\n'),
-        );
-        builder.add(utf8.encode('$value\r\n'));
-      }
-
-      addField('title', title);
-      addField('language', language);
-      addField('permission_basis', permissionBasis);
-      addField('permission_confirmed', permissionConfirmed ? 'true' : 'false');
-
-      builder.add(utf8.encode('--$boundary\r\n'));
-      builder.add(utf8.encode(
-        'Content-Disposition: form-data; name="file"; filename="$resolvedName"\r\n'
-        'Content-Type: application/octet-stream\r\n\r\n',
-      ));
-      builder.add(resolvedBytes);
-      builder.add(utf8.encode('\r\n--$boundary--\r\n'));
-
-      final payloadBytes = builder.takeBytes();
-      request.contentLength = payloadBytes.length;
-      request.add(payloadBytes);
-      response = await request.close().timeout(timeout);
-    } on SocketException catch (e) {
-      throw ApiException(
-        0,
-        'CONNECTION_ERROR',
-        'Sem conexão com o motor local: ${e.message}',
-        retryable: true,
-      );
-    } on Exception catch (e) {
-      throw ApiException(
-        0,
-        'NETWORK_ERROR',
-        'Falha ao enviar arquivo: $e',
-        retryable: true,
-      );
+    final resolvedName = filename ?? filePath.split(RegExp(r'[/\\]')).last;
+    final spec = bytes != null
+        ? MultipartFileSpec(
+            fieldName: 'file',
+            filename: resolvedName,
+            bytes: bytes,
+          )
+        : MultipartFileSpec(
+            fieldName: 'file',
+            filename: resolvedName,
+            file: File(filePath),
+          );
+    final decoded = await _transport.sendMultipart(
+      '/v1/sources/upload',
+      fields: <MapEntry<String, String>>[
+        MapEntry<String, String>('title', title),
+        MapEntry<String, String>('language', language),
+        MapEntry<String, String>('permission_basis', permissionBasis),
+        MapEntry<String, String>(
+          'permission_confirmed',
+          permissionConfirmed ? 'true' : 'false',
+        ),
+      ],
+      files: <MultipartFileSpec>[spec],
+    );
+    if (decoded is Map<String, dynamic>) {
+      return UploadResult.fromJson(decoded);
     }
-
-    final raw = await response.transform(utf8.decoder).join().timeout(timeout);
-    final decoded = _tryDecode(raw);
-    if (response.statusCode >= 200 && response.statusCode < 300) {
-      if (decoded is Map<String, dynamic>) {
-        return UploadResult.fromJson(decoded);
-      }
-      throw const ApiException(500, 'INVALID_RESPONSE', 'Resposta inválida.');
-    }
-    throw _parseError(response.statusCode, decoded, raw);
+    throw const ApiException(500, 'INVALID_RESPONSE', 'Resposta inválida.');
   }
 
   @override
@@ -503,80 +370,83 @@ class HttpDestiladorApiClient
     String language = 'pt-BR',
     bool permissionConfirmed = true,
     String permissionBasis = 'user_confirmed',
-  }) async {
-    final boundary = '----destilador-batch-${DateTime.now().microsecondsSinceEpoch}';
-    final uri = _buildUri('/v1/sources/upload/batch');
-    HttpClientResponse response;
-    try {
-      final request = await _httpClient.openUrl('POST', uri).timeout(timeout);
-      _applyHeaders(request, json: false);
-      request.headers.set(
-        HttpHeaders.contentTypeHeader,
-        'multipart/form-data; boundary=$boundary',
-      );
+  }) {
+    final specs = <MultipartFileSpec>[
+      for (final filePath in filePaths)
+        MultipartFileSpec(
+          fieldName: 'files',
+          filename: filePath.split(RegExp(r'[/\\]')).last,
+          file: File(filePath),
+        ),
+    ];
+    return _uploadSpecsBatch(
+      specs: specs,
+      titles: titles,
+      language: language,
+      permissionConfirmed: permissionConfirmed,
+      permissionBasis: permissionBasis,
+    );
+  }
 
-      final builder = BytesBuilder(copy: false);
-      void addField(String name, String value) {
-        builder.add(utf8.encode('--$boundary\r\n'));
-        builder.add(
-          utf8.encode('Content-Disposition: form-data; name="$name"\r\n\r\n'),
-        );
-        builder.add(utf8.encode('$value\r\n'));
-      }
-
-      addField('language', language);
-      addField('permission_basis', permissionBasis);
-      addField('permission_confirmed', permissionConfirmed ? 'true' : 'false');
-      if (titles != null) {
-        for (final t in titles) {
-          addField('titles', t);
-        }
-      }
-
-      for (final filePath in filePaths) {
-        final resolvedBytes = await File(filePath).readAsBytes();
-        final resolvedName = filePath.split(RegExp(r'[/\\]')).last;
-        builder.add(utf8.encode('--$boundary\r\n'));
-        builder.add(
-          utf8.encode(
-            'Content-Disposition: form-data; name="files"; filename="$resolvedName"\r\n'
-            'Content-Type: application/octet-stream\r\n\r\n',
+  Future<BatchImportResult> uploadPickedFilesBatch({
+    required List<PickedLocalFile> pickedFiles,
+    List<String>? titles,
+    String language = 'pt-BR',
+    bool permissionConfirmed = true,
+    String permissionBasis = 'user_confirmed',
+  }) {
+    final specs = <MultipartFileSpec>[
+      for (final picked in pickedFiles)
+        if (picked.bytes != null)
+          MultipartFileSpec(
+            fieldName: 'files',
+            filename: picked.name,
+            bytes: picked.bytes,
+          )
+        else if (picked.hasLocalPath)
+          MultipartFileSpec(
+            fieldName: 'files',
+            filename: picked.name,
+            file: File(picked.path!),
           ),
-        );
-        builder.add(resolvedBytes);
-        builder.add(utf8.encode('\r\n'));
-      }
-      builder.add(utf8.encode('--$boundary--\r\n'));
+    ];
+    return _uploadSpecsBatch(
+      specs: specs,
+      titles: titles,
+      language: language,
+      permissionConfirmed: permissionConfirmed,
+      permissionBasis: permissionBasis,
+    );
+  }
 
-      final payloadBytes = builder.takeBytes();
-      request.contentLength = payloadBytes.length;
-      request.add(payloadBytes);
-      response = await request.close().timeout(timeout);
-    } on SocketException catch (e) {
-      throw ApiException(
-        0,
-        'CONNECTION_ERROR',
-        'Sem conexão com o motor local: ${e.message}',
-        retryable: true,
-      );
-    } on Exception catch (e) {
-      throw ApiException(
-        0,
-        'NETWORK_ERROR',
-        'Falha ao enviar lote de arquivos: $e',
-        retryable: true,
-      );
-    }
+  Future<BatchImportResult> _uploadSpecsBatch({
+    required List<MultipartFileSpec> specs,
+    List<String>? titles,
+    String language = 'pt-BR',
+    bool permissionConfirmed = true,
+    String permissionBasis = 'user_confirmed',
+  }) async {
+    final fields = <MapEntry<String, String>>[
+      MapEntry<String, String>('language', language),
+      MapEntry<String, String>('permission_basis', permissionBasis),
+      MapEntry<String, String>(
+        'permission_confirmed',
+        permissionConfirmed ? 'true' : 'false',
+      ),
+      if (titles != null)
+        for (final t in titles) MapEntry<String, String>('titles', t),
+    ];
 
-    final raw = await response.transform(utf8.decoder).join().timeout(timeout);
-    final decoded = _tryDecode(raw);
-    if (response.statusCode >= 200 && response.statusCode < 300) {
-      if (decoded is Map<String, dynamic>) {
-        return BatchImportResult.fromJson(decoded);
-      }
-      throw const ApiException(500, 'INVALID_RESPONSE', 'Resposta inválida.');
+    final decoded = await _transport.sendMultipart(
+      '/v1/sources/upload/batch',
+      fields: fields,
+      files: specs,
+      boundaryPrefix: '----destilador-batch',
+    );
+    if (decoded is Map<String, dynamic>) {
+      return BatchImportResult.fromJson(decoded);
     }
-    throw _parseError(response.statusCode, decoded, raw);
+    throw const ApiException(500, 'INVALID_RESPONSE', 'Resposta inválida.');
   }
 
   @override
@@ -775,10 +645,9 @@ class HttpDestiladorApiClient
       },
     );
     if (res is Map<String, dynamic>) {
-      final tok =
-          (res['token'] ?? res['access_token'] ?? res['session_token'])
-              ?.toString()
-              .trim();
+      final tok = (res['token'] ?? res['access_token'] ?? res['session_token'])
+          ?.toString()
+          .trim();
       if (tok != null && tok.isNotEmpty) {
         setToken(tok);
         return tok;
@@ -940,6 +809,6 @@ class HttpDestiladorApiClient
   }
 
   void close() {
-    _httpClient.close(force: true);
+    _transport.close(force: true);
   }
 }

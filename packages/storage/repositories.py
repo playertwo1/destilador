@@ -417,11 +417,7 @@ class SourceRepository:
                 raw_state = job["state"]
                 item["status"] = "ready" if raw_state == "succeeded" else raw_state
                 work_total = job["work_total"]
-                if (
-                    raw_state in _ACTIVE_JOB_STATES
-                    and work_total is not None
-                    and work_total > 0
-                ):
+                if raw_state in _ACTIVE_JOB_STATES and work_total is not None and work_total > 0:
                     item["progress"] = round(job["work_done"] / work_total, 4)
                 else:
                     item["progress"] = None
@@ -484,9 +480,7 @@ class SourceRepository:
             "deleted_at": None,
         }
 
-    def get_source(
-        self, source_id: str, include_deleted: bool = False
-    ) -> dict[str, Any] | None:
+    def get_source(self, source_id: str, include_deleted: bool = False) -> dict[str, Any] | None:
         query = (
             "SELECT id, kind, canonical_url, external_id, title, duration_ms, language, "
             "permission_basis, created_at, deleted_at FROM sources WHERE id = ?"
@@ -531,9 +525,7 @@ class SourceRepository:
                 clauses.append(f"{latest_job_state_sql} IN ({placeholders})")
                 params.extend(_ACTIVE_JOB_STATES)
             elif status == "ready":
-                clauses.append(
-                    f"COALESCE({latest_job_state_sql}, 'succeeded') = 'succeeded'"
-                )
+                clauses.append(f"COALESCE({latest_job_state_sql}, 'succeeded') = 'succeeded'")
             else:
                 clauses.append(f"{latest_job_state_sql} = ?")
                 params.append(status)
@@ -720,9 +712,7 @@ class HighlightRepository:
             end_ms = int(seg_row["end_ms"])
             canonical_text = str(seg_row["text"]).strip()
             resolved_quote = (
-                quote.strip()
-                if isinstance(quote, str) and quote.strip()
-                else canonical_text
+                quote.strip() if isinstance(quote, str) and quote.strip() else canonical_text
             )
             highlight_id = new_uuid()
             created_at = utc_now_iso()
@@ -785,20 +775,6 @@ class HighlightRepository:
             ).fetchall()
             return [self._row_to_dict(row) for row in rows]
 
-    def get_highlight(self, highlight_id: str) -> dict[str, Any] | None:
-        with self.db.connect() as conn:
-            row = conn.execute(
-                """
-                SELECT
-                    id, source_id, transcript_id, segment_id,
-                    start_ms, end_ms, quote, note, created_at
-                FROM transcript_highlights
-                WHERE id = ?
-                """,
-                (highlight_id,),
-            ).fetchone()
-            return self._row_to_dict(row) if row is not None else None
-
     def delete_highlight(self, highlight_id: str) -> bool:
         with self.db.connect() as conn:
             cur = conn.execute(
@@ -807,6 +783,10 @@ class HighlightRepository:
             )
             conn.execute(
                 "DELETE FROM search_fts WHERE entity_type = 'highlight' AND entity_id = ?",
+                (highlight_id,),
+            )
+            conn.execute(
+                "DELETE FROM embeddings WHERE entity_type = 'highlight' AND entity_id = ?",
                 (highlight_id,),
             )
             return cur.rowcount > 0
@@ -979,10 +959,6 @@ class CollectionRepository:
             ).fetchall()
             return [dict(row) for row in rows]
 
-    def get_collection(self, collection_id: str) -> dict[str, Any] | None:
-        with self.db.connect() as conn:
-            return self._get_collection_row(conn, collection_id)
-
     def create_collection(self, name: str, description: str = "") -> dict[str, Any]:
         clean_name = name.strip()
         if not clean_name:
@@ -1045,9 +1021,7 @@ class CollectionRepository:
                         status_code=404,
                     )
                 next_desc = (
-                    description.strip()
-                    if description is not None
-                    else str(existing["description"])
+                    description.strip() if description is not None else str(existing["description"])
                 )
                 conn.execute(
                     """
@@ -1203,10 +1177,6 @@ class TagRepository:
                 """
             ).fetchall()
             return [dict(row) for row in rows]
-
-    def get_tag(self, tag_id: str) -> dict[str, Any] | None:
-        with self.db.connect() as conn:
-            return self._get_tag_row(conn, tag_id)
 
     def create_tag(self, name: str) -> dict[str, Any]:
         clean_name = name.strip()

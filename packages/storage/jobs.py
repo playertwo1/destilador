@@ -28,10 +28,6 @@ JOB_STATES: frozenset[str] = frozenset({"queued", *PIPELINE_STAGES, *TERMINAL_ST
 _META_KEY = "_meta"
 
 
-def _parse_iso(ts: str) -> datetime:
-    return datetime.fromisoformat(ts.replace("Z", "+00:00"))
-
-
 def _iso(dt: datetime) -> str:
     return dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
@@ -71,12 +67,10 @@ def _row_to_job(row: sqlite3.Row, max_attempts: int = DEFAULT_MAX_ATTEMPTS) -> d
     data = dict(row)
     user_params, meta = _split_params_and_meta(data.get("params_json"))
     params_hash = meta.get("params_hash") or compute_params_hash(user_params)
-    checkpoint = meta.get("checkpoint") if isinstance(meta.get("checkpoint"), dict) else {}
-    completed_stages = (
-        list(meta.get("completed_stages"))
-        if isinstance(meta.get("completed_stages"), list)
-        else []
-    )
+    raw_checkpoint = meta.get("checkpoint")
+    checkpoint = dict(raw_checkpoint) if isinstance(raw_checkpoint, dict) else {}
+    raw_completed = meta.get("completed_stages")
+    completed_stages = list(raw_completed) if isinstance(raw_completed, list) else []
     lease_owner = meta.get("lease_owner") or meta.get("worker_id")
     attempts = int(data.get("attempts") or 0)
     data["params"] = user_params
@@ -187,29 +181,102 @@ class JobRepository:
             row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
             return _row_to_job(row) if row is not None else None
 
-    def list_jobs(
+    def get_job_status(
         self,
-        source_id: str | None = None,
-        state: str | None = None,
-    ) -> list[dict[str, Any]]:
-        """Lista jobs com filtros opcionais por fonte e estado."""
-        clauses: list[str] = []
-        args: list[Any] = []
-        if source_id is not None:
-            clauses.append("source_id = ?")
-            args.append(source_id)
-        if state is not None:
-            clauses.append("state = ?")
-            args.append(state)
-
-        sql = "SELECT * FROM jobs"
-        if clauses:
-            sql += " WHERE " + " AND ".join(clauses)
-        sql += " ORDER BY created_at ASC"
-
+        job_id: str,
+        max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+    ) -> dict[str, Any] | None:
+        """Retorna campos escalares de status do job sem decodificar `params_json`."""
         with self.db.connect() as conn:
-            rows = conn.execute(sql, tuple(args)).fetchall()
-            return [_row_to_job(row) for row in rows]
+            row = conn.execute(
+                """
+                SELECT
+                    id,
+                    source_id,
+                    kind,
+                    state,
+                    stage,
+                    work_done,
+                    work_total,
+                    attempts,
+                    lease_until,
+                    heartbeat_at,
+                    error_code,
+                    idempotency_key,
+                    created_at,
+                    updated_at,
+                    json_extract(params_json, '$._meta.parent_job_id') AS parent_job_id,
+                    json_extract(params_json, '$._meta.lease_owner') AS lease_owner,
+                    json_extract(params_json, '$._meta.worker_id') AS worker_id
+                FROM jobs
+                WHERE id = ?
+                """,
+                (job_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            data = dict(row)
+            attempts = int(data.get("attempts") or 0)
+            data["lease_owner"] = data.get("lease_owner") or data.get("worker_id")
+            data["can_retry"] = (
+                data["state"] in RETRYABLE_STATES
+                and attempts < max_attempts
+                and data.get("error_code") != "MAX_ATTEMPTS_EXCEEDED"
+            )
+            return data
+
+    def save_asr_window(
+        self,
+        job_id: str,
+        window_index: int,
+        offset_ms: int,
+        segments: list[dict[str, Any]],
+    ) -> None:
+        """Persiste ou atualiza uma janela ASR individual na tabela `job_asr_windows`."""
+        now = utc_now_iso()
+        segments_json = json.dumps(segments, ensure_ascii=False)
+        with self.db.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO job_asr_windows (
+                    job_id, window_index, offset_ms, segments_json, created_at
+                )
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(job_id, window_index) DO UPDATE SET
+                    offset_ms = excluded.offset_ms,
+                    segments_json = excluded.segments_json,
+                    created_at = excluded.created_at
+                """,
+                (job_id, int(window_index), int(offset_ms), segments_json, now),
+            )
+
+    def load_asr_windows(self, job_id: str) -> list[tuple[int, int, list[dict[str, Any]]]]:
+        """Carrega janelas ASR já concluídas ordenadas por `window_index`."""
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT window_index, offset_ms, segments_json
+                FROM job_asr_windows
+                WHERE job_id = ?
+                ORDER BY window_index ASC
+                """,
+                (job_id,),
+            ).fetchall()
+        loaded: list[tuple[int, int, list[dict[str, Any]]]] = []
+        for row in rows:
+            try:
+                parsed = json.loads(str(row["segments_json"]))
+            except json.JSONDecodeError:
+                parsed = []
+            segs = parsed if isinstance(parsed, list) else []
+            loaded.append((int(row["window_index"]), int(row["offset_ms"]), segs))
+        return loaded
+
+    def delete_asr_windows(self, job_id: str) -> int:
+        """Remove janelas temporárias de checkpoint ASR de um job."""
+        with self.db.connect() as conn:
+            cur = conn.execute("DELETE FROM job_asr_windows WHERE job_id = ?", (job_id,))
+            return max(0, cur.rowcount)
 
     def acquire_next_job(
         self,
@@ -229,6 +296,22 @@ class JobRepository:
         effective_max_attempts = max(1, int(max_attempts))
 
         with self.db.connect() as conn:
+            # Pré-checagem somente leitura evita lock de escrita (BEGIN IMMEDIATE) em fila ociosa.
+            has_candidate = conn.execute(
+                f"""
+                SELECT 1 FROM jobs
+                WHERE state = 'queued'
+                   OR (
+                        state IN ({active_placeholders})
+                        AND (lease_until IS NULL OR lease_until < ?)
+                    )
+                LIMIT 1
+                """,
+                (*PIPELINE_STAGES, now),
+            ).fetchone()
+            if has_candidate is None:
+                return None
+
             conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 f"""
@@ -304,12 +387,21 @@ class JobRepository:
 
         with self.db.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            row = conn.execute(
+                """
+                SELECT
+                    state,
+                    json_extract(params_json, '$._meta.lease_owner') AS lease_owner,
+                    json_extract(params_json, '$._meta.worker_id') AS worker_id
+                FROM jobs
+                WHERE id = ?
+                """,
+                (job_id,),
+            ).fetchone()
             if row is None or row["state"] in TERMINAL_STATES:
                 return False
             if worker_id is not None:
-                _, meta = _split_params_and_meta(row["params_json"])
-                lease_owner = meta.get("lease_owner") or meta.get("worker_id")
+                lease_owner = row["lease_owner"] or row["worker_id"]
                 if lease_owner != worker_id:
                     return False
             cur = conn.execute(
@@ -360,15 +452,18 @@ class JobRepository:
                 if lease_owner != worker_id:
                     return _row_to_job(row)
 
-            existing_checkpoint = (
-                dict(meta.get("checkpoint")) if isinstance(meta.get("checkpoint"), dict) else {}
-            )
+            raw_checkpoint = meta.get("checkpoint")
+            existing_checkpoint = dict(raw_checkpoint) if isinstance(raw_checkpoint, dict) else {}
             if checkpoint_data:
                 if "completed_stages" in checkpoint_data and isinstance(
                     checkpoint_data["completed_stages"], list
                 ):
                     meta["completed_stages"] = list(checkpoint_data["completed_stages"])
-                existing_checkpoint.update(checkpoint_data)
+                for key, value in checkpoint_data.items():
+                    if key == "asr_window_results" and value is None:
+                        existing_checkpoint.pop("asr_window_results", None)
+                    else:
+                        existing_checkpoint[key] = value
             meta["checkpoint"] = existing_checkpoint
             meta.setdefault("params_hash", compute_params_hash(user_params))
             meta.setdefault("completed_stages", [])
@@ -424,6 +519,7 @@ class JobRepository:
                 """,
                 (now, job_id),
             )
+            conn.execute("DELETE FROM job_asr_windows WHERE job_id = ?", (job_id,))
             updated = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
             assert updated is not None
             return _row_to_job(updated)
@@ -462,6 +558,24 @@ class JobRepository:
                     return _row_to_job(row)
 
             next_stage = row["stage"] if final_state == "failed" else final_state
+            updated_params_json = row["params_json"]
+            has_legacy_asr = conn.execute(
+                """
+                SELECT 1 FROM jobs
+                WHERE id = ?
+                  AND json_extract(params_json, '$._meta.checkpoint.asr_window_results') IS NOT NULL
+                """,
+                (job_id,),
+            ).fetchone()
+            if has_legacy_asr is not None:
+                user_params, meta = _split_params_and_meta(row["params_json"])
+                raw_ckpt = meta.get("checkpoint")
+                if isinstance(raw_ckpt, dict) and "asr_window_results" in raw_ckpt:
+                    cleaned_ckpt = dict(raw_ckpt)
+                    cleaned_ckpt.pop("asr_window_results", None)
+                    meta["checkpoint"] = cleaned_ckpt
+                    updated_params_json = _merge_params_and_meta(user_params, meta)
+
             conn.execute(
                 """
                 UPDATE jobs
@@ -469,11 +583,13 @@ class JobRepository:
                     stage = ?,
                     lease_until = NULL,
                     error_code = ?,
+                    params_json = ?,
                     updated_at = ?
                 WHERE id = ?
                 """,
-                (final_state, next_stage, error_code, now, job_id),
+                (final_state, next_stage, error_code, updated_params_json, now, job_id),
             )
+            conn.execute("DELETE FROM job_asr_windows WHERE job_id = ?", (job_id,))
             updated = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
             assert updated is not None
             return _row_to_job(updated)

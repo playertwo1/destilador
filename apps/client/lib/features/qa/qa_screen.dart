@@ -8,10 +8,7 @@ import '../../core/models_pr08.dart';
 import '../../core/theme.dart';
 
 class _QaTurn {
-  const _QaTurn({
-    required this.question,
-    required this.response,
-  });
+  const _QaTurn({required this.question, required this.response});
 
   final String question;
   final QaResponse response;
@@ -34,7 +31,8 @@ class QaScreen extends StatefulWidget {
     String? segmentId,
     int startMs,
     int endMs,
-  ) onOpenReference;
+  )
+  onOpenReference;
 
   @override
   State<QaScreen> createState() => _QaScreenState();
@@ -132,7 +130,8 @@ class _QaScreenState extends State<QaScreen> {
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) {
-          final isAll = tempCollectionId == null &&
+          final isAll =
+              tempCollectionId == null &&
               tempTags.isEmpty &&
               tempSources.isEmpty;
           return AlertDialog(
@@ -388,7 +387,9 @@ class _QaScreenState extends State<QaScreen> {
                 padding: const EdgeInsets.all(DestiladorTokens.space3),
                 decoration: BoxDecoration(
                   color: DestiladorColors.surface,
-                  borderRadius: BorderRadius.circular(DestiladorTokens.radiusSm),
+                  borderRadius: BorderRadius.circular(
+                    DestiladorTokens.radiusSm,
+                  ),
                   border: Border.all(color: DestiladorColors.border),
                 ),
                 child: Wrap(
@@ -429,8 +430,9 @@ class _QaScreenState extends State<QaScreen> {
                   padding: const EdgeInsets.all(DestiladorTokens.space3),
                   decoration: BoxDecoration(
                     color: const Color(0xFF2D1E1E),
-                    borderRadius:
-                        BorderRadius.circular(DestiladorTokens.radiusSm),
+                    borderRadius: BorderRadius.circular(
+                      DestiladorTokens.radiusSm,
+                    ),
                     border: Border.all(color: DestiladorColors.danger),
                   ),
                   child: Text(
@@ -448,8 +450,9 @@ class _QaScreenState extends State<QaScreen> {
                   padding: const EdgeInsets.all(DestiladorTokens.space6),
                   decoration: BoxDecoration(
                     color: DestiladorColors.surface,
-                    borderRadius:
-                        BorderRadius.circular(DestiladorTokens.radiusLg),
+                    borderRadius: BorderRadius.circular(
+                      DestiladorTokens.radiusLg,
+                    ),
                     border: Border.all(color: DestiladorColors.border),
                   ),
                   child: Column(
@@ -481,16 +484,19 @@ class _QaScreenState extends State<QaScreen> {
                   final turn = _history[index];
                   final isInsufficient =
                       turn.response.status.toLowerCase() ==
-                          'insufficient_evidence';
+                      'insufficient_evidence';
                   return Padding(
-                    padding:
-                        const EdgeInsets.only(bottom: DestiladorTokens.space4),
+                    padding: const EdgeInsets.only(
+                      bottom: DestiladorTokens.space4,
+                    ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         // Pergunta do usuário
                         Container(
-                          padding: const EdgeInsets.all(DestiladorTokens.space3),
+                          padding: const EdgeInsets.all(
+                            DestiladorTokens.space3,
+                          ),
                           decoration: BoxDecoration(
                             color: const Color(0xFF1A2D21),
                             borderRadius: BorderRadius.circular(
@@ -530,9 +536,7 @@ class _QaScreenState extends State<QaScreen> {
           padding: const EdgeInsets.all(DestiladorTokens.space3),
           decoration: const BoxDecoration(
             color: DestiladorColors.bg,
-            border: Border(
-              top: BorderSide(color: DestiladorColors.border),
-            ),
+            border: Border(top: BorderSide(color: DestiladorColors.border)),
           ),
           child: SafeArea(
             top: false,
@@ -578,10 +582,7 @@ class _QaScreenState extends State<QaScreen> {
 }
 
 class _InsufficientEvidenceCard extends StatelessWidget {
-  const _InsufficientEvidenceCard({
-    super.key,
-    required this.answer,
-  });
+  const _InsufficientEvidenceCard({super.key, required this.answer});
 
   final String answer;
 
@@ -603,10 +604,7 @@ class _InsufficientEvidenceCard extends StatelessWidget {
             runSpacing: DestiladorTokens.space1,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              const Icon(
-                Icons.info_outline,
-                color: DestiladorColors.warning,
-              ),
+              const Icon(Icons.info_outline, color: DestiladorColors.warning),
               Text(
                 'Evidência insuficiente',
                 style: textTheme.titleMedium?.copyWith(
@@ -649,7 +647,8 @@ class _AnsweredCard extends StatelessWidget {
     String? segmentId,
     int startMs,
     int endMs,
-  ) onOpenReference;
+  )
+  onOpenReference;
 
   @override
   Widget build(BuildContext context) {
@@ -681,12 +680,14 @@ class _AnsweredCard extends StatelessWidget {
                 padding: const EdgeInsets.only(bottom: DestiladorTokens.space2),
                 child: Material(
                   color: const Color(0xFF16201A),
-                  borderRadius:
-                      BorderRadius.circular(DestiladorTokens.radiusSm),
+                  borderRadius: BorderRadius.circular(
+                    DestiladorTokens.radiusSm,
+                  ),
                   child: InkWell(
                     key: Key('qa_ref_${ref.segmentId}_$i'),
-                    borderRadius:
-                        BorderRadius.circular(DestiladorTokens.radiusSm),
+                    borderRadius: BorderRadius.circular(
+                      DestiladorTokens.radiusSm,
+                    ),
                     onTap: () => onOpenReference(
                       ref.sourceId,
                       ref.sourceTitle,
@@ -700,8 +701,9 @@ class _AnsweredCard extends StatelessWidget {
                       ),
                       padding: const EdgeInsets.all(DestiladorTokens.space3),
                       decoration: BoxDecoration(
-                        borderRadius:
-                            BorderRadius.circular(DestiladorTokens.radiusSm),
+                        borderRadius: BorderRadius.circular(
+                          DestiladorTokens.radiusSm,
+                        ),
                         border: Border.all(color: DestiladorColors.border),
                       ),
                       child: Text(

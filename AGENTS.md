@@ -4,3 +4,28 @@ Leia a especificação integral na pasta fonte e siga a ordem do ROADMAP.md. Use
 Uma unidade revisável por linha do roadmap. Seguir §§14–16 para testes, branches, revisão e entrega. Separar fixtures públicas de dados privados. Revisão humana para autenticação, workflows, migrações, chaves e saídas externas. Não publicar ou mesclar sem autorização específica.
 
 Neste Windows use somente o Flutter 3.47.9 instalado em C:\Users\notefael\tools\flutter\bin. Não alterar nem instalar outro SDK. Se indisponível, registrar bloqueio.
+
+## Qualidade local, pre-commit e empacotamento
+
+- Instalar hooks locais (opcional, recomendado):
+  ```bash
+  pre-commit install
+  pre-commit run --all-files
+  ```
+- Python (lint, formatação, tipos, versão e testes):
+  ```bash
+  ruff check .
+  ruff format --check .
+  mypy packages services
+  python scripts/check_versions.py
+  pytest -q
+  ```
+- Cliente Flutter (`apps/client`, com modo estrito em `analysis_options.yaml`):
+  ```bash
+  cd apps/client
+  dart format --output=none --set-exit-if-changed lib test
+  flutter analyze --no-pub
+  flutter test --no-pub
+  ```
+- Scripts de empacotamento (`scripts/package_windows.ps1` e `scripts/package_android.ps1`) resolvem o binário do Flutter via `-FlutterBin`, `$env:FLUTTER_BIN` ou `PATH` (sem gravar caminhos locais em `manifest.json`).
+- Releases são acionados manualmente via `.github/workflows/release.yml` (`workflow_dispatch`), exigem aprovação no ambiente `release` e geram proveniência SLSA antes do Draft GitHub Release.

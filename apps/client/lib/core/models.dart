@@ -73,10 +73,7 @@ List<String> _asStringList(Object? value) {
 
 /// Resumo compacto de uma coleção vinculada a uma fonte.
 class CollectionSummary {
-  const CollectionSummary({
-    required this.id,
-    required this.name,
-  });
+  const CollectionSummary({required this.id, required this.name});
 
   final String id;
   final String name;
@@ -88,18 +85,12 @@ class CollectionSummary {
     );
   }
 
-  Map<String, dynamic> toJson() => <String, dynamic>{
-        'id': id,
-        'name': name,
-      };
+  Map<String, dynamic> toJson() => <String, dynamic>{'id': id, 'name': name};
 }
 
 /// Resumo compacto de uma tag vinculada a uma fonte.
 class TagSummary {
-  const TagSummary({
-    required this.id,
-    required this.name,
-  });
+  const TagSummary({required this.id, required this.name});
 
   final String id;
   final String name;
@@ -111,10 +102,7 @@ class TagSummary {
     );
   }
 
-  Map<String, dynamic> toJson() => <String, dynamic>{
-        'id': id,
-        'name': name,
-      };
+  Map<String, dynamic> toJson() => <String, dynamic>{'id': id, 'name': name};
 }
 
 /// Coleção salva para agrupar fontes e reutilizar escopos.
@@ -210,16 +198,16 @@ class SourceItem {
     final rawCols = json['collections'];
     final cols = rawCols is List
         ? rawCols
-            .whereType<Map<String, dynamic>>()
-            .map(CollectionSummary.fromJson)
-            .toList(growable: false)
+              .whereType<Map<String, dynamic>>()
+              .map(CollectionSummary.fromJson)
+              .toList(growable: false)
         : const <CollectionSummary>[];
     final rawTags = json['tags'];
     final parsedTags = rawTags is List
         ? rawTags
-            .whereType<Map<String, dynamic>>()
-            .map(TagSummary.fromJson)
-            .toList(growable: false)
+              .whereType<Map<String, dynamic>>()
+              .map(TagSummary.fromJson)
+              .toList(growable: false)
         : const <TagSummary>[];
     return SourceItem(
       id: (json['id'] ?? json['source_id'] ?? '').toString(),
@@ -239,19 +227,19 @@ class SourceItem {
   }
 
   Map<String, dynamic> toJson() => <String, dynamic>{
-        'id': id,
-        'kind': kind,
-        'title': title,
-        'language': language,
-        'duration_ms': durationMs,
-        'canonical_url': canonicalUrl,
-        'status': status,
-        'insights_count': insightsCount,
-        'progress': progress,
-        'created_at': createdAt,
-        'collections': collections.map((c) => c.toJson()).toList(growable: false),
-        'tags': tags.map((t) => t.toJson()).toList(growable: false),
-      };
+    'id': id,
+    'kind': kind,
+    'title': title,
+    'language': language,
+    'duration_ms': durationMs,
+    'canonical_url': canonicalUrl,
+    'status': status,
+    'insights_count': insightsCount,
+    'progress': progress,
+    'created_at': createdAt,
+    'collections': collections.map((c) => c.toJson()).toList(growable: false),
+    'tags': tags.map((t) => t.toJson()).toList(growable: false),
+  };
 }
 
 /// Resultado do preflight antes do envio de arquivo ou URL (Tela 02).
@@ -345,8 +333,8 @@ class LensItem {
       prompt: (json['prompt'] ?? '').toString(),
       version: _asInt(json['version']) ?? 1,
       enabled: _asBool(json['enabled'], fallback: true),
-      exampleShort:
-          (json['example_short'] ?? json['exampleShort'] ?? '').toString(),
+      exampleShort: (json['example_short'] ?? json['exampleShort'] ?? '')
+          .toString(),
     );
   }
 }
@@ -407,10 +395,7 @@ class JobStatus {
 
 /// Referência resumida de uma fonte recém-importada (individual ou em lote).
 class ImportedSourceRef {
-  const ImportedSourceRef({
-    required this.sourceId,
-    required this.title,
-  });
+  const ImportedSourceRef({required this.sourceId, required this.title});
 
   final String sourceId;
   final String title;
@@ -467,8 +452,8 @@ class BatchPreflightItemResult {
       estimatedCost:
           _asDouble(json['estimated_cost'] ?? json['estimatedCost']) ?? 0.0,
       duplicate: _asBool(json['duplicate']),
-      existingSourceId:
-          (json['existing_source_id'] ?? json['existingSourceId'])?.toString(),
+      existingSourceId: (json['existing_source_id'] ?? json['existingSourceId'])
+          ?.toString(),
     );
   }
 }
@@ -493,9 +478,9 @@ class BatchPreflightResult {
     final rawItems = json['items'];
     final parsedItems = rawItems is List
         ? rawItems
-            .whereType<Map<String, dynamic>>()
-            .map(BatchPreflightItemResult.fromJson)
-            .toList(growable: false)
+              .whereType<Map<String, dynamic>>()
+              .map(BatchPreflightItemResult.fromJson)
+              .toList(growable: false)
         : const <BatchPreflightItemResult>[];
     return BatchPreflightResult(
       total: _asInt(json['total']) ?? parsedItems.length,
@@ -558,8 +543,8 @@ class BatchImportItemResult {
       index: _asInt(json['index']) ?? 0,
       status: (json['status'] ?? 'error').toString(),
       sourceId: (json['source_id'] ?? json['sourceId'])?.toString(),
-      existingSourceId:
-          (json['existing_source_id'] ?? json['existingSourceId'])?.toString(),
+      existingSourceId: (json['existing_source_id'] ?? json['existingSourceId'])
+          ?.toString(),
       title: json['title']?.toString(),
       filename: json['filename']?.toString(),
       url: json['url']?.toString(),
@@ -597,10 +582,7 @@ class BatchImportResult {
           item.sourceId != null &&
           item.sourceId!.isNotEmpty) {
         refs.add(
-          ImportedSourceRef(
-            sourceId: item.sourceId!,
-            title: item.displayLabel,
-          ),
+          ImportedSourceRef(sourceId: item.sourceId!, title: item.displayLabel),
         );
       }
     }
@@ -611,9 +593,9 @@ class BatchImportResult {
     final rawItems = json['items'];
     final parsedItems = rawItems is List
         ? rawItems
-            .whereType<Map<String, dynamic>>()
-            .map(BatchImportItemResult.fromJson)
-            .toList(growable: false)
+              .whereType<Map<String, dynamic>>()
+              .map(BatchImportItemResult.fromJson)
+              .toList(growable: false)
         : const <BatchImportItemResult>[];
     return BatchImportResult(
       total: _asInt(json['total']) ?? parsedItems.length,
@@ -686,9 +668,9 @@ class BatchDistillResult {
     final rawItems = json['items'];
     final parsedItems = rawItems is List
         ? rawItems
-            .whereType<Map<String, dynamic>>()
-            .map(BatchDistillItemResult.fromJson)
-            .toList(growable: false)
+              .whereType<Map<String, dynamic>>()
+              .map(BatchDistillItemResult.fromJson)
+              .toList(growable: false)
         : const <BatchDistillItemResult>[];
     return BatchDistillResult(
       total: _asInt(json['total']) ?? parsedItems.length,

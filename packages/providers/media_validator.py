@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import tempfile
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+
+import anyio
 
 from packages.domain.errors import DestiladorError, ErrorCode
 from packages.providers.url_rss import ResolverFn, SupportedUrlAdapter
@@ -169,29 +172,6 @@ def validate_magic_bytes(data: bytes, ext: str) -> str:
     return _MIME_BY_EXT[normalized_ext]
 
 
-async def read_upload_limited(
-    upload_file: Any,
-    max_bytes: int = DEFAULT_MAX_UPLOAD_BYTES,
-    chunk_size: int = 1024 * 1024,
-) -> bytes:
-    """Lê um stream de upload em chunks aplicando limite estrito sem estourar memória."""
-    buffer = bytearray()
-    total = 0
-    while True:
-        chunk = await upload_file.read(chunk_size)
-        if not chunk:
-            break
-        total += len(chunk)
-        if total > max_bytes:
-            raise DestiladorError(
-                ErrorCode.PAYLOAD_TOO_LARGE,
-                f"Upload excede o limite máximo de {max_bytes} bytes.",
-                status_code=413,
-            )
-        buffer.extend(chunk)
-    return bytes(buffer)
-
-
 async def stream_upload_to_tempfile(
     upload_file: Any,
     max_bytes: int = DEFAULT_MAX_UPLOAD_BYTES,
@@ -201,41 +181,65 @@ async def stream_upload_to_tempfile(
 ) -> tuple[Path, str, int, bytes]:
     """Faz streaming do upload para arquivo temporário calculando SHA-256 incremental.
 
+    Operações bloqueantes de disco, hash e fsync são descarregadas via `anyio.to_thread.run_sync`
+    para manter o event loop do FastAPI responsivo durante uploads grandes.
+
     Retorna `(temp_path, sha256_hex, total_bytes, head_sample)`.
     """
     hasher = hashlib.sha256()
     head = bytearray()
     total = 0
     tmp_path: Path | None = None
+
+    def _open_temp() -> Any:
+        if temp_dir is not None:
+            Path(temp_dir).mkdir(parents=True, exist_ok=True)
+        return tempfile.NamedTemporaryFile(dir=temp_dir, delete=False)
+
+    def _write_and_hash(fh: Any, data: bytes) -> None:
+        hasher.update(data)
+        fh.write(data)
+
+    def _flush_and_close(fh: Any) -> None:
+        try:
+            fh.flush()
+            os.fsync(fh.fileno())
+        finally:
+            fh.close()
+
+    fh: Any = None
     try:
-        with tempfile.NamedTemporaryFile(dir=temp_dir, delete=False) as fh:
-            tmp_path = Path(fh.name)
-            while True:
-                chunk = await upload_file.read(chunk_size)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > max_bytes:
-                    raise DestiladorError(
-                        ErrorCode.PAYLOAD_TOO_LARGE,
-                        f"Upload excede o limite máximo de {max_bytes} bytes.",
-                        status_code=413,
-                    )
-                if len(head) < head_bytes:
-                    needed = head_bytes - len(head)
-                    head.extend(chunk[:needed])
-                hasher.update(chunk)
-                fh.write(chunk)
+        fh = await anyio.to_thread.run_sync(_open_temp)
+        tmp_path = Path(fh.name)
+        while True:
+            chunk = await upload_file.read(chunk_size)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise DestiladorError(
+                    ErrorCode.PAYLOAD_TOO_LARGE,
+                    f"Upload excede o limite máximo de {max_bytes} bytes.",
+                    status_code=413,
+                )
+            if len(head) < head_bytes:
+                needed = head_bytes - len(head)
+                head.extend(chunk[:needed])
+            await anyio.to_thread.run_sync(_write_and_hash, fh, chunk)
+        await anyio.to_thread.run_sync(_flush_and_close, fh)
+        fh = None
     except Exception:
+        if fh is not None:
+            await anyio.to_thread.run_sync(fh.close)
         if tmp_path is not None and tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
+            await anyio.to_thread.run_sync(tmp_path.unlink, True)
         raise
 
     assert tmp_path is not None
     return tmp_path, hasher.hexdigest(), total, bytes(head)
 
 
-def preflight_check(
+def preflight_check_with_canonical(
     kind: str,
     filename: str | None = None,
     size_bytes: int | None = None,
@@ -246,13 +250,14 @@ def preflight_check(
     max_duration_ms: int = DEFAULT_MAX_DURATION_MS,
     resolver: ResolverFn | None = None,
     allowed_hosts: set[str] | None = None,
-) -> dict[str, Any]:
-    """Executa verificação prévia sem download integral de mídia (AC-01)."""
+) -> tuple[dict[str, Any], str | None]:
+    """Executa preflight retornando `(resultado, canonical_url_ou_None)` sem revalidar URL."""
     warnings: list[str] = []
     alternatives: list[str] = []
     supported = True
     requires_asr = False
     ext: str | None = None
+    canonical_url: str | None = None
 
     if not permission_confirmed:
         supported = False
@@ -277,18 +282,21 @@ def preflight_check(
                 warnings.append("Legenda fornecida diretamente: etapa de ASR será ignorada.")
             else:
                 requires_asr = True
-        return {
-            "supported": supported,
-            "kind": normalized_kind,
-            "extension": ext,
-            "language": language,
-            "warnings": warnings,
-            "requires_asr": requires_asr if supported else False,
-            "alternatives": list(dict.fromkeys(alternatives)),
-            "estimated_cost": 0.0,
-            "max_bytes": max_bytes,
-            "max_duration_ms": max_duration_ms,
-        }
+        return (
+            {
+                "supported": supported,
+                "kind": normalized_kind,
+                "extension": ext,
+                "language": language,
+                "warnings": warnings,
+                "requires_asr": requires_asr if supported else False,
+                "alternatives": list(dict.fromkeys(alternatives)),
+                "estimated_cost": 0.0,
+                "max_bytes": max_bytes,
+                "max_duration_ms": max_duration_ms,
+            },
+            canonical_url,
+        )
 
     try:
         _, ext = validate_filename_and_extension(filename)
@@ -312,15 +320,46 @@ def preflight_check(
             )
             alternatives.extend(["compress_media", "split_media", "upload_subtitle"])
 
-    return {
-        "supported": supported,
-        "kind": normalized_kind,
-        "extension": ext,
-        "language": language,
-        "warnings": warnings,
-        "requires_asr": requires_asr,
-        "alternatives": list(dict.fromkeys(alternatives)),
-        "estimated_cost": 0.0,
-        "max_bytes": max_bytes,
-        "max_duration_ms": max_duration_ms,
-    }
+    return (
+        {
+            "supported": supported,
+            "kind": normalized_kind,
+            "extension": ext,
+            "language": language,
+            "warnings": warnings,
+            "requires_asr": requires_asr,
+            "alternatives": list(dict.fromkeys(alternatives)),
+            "estimated_cost": 0.0,
+            "max_bytes": max_bytes,
+            "max_duration_ms": max_duration_ms,
+        },
+        None,
+    )
+
+
+def preflight_check(
+    kind: str,
+    filename: str | None = None,
+    size_bytes: int | None = None,
+    language: str = "pt-BR",
+    permission_confirmed: bool = False,
+    url: str | None = None,
+    max_bytes: int = DEFAULT_MAX_UPLOAD_BYTES,
+    max_duration_ms: int = DEFAULT_MAX_DURATION_MS,
+    resolver: ResolverFn | None = None,
+    allowed_hosts: set[str] | None = None,
+) -> dict[str, Any]:
+    """Executa verificação prévia sem download integral de mídia (AC-01)."""
+    result, _ = preflight_check_with_canonical(
+        kind=kind,
+        filename=filename,
+        size_bytes=size_bytes,
+        language=language,
+        permission_confirmed=permission_confirmed,
+        url=url,
+        max_bytes=max_bytes,
+        max_duration_ms=max_duration_ms,
+        resolver=resolver,
+        allowed_hosts=allowed_hosts,
+    )
+    return result
