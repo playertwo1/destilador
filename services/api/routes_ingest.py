@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import os
-import tempfile
 from pathlib import Path
 from typing import Annotated, Any
 
+import anyio
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
@@ -18,12 +17,13 @@ from packages.providers.media_validator import (
     DEFAULT_MAX_UPLOAD_BYTES,
     SUBTITLE_EXTENSIONS,
     preflight_check,
+    preflight_check_with_canonical,
     stream_upload_to_tempfile,
     validate_filename_and_extension,
     validate_magic_bytes,
 )
 from packages.providers.subtitles import parse_subtitles, persist_subtitle_transcript
-from packages.providers.url_rss import ResolverFn, SupportedUrlAdapter
+from packages.providers.url_rss import ResolverFn, make_cached_resolver
 from packages.storage.blobs import BlobStore
 from packages.storage.db import Database
 
@@ -39,37 +39,6 @@ def _auto_title_from_filename(filename: str | None) -> str:
         return "Sem título"
     stem = Path(clean_name).stem.replace("_", " ").replace("-", " ").strip()
     return " ".join(stem.split()) if stem else clean_name
-
-
-def _store_tempfile_in_blobs(
-    blobs: BlobStore, src_path: Path, sha256: str, ext: str
-) -> tuple[str, str]:
-    """Armazena arquivo temporário no BlobStore em chunks com escrita atômica (O(1) RAM)."""
-    safe_ext = blobs._normalize_ext(ext)
-    rel_path = f"{sha256[:2]}/{sha256[2:4]}/{sha256}{safe_ext}"
-    dest = blobs.get_path(rel_path)
-    if dest.exists():
-        return sha256, rel_path
-
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp_dest: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as out_fh:
-            tmp_dest = Path(out_fh.name)
-            with src_path.open("rb") as in_fh:
-                while True:
-                    chunk = in_fh.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    out_fh.write(chunk)
-            out_fh.flush()
-            os.fsync(out_fh.fileno())
-        os.replace(tmp_dest, dest)
-        tmp_dest = None
-    finally:
-        if tmp_dest is not None and tmp_dest.exists():
-            tmp_dest.unlink(missing_ok=True)
-    return sha256, rel_path
 
 
 class PreflightRequest(BaseModel):
@@ -109,21 +78,20 @@ class BatchPreflightRequest(BaseModel):
     permission_confirmed: bool = False
 
 
-async def _ingest_single_upload_file(
+def _finalize_staged_upload_sync(
     *,
     db: Database,
     blobs: BlobStore,
-    file: UploadFile,
+    tmp_path: Path,
+    sha256: str,
+    byte_size: int,
+    head: bytes,
+    ext: str,
     clean_title: str,
     language: str,
     permission_basis: str,
-    max_upload_bytes: int,
 ) -> tuple[str, dict[str, Any]]:
-    """Processa um único UploadFile e retorna `('created'|'duplicate', payload)`."""
-    _, ext = validate_filename_and_extension(file.filename)
-    tmp_path, sha256, byte_size, head = await stream_upload_to_tempfile(
-        file, max_bytes=max_upload_bytes
-    )
+    """Valida, promove blob em staging e persiste fonte/transcrição fora do event loop."""
     try:
         if byte_size == 0:
             raise DestiladorError(
@@ -138,6 +106,7 @@ async def _ingest_single_upload_file(
             data = tmp_path.read_bytes()
             mime = validate_magic_bytes(data, ext)
         else:
+            data = b""
             mime = validate_magic_bytes(head, ext)
 
         with db.connect() as conn:
@@ -174,7 +143,11 @@ async def _ingest_single_upload_file(
                 ) from exc
             parsed_segments = parse_subtitles(text, ext)
 
-        stored_sha, safe_rel_path = _store_tempfile_in_blobs(blobs, tmp_path, sha256, ext)
+        stored_sha, safe_rel_path, byte_size = blobs.promote_staged_file(
+            tmp_path,
+            sha256=sha256,
+            ext=ext,
+        )
     finally:
         tmp_path.unlink(missing_ok=True)
 
@@ -266,6 +239,39 @@ async def _ingest_single_upload_file(
     )
 
 
+async def _ingest_single_upload_file(
+    *,
+    db: Database,
+    blobs: BlobStore,
+    file: UploadFile,
+    clean_title: str,
+    language: str,
+    permission_basis: str,
+    max_upload_bytes: int,
+) -> tuple[str, dict[str, Any]]:
+    """Processa um único UploadFile e retorna `('created'|'duplicate', payload)`."""
+    _, ext = validate_filename_and_extension(file.filename)
+    tmp_path, sha256, byte_size, head = await stream_upload_to_tempfile(
+        file,
+        max_bytes=max_upload_bytes,
+        temp_dir=blobs.staging_dir(),
+    )
+    return await anyio.to_thread.run_sync(
+        lambda: _finalize_staged_upload_sync(
+            db=db,
+            blobs=blobs,
+            tmp_path=tmp_path,
+            sha256=sha256,
+            byte_size=byte_size,
+            head=head,
+            ext=ext,
+            clean_title=clean_title,
+            language=language,
+            permission_basis=permission_basis,
+        )
+    )
+
+
 def create_ingest_router(
     db: Database,
     blobs: BlobStore,
@@ -276,7 +282,6 @@ def create_ingest_router(
 ) -> APIRouter:
     """Cria o router autenticado de preflight, upload (individual e lote) e transcrições."""
     router = APIRouter(dependencies=[Depends(auth_dep)])
-    url_adapter = SupportedUrlAdapter(allowed_hosts=allowed_hosts, resolver=resolver)
 
     @router.post("/v1/sources/preflight")
     def post_preflight(payload: PreflightRequest) -> dict[str, Any]:
@@ -295,16 +300,13 @@ def create_ingest_router(
 
     @router.post("/v1/sources/preflight/batch")
     def post_preflight_batch(payload: BatchPreflightRequest) -> dict[str, Any]:
-        items_out: list[dict[str, Any]] = []
-        supported_count = 0
-        unsupported_count = 0
-        duplicate_count = 0
-        seen_urls: set[str] = set()
-        seen_filenames: set[str] = set()
+        cached_resolver = make_cached_resolver(resolver)
+        evaluated: list[tuple[int, BatchPreflightItemRequest, dict[str, Any], str | None]] = []
+        candidate_urls: list[str] = []
 
         for idx, item in enumerate(payload.items):
             item_lang = (item.language or payload.language).strip()
-            result = preflight_check(
+            result, canonical_url = preflight_check_with_canonical(
                 kind=item.kind,
                 filename=item.filename,
                 size_bytes=item.size_bytes,
@@ -313,47 +315,55 @@ def create_ingest_router(
                 url=item.url,
                 max_bytes=max_upload_bytes,
                 max_duration_ms=item.max_duration_ms,
-                resolver=resolver,
+                resolver=cached_resolver,
                 allowed_hosts=allowed_hosts,
             )
+            evaluated.append((idx, item, result, canonical_url))
+            if canonical_url is not None:
+                candidate_urls.append(canonical_url)
+
+        existing_by_url: dict[str, str] = {}
+        unique_urls = list(dict.fromkeys(candidate_urls))
+        if unique_urls:
+            placeholders = ",".join("?" for _ in unique_urls)
+            with db.connect() as conn:
+                rows = conn.execute(
+                    f"""
+                    SELECT canonical_url, id
+                    FROM sources
+                    WHERE deleted_at IS NULL AND canonical_url IN ({placeholders})
+                    """,
+                    unique_urls,
+                ).fetchall()
+            for row in rows:
+                url_key = str(row["canonical_url"])
+                if url_key not in existing_by_url:
+                    existing_by_url[url_key] = str(row["id"])
+
+        items_out: list[dict[str, Any]] = []
+        supported_count = 0
+        unsupported_count = 0
+        duplicate_count = 0
+        seen_urls: set[str] = set()
+        seen_filenames: set[str] = set()
+
+        for idx, item, result, canonical_url in evaluated:
             duplicate = False
             existing_source_id: str | None = None
             normalized_kind = item.kind.strip().lower()
 
             if normalized_kind in ("url", "rss") or item.url is not None:
-                raw_url = (item.url or "").strip()
-                if raw_url:
-                    try:
-                        canonical_url = url_adapter.classify_and_validate(
-                            raw_url,
-                            kind="rss" if normalized_kind == "rss" else "url",
-                        )
-                    except DestiladorError:
-                        canonical_url = None
-                    if canonical_url is not None:
-                        with db.connect() as conn:
-                            dup_row = conn.execute(
-                                """
-                                SELECT id
-                                FROM sources
-                                WHERE deleted_at IS NULL AND canonical_url = ?
-                                LIMIT 1
-                                """,
-                                (canonical_url,),
-                            ).fetchone()
-                        if dup_row is not None:
-                            duplicate = True
-                            existing_source_id = str(dup_row["id"])
-                            result["warnings"].append(
-                                "Fonte duplicada já cadastrada na biblioteca."
-                            )
-                        elif canonical_url in seen_urls:
-                            duplicate = True
-                            result["warnings"].append(
-                                "URL repetida neste lote."
-                            )
-                        else:
-                            seen_urls.add(canonical_url)
+                if canonical_url is not None:
+                    existing_id = existing_by_url.get(canonical_url)
+                    if existing_id is not None:
+                        duplicate = True
+                        existing_source_id = existing_id
+                        result["warnings"].append("Fonte duplicada já cadastrada na biblioteca.")
+                    elif canonical_url in seen_urls:
+                        duplicate = True
+                        result["warnings"].append("URL repetida neste lote.")
+                    else:
+                        seen_urls.add(canonical_url)
             elif item.filename:
                 norm_name = Path(item.filename).name.strip().lower()
                 if norm_name and norm_name in seen_filenames:

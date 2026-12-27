@@ -71,6 +71,14 @@ Parâmetros suportados:
 - `-SkipFlutterBuild`: pula o `flutter build windows --release` (útil para CI ou máquinas sem MSVC).
 - `-Version <x.y.z>`: sobrescreve a versão (padrão: `APP_VERSION` em `packages/domain/version.py`).
 - `-OutDir <pasta>`: diretório de saída (padrão: `dist\windows`).
+- `-FlutterBin <caminho>`: caminho explícito para o binário do Flutter (opcional; ordem de resolução: `-FlutterBin` → `$env:FLUTTER_BIN` → `flutter` no `PATH`).
+
+Antes de empacotar, valide o alinhamento de versões entre Python e Flutter:
+```powershell
+python scripts/check_versions.py
+```
+
+Em CI, o workflow manual `.github/workflows/release.yml` (`workflow_dispatch`) executa `scripts/check_versions.py --expected <version>`, empacota Windows x64 e Android APK em runners limpos, gera atestações SLSA (`actions/attest-build-provenance`) e aguarda aprovação explícita no ambiente `release` antes de criar um Draft GitHub Release.
 
 Artefatos gerados:
 - `destilador-<version>-windows-x64/` — diretório portável com `services/`, `packages/`, `pyproject.toml`, `.env.example`, `scripts/` (`bootstrap.ps1`, `run.ps1`, `doctor.ps1`, `upgrade_rollback.ps1`), `INSTALL_README.txt` e `client/` (quando compilado sem `-SkipFlutterBuild`).

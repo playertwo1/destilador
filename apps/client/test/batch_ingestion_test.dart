@@ -18,8 +18,8 @@ class _BatchFakeApiClient implements DestiladorApiClient {
     this.uploadBatchResult,
     Map<String, JobStatus>? jobsById,
   }) : _jobsById = Map<String, JobStatus>.from(
-          jobsById ?? const <String, JobStatus>{},
-        );
+         jobsById ?? const <String, JobStatus>{},
+       );
 
   final List<LensItem> lenses;
   BatchPreflightResult? preflightBatchResult;
@@ -43,8 +43,9 @@ class _BatchFakeApiClient implements DestiladorApiClient {
   }
 
   @override
-  Future<Map<String, dynamic>> health() async =>
-      <String, dynamic>{'status': 'ok'};
+  Future<Map<String, dynamic>> health() async => <String, dynamic>{
+    'status': 'ok',
+  };
 
   @override
   Future<List<SourceItem>> listSources({
@@ -54,8 +55,7 @@ class _BatchFakeApiClient implements DestiladorApiClient {
     String? lens,
     String? collectionId,
     String? tag,
-  }) async =>
-      const <SourceItem>[];
+  }) async => const <SourceItem>[];
 
   @override
   Future<void> deleteSource(String sourceId) async {}
@@ -68,8 +68,7 @@ class _BatchFakeApiClient implements DestiladorApiClient {
     String language = 'pt-BR',
     bool permissionConfirmed = false,
     String? url,
-  }) async =>
-      const PreflightResult(supported: true, requiresAsr: false);
+  }) async => const PreflightResult(supported: true, requiresAsr: false);
 
   @override
   Future<BatchPreflightResult> preflightBatch({
@@ -108,8 +107,7 @@ class _BatchFakeApiClient implements DestiladorApiClient {
     String permissionBasis = 'user_confirmed',
     List<int>? bytes,
     String? filename,
-  }) async =>
-      const UploadResult(sourceId: 'src-single', asrRequired: false);
+  }) async => const UploadResult(sourceId: 'src-single', asrRequired: false);
 
   @override
   Future<BatchImportResult> uploadFilesBatch({
@@ -150,14 +148,13 @@ class _BatchFakeApiClient implements DestiladorApiClient {
     String language = 'pt-BR',
     bool permissionConfirmed = true,
     String permissionBasis = 'user_confirmed',
-  }) async =>
-      SourceItem(
-        id: 'src-url-single',
-        kind: kind,
-        title: title,
-        language: language,
-        canonicalUrl: url,
-      );
+  }) async => SourceItem(
+    id: 'src-url-single',
+    kind: kind,
+    title: title,
+    language: language,
+    canonicalUrl: url,
+  );
 
   @override
   Future<BatchImportResult> createUrlSourcesBatch({
@@ -199,8 +196,7 @@ class _BatchFakeApiClient implements DestiladorApiClient {
     required String title,
     required String description,
     required String prompt,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<JobStatus> startDistill({
@@ -210,13 +206,12 @@ class _BatchFakeApiClient implements DestiladorApiClient {
     bool reuseTranscript = true,
     String? objective,
     String? idempotencyKey,
-  }) async =>
-      JobStatus(
-        jobId: 'job-single',
-        sourceId: sourceId,
-        state: 'queued',
-        stage: 'queued',
-      );
+  }) async => JobStatus(
+    jobId: 'job-single',
+    sourceId: sourceId,
+    state: 'queued',
+    stage: 'queued',
+  );
 
   @override
   Future<BatchDistillResult> startDistillBatch({
@@ -231,28 +226,25 @@ class _BatchFakeApiClient implements DestiladorApiClient {
     lastDistillLensIds = List<String>.from(lensIds);
     lastDistillModelProfile = modelProfile;
     lastDistillObjective = objective;
-    final items = List<BatchDistillItemResult>.generate(
-      sourceIds.length,
-      (i) {
-        final jobId = 'job-batch-${i + 1}';
-        _jobsById.putIfAbsent(
-          jobId,
-          () => JobStatus(
-            jobId: jobId,
-            sourceId: sourceIds[i],
-            state: 'queued',
-            stage: 'queued',
-          ),
-        );
-        return BatchDistillItemResult(
-          sourceId: sourceIds[i],
-          status: 'queued',
+    final items = List<BatchDistillItemResult>.generate(sourceIds.length, (i) {
+      final jobId = 'job-batch-${i + 1}';
+      _jobsById.putIfAbsent(
+        jobId,
+        () => JobStatus(
           jobId: jobId,
+          sourceId: sourceIds[i],
           state: 'queued',
           stage: 'queued',
-        );
-      },
-    );
+        ),
+      );
+      return BatchDistillItemResult(
+        sourceId: sourceIds[i],
+        status: 'queued',
+        jobId: jobId,
+        state: 'queued',
+        stage: 'queued',
+      );
+    });
     return BatchDistillResult(
       total: items.length,
       queuedCount: items.length,
@@ -338,7 +330,10 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.byKey(const Key('import_batch_count_badge')), findsOneWidget);
+        expect(
+          find.byKey(const Key('import_batch_count_badge')),
+          findsOneWidget,
+        );
         expect(find.text('10 itens (máx. 50)'), findsOneWidget);
         expect(find.text('Importar (10)'), findsOneWidget);
 
@@ -392,12 +387,7 @@ void main() {
         );
 
         await tester.pumpWidget(
-          _wrap(
-            ImportScreen(
-              apiClient: api,
-              onImported: (_, _) {},
-            ),
-          ),
+          _wrap(ImportScreen(apiClient: api, onImported: (_, _) {})),
         );
 
         await tester.tap(find.byKey(const Key('import_mode_url')));
@@ -410,7 +400,10 @@ void main() {
         await tester.pumpAndSettle();
 
         // RSS URL detected -> max episodes field is displayed
-        expect(find.byKey(const Key('import_max_episodes_field')), findsOneWidget);
+        expect(
+          find.byKey(const Key('import_max_episodes_field')),
+          findsOneWidget,
+        );
 
         await tester.tap(find.byKey(const Key('import_permission_checkbox')));
         await tester.pumpAndSettle();
@@ -423,8 +416,14 @@ void main() {
 
         expect(api.lastPreflightItems, hasLength(2));
         expect(api.lastPreflightPermission, isTrue);
-        expect(find.byKey(const Key('import_batch_preflight_card')), findsOneWidget);
-        expect(find.byKey(const Key('import_url_rejected_card')), findsOneWidget);
+        expect(
+          find.byKey(const Key('import_batch_preflight_card')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('import_url_rejected_card')),
+          findsOneWidget,
+        );
         expect(
           find.textContaining('Envie o arquivo de legenda'),
           findsOneWidget,
@@ -497,7 +496,10 @@ void main() {
 
         // Partial result stays on Screen 02 and shows summary card
         expect(continuedBatch, isNull);
-        expect(find.byKey(const Key('import_batch_result_card')), findsOneWidget);
+        expect(
+          find.byKey(const Key('import_batch_result_card')),
+          findsOneWidget,
+        );
         expect(find.textContaining('1 criadas'), findsOneWidget);
         expect(find.textContaining('1 duplicadas'), findsOneWidget);
         expect(find.textContaining('1 erros'), findsOneWidget);
@@ -566,15 +568,20 @@ void main() {
         await tester.tap(find.byKey(const Key('start_distill_button')));
         await tester.pumpAndSettle();
 
-        expect(
-          api.lastDistillSourceIds,
-          <String>['src-b-1', 'src-b-2', 'src-b-3'],
-        );
+        expect(api.lastDistillSourceIds, <String>[
+          'src-b-1',
+          'src-b-2',
+          'src-b-3',
+        ]);
         expect(
           api.lastDistillLensIds,
           unorderedEquals(<String>['lens-tech', 'lens-prac']),
         );
-        expect(startedJobIds, <String>['job-batch-1', 'job-batch-2', 'job-batch-3']);
+        expect(startedJobIds, <String>[
+          'job-batch-1',
+          'job-batch-2',
+          'job-batch-3',
+        ]);
       },
     );
 
@@ -665,198 +672,192 @@ void main() {
       },
     );
 
-    test(
-      'HttpDestiladorApiClient — exercita endpoints /batch contra HttpServer real',
-      () async {
-        final previousOverrides = HttpOverrides.current;
-        HttpOverrides.global = null;
-        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-        final recordedPaths = <String>[];
-        final recordedBodies = <String, String>{};
+    test('HttpDestiladorApiClient — exercita endpoints /batch contra HttpServer real', () async {
+      final previousOverrides = HttpOverrides.current;
+      HttpOverrides.global = null;
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final recordedPaths = <String>[];
+      final recordedBodies = <String, String>{};
 
-        server.listen((HttpRequest req) async {
-          final bodyBytes = await req.fold<List<int>>(
-            <int>[],
-            (acc, chunk) => acc..addAll(chunk),
-          );
-          final bodyText = utf8.decode(bodyBytes, allowMalformed: true);
-          recordedPaths.add('${req.method} ${req.uri.path}');
-          recordedBodies[req.uri.path] = bodyText;
+      server.listen((HttpRequest req) async {
+        final bodyBytes = await req.fold<List<int>>(
+          <int>[],
+          (acc, chunk) => acc..addAll(chunk),
+        );
+        final bodyText = utf8.decode(bodyBytes, allowMalformed: true);
+        recordedPaths.add('${req.method} ${req.uri.path}');
+        recordedBodies[req.uri.path] = bodyText;
 
-          req.response.headers.contentType = ContentType.json;
-          if (req.uri.path == '/v1/sources/preflight/batch') {
-            req.response.write(
-              jsonEncode(<String, dynamic>{
-                'total': 2,
-                'supported_count': 2,
-                'unsupported_count': 0,
-                'items': <Map<String, dynamic>>[
-                  <String, dynamic>{
-                    'index': 0,
-                    'supported': true,
-                    'requires_asr': false,
-                    'filename': 'a.srt',
-                  },
-                  <String, dynamic>{
-                    'index': 1,
-                    'supported': true,
-                    'requires_asr': false,
-                    'filename': 'b.srt',
-                  },
-                ],
-              }),
-            );
-          } else if (req.uri.path == '/v1/sources/upload/batch') {
-            req.response.write(
-              jsonEncode(<String, dynamic>{
-                'total': 2,
-                'created_count': 2,
-                'duplicate_count': 0,
-                'error_count': 0,
-                'source_ids': <String>['src-1', 'src-2'],
-                'items': <Map<String, dynamic>>[
-                  <String, dynamic>{
-                    'index': 0,
-                    'status': 'created',
-                    'source_id': 'src-1',
-                    'title': 'a',
-                    'filename': 'a.srt',
-                  },
-                  <String, dynamic>{
-                    'index': 1,
-                    'status': 'created',
-                    'source_id': 'src-2',
-                    'title': 'b',
-                    'filename': 'b.srt',
-                  },
-                ],
-              }),
-            );
-          } else if (req.uri.path == '/v1/sources/batch') {
-            req.response.write(
-              jsonEncode(<String, dynamic>{
-                'total': 1,
-                'created_count': 1,
-                'duplicate_count': 0,
-                'error_count': 0,
-                'source_ids': <String>['src-rss-1'],
-                'items': <Map<String, dynamic>>[
-                  <String, dynamic>{
-                    'index': 0,
-                    'status': 'created',
-                    'source_id': 'src-rss-1',
-                    'title': 'Episódio 1',
-                    'url': 'https://podcast.example.com/feed.xml',
-                  },
-                ],
-              }),
-            );
-          } else if (req.uri.path == '/v1/sources/distill/batch') {
-            req.response.write(
-              jsonEncode(<String, dynamic>{
-                'total': 2,
-                'queued_count': 2,
-                'error_count': 0,
-                'job_ids': <String>['job-1', 'job-2'],
-                'items': <Map<String, dynamic>>[
-                  <String, dynamic>{
-                    'source_id': 'src-1',
-                    'status': 'queued',
-                    'job_id': 'job-1',
-                    'state': 'queued',
-                    'stage': 'queued',
-                  },
-                  <String, dynamic>{
-                    'source_id': 'src-2',
-                    'status': 'queued',
-                    'job_id': 'job-2',
-                    'state': 'queued',
-                    'stage': 'queued',
-                  },
-                ],
-              }),
-            );
-          }
-          await req.response.close();
-        });
-
-        final tmpDir = await Directory.systemTemp.createTemp('destilador_batch_');
-        final fileA = File('${tmpDir.path}/a.srt')
-          ..writeAsStringSync('1\n00:00:00,000 --> 00:00:02,000\nOla A\n');
-        final fileB = File('${tmpDir.path}/b.srt')
-          ..writeAsStringSync('1\n00:00:00,000 --> 00:00:02,000\nOla B\n');
-
-        try {
-          final client = HttpDestiladorApiClient(
-            baseUrl: 'http://127.0.0.1:${server.port}',
-            token: 'tok-test',
+        req.response.headers.contentType = ContentType.json;
+        if (req.uri.path == '/v1/sources/preflight/batch') {
+          req.response.write(
+            jsonEncode(<String, dynamic>{
+              'total': 2,
+              'supported_count': 2,
+              'unsupported_count': 0,
+              'items': <Map<String, dynamic>>[
+                <String, dynamic>{
+                  'index': 0,
+                  'supported': true,
+                  'requires_asr': false,
+                  'filename': 'a.srt',
+                },
+                <String, dynamic>{
+                  'index': 1,
+                  'supported': true,
+                  'requires_asr': false,
+                  'filename': 'b.srt',
+                },
+              ],
+            }),
           );
-
-          final preflight = await client.preflightBatch(
-            items: <Map<String, dynamic>>[
-              <String, dynamic>{'kind': 'subtitle', 'filename': 'a.srt'},
-              <String, dynamic>{'kind': 'subtitle', 'filename': 'b.srt'},
-            ],
-            permissionConfirmed: true,
+        } else if (req.uri.path == '/v1/sources/upload/batch') {
+          req.response.write(
+            jsonEncode(<String, dynamic>{
+              'total': 2,
+              'created_count': 2,
+              'duplicate_count': 0,
+              'error_count': 0,
+              'source_ids': <String>['src-1', 'src-2'],
+              'items': <Map<String, dynamic>>[
+                <String, dynamic>{
+                  'index': 0,
+                  'status': 'created',
+                  'source_id': 'src-1',
+                  'title': 'a',
+                  'filename': 'a.srt',
+                },
+                <String, dynamic>{
+                  'index': 1,
+                  'status': 'created',
+                  'source_id': 'src-2',
+                  'title': 'b',
+                  'filename': 'b.srt',
+                },
+              ],
+            }),
           );
-          expect(preflight.total, 2);
-          expect(preflight.supportedCount, 2);
-
-          final upload = await client.uploadFilesBatch(
-            filePaths: <String>[fileA.path, fileB.path],
-            permissionConfirmed: true,
+        } else if (req.uri.path == '/v1/sources/batch') {
+          req.response.write(
+            jsonEncode(<String, dynamic>{
+              'total': 1,
+              'created_count': 1,
+              'duplicate_count': 0,
+              'error_count': 0,
+              'source_ids': <String>['src-rss-1'],
+              'items': <Map<String, dynamic>>[
+                <String, dynamic>{
+                  'index': 0,
+                  'status': 'created',
+                  'source_id': 'src-rss-1',
+                  'title': 'Episódio 1',
+                  'url': 'https://podcast.example.com/feed.xml',
+                },
+              ],
+            }),
           );
-          expect(upload.createdCount, 2);
-          expect(upload.sourceIds, <String>['src-1', 'src-2']);
-          expect(
-            recordedBodies['/v1/sources/upload/batch'],
-            contains('name="files"; filename="a.srt"'),
+        } else if (req.uri.path == '/v1/sources/distill/batch') {
+          req.response.write(
+            jsonEncode(<String, dynamic>{
+              'total': 2,
+              'queued_count': 2,
+              'error_count': 0,
+              'job_ids': <String>['job-1', 'job-2'],
+              'items': <Map<String, dynamic>>[
+                <String, dynamic>{
+                  'source_id': 'src-1',
+                  'status': 'queued',
+                  'job_id': 'job-1',
+                  'state': 'queued',
+                  'stage': 'queued',
+                },
+                <String, dynamic>{
+                  'source_id': 'src-2',
+                  'status': 'queued',
+                  'job_id': 'job-2',
+                  'state': 'queued',
+                  'stage': 'queued',
+                },
+              ],
+            }),
           );
-          expect(
-            recordedBodies['/v1/sources/upload/batch'],
-            contains('name="files"; filename="b.srt"'),
-          );
-
-          final urlBatch = await client.createUrlSourcesBatch(
-            items: <Map<String, dynamic>>[
-              <String, dynamic>{
-                'kind': 'rss',
-                'url': 'https://podcast.example.com/feed.xml',
-              },
-            ],
-            maxEpisodes: 15,
-            permissionConfirmed: true,
-          );
-          expect(urlBatch.createdCount, 1);
-          expect(
-            recordedBodies['/v1/sources/batch'],
-            contains('"max_episodes":15'),
-          );
-
-          final distill = await client.startDistillBatch(
-            sourceIds: <String>['src-1', 'src-2'],
-            lensIds: <String>['lens-tech', 'lens-prac'],
-            modelProfile: 'mock',
-            objective: 'Foco técnico',
-          );
-          expect(distill.queuedCount, 2);
-          expect(distill.jobIds, <String>['job-1', 'job-2']);
-
-          expect(
-            recordedPaths,
-            <String>[
-              'POST /v1/sources/preflight/batch',
-              'POST /v1/sources/upload/batch',
-              'POST /v1/sources/batch',
-              'POST /v1/sources/distill/batch',
-            ],
-          );
-        } finally {
-          await tmpDir.delete(recursive: true);
-          await server.close(force: true);
-          HttpOverrides.global = previousOverrides;
         }
-      },
-    );
+        await req.response.close();
+      });
+
+      final tmpDir = await Directory.systemTemp.createTemp('destilador_batch_');
+      final fileA = File('${tmpDir.path}/a.srt')
+        ..writeAsStringSync('1\n00:00:00,000 --> 00:00:02,000\nOla A\n');
+      final fileB = File('${tmpDir.path}/b.srt')
+        ..writeAsStringSync('1\n00:00:00,000 --> 00:00:02,000\nOla B\n');
+
+      try {
+        final client = HttpDestiladorApiClient(
+          baseUrl: 'http://127.0.0.1:${server.port}',
+          token: 'tok-test',
+        );
+
+        final preflight = await client.preflightBatch(
+          items: <Map<String, dynamic>>[
+            <String, dynamic>{'kind': 'subtitle', 'filename': 'a.srt'},
+            <String, dynamic>{'kind': 'subtitle', 'filename': 'b.srt'},
+          ],
+          permissionConfirmed: true,
+        );
+        expect(preflight.total, 2);
+        expect(preflight.supportedCount, 2);
+
+        final upload = await client.uploadFilesBatch(
+          filePaths: <String>[fileA.path, fileB.path],
+          permissionConfirmed: true,
+        );
+        expect(upload.createdCount, 2);
+        expect(upload.sourceIds, <String>['src-1', 'src-2']);
+        expect(
+          recordedBodies['/v1/sources/upload/batch'],
+          contains('name="files"; filename="a.srt"'),
+        );
+        expect(
+          recordedBodies['/v1/sources/upload/batch'],
+          contains('name="files"; filename="b.srt"'),
+        );
+
+        final urlBatch = await client.createUrlSourcesBatch(
+          items: <Map<String, dynamic>>[
+            <String, dynamic>{
+              'kind': 'rss',
+              'url': 'https://podcast.example.com/feed.xml',
+            },
+          ],
+          maxEpisodes: 15,
+          permissionConfirmed: true,
+        );
+        expect(urlBatch.createdCount, 1);
+        expect(
+          recordedBodies['/v1/sources/batch'],
+          contains('"max_episodes":15'),
+        );
+
+        final distill = await client.startDistillBatch(
+          sourceIds: <String>['src-1', 'src-2'],
+          lensIds: <String>['lens-tech', 'lens-prac'],
+          modelProfile: 'mock',
+          objective: 'Foco técnico',
+        );
+        expect(distill.queuedCount, 2);
+        expect(distill.jobIds, <String>['job-1', 'job-2']);
+
+        expect(recordedPaths, <String>[
+          'POST /v1/sources/preflight/batch',
+          'POST /v1/sources/upload/batch',
+          'POST /v1/sources/batch',
+          'POST /v1/sources/distill/batch',
+        ]);
+      } finally {
+        await tmpDir.delete(recursive: true);
+        await server.close(force: true);
+        HttpOverrides.global = previousOverrides;
+      }
+    });
   });
 }

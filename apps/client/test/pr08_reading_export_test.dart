@@ -28,13 +28,13 @@ class _FakeReadingApi implements DestiladorReadingApi {
     this._exportFormat = 'md',
     this._subtitleOrigin,
     Map<String, dynamic>? initialSettings,
-  })  : _insightsResponse = insightsResponse ?? _defaultInsights,
-        _transcripts = transcripts ?? _defaultTranscripts,
-        _segments = segments ?? _defaultSegments,
-        _notes = List<NoteItem>.from(notes ?? const <NoteItem>[]),
-        _settings = initialSettings != null
-            ? Map<String, dynamic>.from(initialSettings)
-            : null;
+  }) : _insightsResponse = insightsResponse ?? _defaultInsights,
+       _transcripts = transcripts ?? _defaultTranscripts,
+       _segments = segments ?? _defaultSegments,
+       _notes = List<NoteItem>.from(notes ?? const <NoteItem>[]),
+       _settings = initialSettings != null
+           ? Map<String, dynamic>.from(initialSettings)
+           : null;
 
   final SourceInsightsResponse _insightsResponse;
   final Map<String, SourceInsightsResponse>? _insightsBySource;
@@ -59,71 +59,83 @@ class _FakeReadingApi implements DestiladorReadingApi {
   String _lastGeneratedContent = '';
   final List<String> createdNotes = <String>[];
 
+  @override
+  Future<bool> hasSourceMedia(String sourceId) async => false;
+
+  @override
+  Future<File?> downloadSourceMediaToFile(
+    String sourceId,
+    File destination,
+  ) async => null;
+
+  @override
+  Future<List<BackupInfo>> listBackups() async => const <BackupInfo>[];
+
   static final SourceInsightsResponse _defaultInsights =
       SourceInsightsResponse.fromJson(<String, dynamic>{
-    'source_id': 'src-1',
-    'items': <Map<String, dynamic>>[
-      <String, dynamic>{
-        'id': 'ins-1',
-        'run_id': 'run-1',
-        'lens_key': 'tecnica',
-        'title': 'Validação de schema',
-        'claim': 'Validar argumentos antes de executar operações.',
-        'kind': 'fact',
-        'support_kind': 'direct',
-        'relevance': 3,
-        'status': 'valid',
-        'evidence': <Map<String, dynamic>>[
+        'source_id': 'src-1',
+        'items': <Map<String, dynamic>>[
           <String, dynamic>{
-            'segment_id': 'seg-1',
-            'source_id': 'src-1',
-            'start_ms': 3433000,
-            'end_ms': 3441000,
-            'formatted_range': '57:13–57:21',
-            'timestamp_precision': 'segment',
-            'quote': 'Sempre valide o schema antes de rodar.',
+            'id': 'ins-1',
+            'run_id': 'run-1',
+            'lens_key': 'tecnica',
+            'title': 'Validação de schema',
+            'claim': 'Validar argumentos antes de executar operações.',
+            'kind': 'fact',
+            'support_kind': 'direct',
+            'relevance': 3,
+            'status': 'valid',
+            'evidence': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'segment_id': 'seg-1',
+                'source_id': 'src-1',
+                'start_ms': 3433000,
+                'end_ms': 3441000,
+                'formatted_range': '57:13–57:21',
+                'timestamp_precision': 'segment',
+                'quote': 'Sempre valide o schema antes de rodar.',
+              },
+            ],
+          },
+          <String, dynamic>{
+            'id': 'ins-2',
+            'run_id': 'run-1',
+            'lens_key': 'critica',
+            'title': 'Premissa implícita',
+            'claim': 'Assume disponibilidade contínua de rede local.',
+            'kind': 'risk',
+            'support_kind': 'inference',
+            'relevance': 2,
+            'status': 'valid',
+            'evidence': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'segment_id': 'seg-2',
+                'source_id': 'src-1',
+                'start_ms': 60000,
+                'end_ms': 72000,
+                'timestamp_precision': 'subtitle_segment',
+                'quote': 'Quando a rede estiver disponível.',
+              },
+            ],
           },
         ],
-      },
-      <String, dynamic>{
-        'id': 'ins-2',
-        'run_id': 'run-1',
-        'lens_key': 'critica',
-        'title': 'Premissa implícita',
-        'claim': 'Assume disponibilidade contínua de rede local.',
-        'kind': 'risk',
-        'support_kind': 'inference',
-        'relevance': 2,
-        'status': 'valid',
-        'evidence': <Map<String, dynamic>>[
+        'relevance_map': <Map<String, dynamic>>[
           <String, dynamic>{
-            'segment_id': 'seg-2',
-            'source_id': 'src-1',
-            'start_ms': 60000,
-            'end_ms': 72000,
-            'timestamp_precision': 'subtitle_segment',
-            'quote': 'Quando a rede estiver disponível.',
+            'window_start_ms': 60000,
+            'window_end_ms': 120000,
+            'formatted_range': '01:00–02:00',
+            'insight_count': 1,
+            'score': 2,
+          },
+          <String, dynamic>{
+            'window_start_ms': 3420000,
+            'window_end_ms': 3480000,
+            'formatted_range': '57:00–58:00',
+            'insight_count': 1,
+            'score': 3,
           },
         ],
-      },
-    ],
-    'relevance_map': <Map<String, dynamic>>[
-      <String, dynamic>{
-        'window_start_ms': 60000,
-        'window_end_ms': 120000,
-        'formatted_range': '01:00–02:00',
-        'insight_count': 1,
-        'score': 2,
-      },
-      <String, dynamic>{
-        'window_start_ms': 3420000,
-        'window_end_ms': 3480000,
-        'formatted_range': '57:00–58:00',
-        'insight_count': 1,
-        'score': 3,
-      },
-    ],
-  });
+      });
 
   static const List<TranscriptInfo> _defaultTranscripts = <TranscriptInfo>[
     TranscriptInfo(
@@ -160,8 +172,7 @@ class _FakeReadingApi implements DestiladorReadingApi {
     String sourceId, {
     String? lensId,
     String? kind,
-  }) async =>
-      _insightsBySource?[sourceId] ?? _insightsResponse;
+  }) async => _insightsBySource?[sourceId] ?? _insightsResponse;
 
   @override
   Future<List<TranscriptInfo>> listTranscripts(String sourceId) async =>
@@ -227,10 +238,12 @@ class _FakeReadingApi implements DestiladorReadingApi {
     lastMarkdownPreset = markdownPreset;
     lastIncludeFrontmatter = includeFrontmatter;
     lastFilenamePattern = filenamePattern;
-    final baseContent = includeTranscript && _exportContentWithTranscript != null
+    final baseContent =
+        includeTranscript && _exportContentWithTranscript != null
         ? _exportContentWithTranscript
         : _exportContent;
-    if (format == 'md' && (includeFrontmatter == true || markdownPreset == 'obsidian')) {
+    if (format == 'md' &&
+        (includeFrontmatter == true || markdownPreset == 'obsidian')) {
       _lastGeneratedContent =
           '---\ntitle: "Episódio de Teste"\n---\n\n> [!info] Source Metadata\n$baseContent';
     } else {
@@ -240,8 +253,8 @@ class _FakeReadingApi implements DestiladorReadingApi {
     final suggested = filenamePattern == 'date_title_slug'
         ? '2026-12-25-episodio-de-teste.$resolvedFormat'
         : filenamePattern == 'title_slug'
-            ? 'episodio-de-teste.$resolvedFormat'
-            : 'destilador-exp-1.$resolvedFormat';
+        ? 'episodio-de-teste.$resolvedFormat'
+        : 'destilador-exp-1.$resolvedFormat';
     final encoded = utf8.encode(_lastGeneratedContent);
     return ExportResult(
       exportId: 'exp-${includeTranscript ? "full" : "summary"}',
@@ -258,12 +271,9 @@ class _FakeReadingApi implements DestiladorReadingApi {
   }
 
   @override
-  Future<List<int>> downloadExportBytes(String exportId) async =>
-      utf8.encode(
-        _lastGeneratedContent.isNotEmpty
-            ? _lastGeneratedContent
-            : _exportContent,
-      );
+  Future<List<int>> downloadExportBytes(String exportId) async => utf8.encode(
+    _lastGeneratedContent.isNotEmpty ? _lastGeneratedContent : _exportContent,
+  );
 
   final List<HighlightItem> _highlights = <HighlightItem>[];
 
@@ -299,7 +309,9 @@ class _FakeReadingApi implements DestiladorReadingApi {
       startMs: seg.startMs,
       endMs: seg.endMs,
       formattedRange: seg.formattedRange,
-      quote: (quote != null && quote.trim().isNotEmpty) ? quote.trim() : seg.text,
+      quote: (quote != null && quote.trim().isNotEmpty)
+          ? quote.trim()
+          : seg.text,
       note: (note != null && note.trim().isNotEmpty) ? note.trim() : null,
       createdAt: '2026-12-25T10:00:00Z',
     );
@@ -338,8 +350,7 @@ class _FakeReadingApi implements DestiladorReadingApi {
     String? collectionId,
     List<String>? tagIds,
     String? sessionId,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<Map<String, dynamic>> getSettings() async {
@@ -366,8 +377,7 @@ class _FakeReadingApi implements DestiladorReadingApi {
     required String profile,
     String? baseUrl,
     String? model,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<BackupInfo> createBackup() => throw UnimplementedError();
@@ -376,8 +386,7 @@ class _FakeReadingApi implements DestiladorReadingApi {
   Future<Map<String, dynamic>> restoreBackup(
     String filename, {
     String? expectedSha256,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<List<SessionRecord>> listSessions() => throw UnimplementedError();
@@ -390,16 +399,15 @@ class _FakeReadingApi implements DestiladorReadingApi {
 }
 
 class _FakeShellApiClient implements DestiladorApiClient {
-  _FakeShellApiClient({
-    required this.sources,
-  });
+  _FakeShellApiClient({required this.sources});
 
   final List<SourceItem> sources;
   final List<LensItem> lenses = const <LensItem>[];
 
   @override
-  Future<Map<String, dynamic>> health() async =>
-      <String, dynamic>{'status': 'ok'};
+  Future<Map<String, dynamic>> health() async => <String, dynamic>{
+    'status': 'ok',
+  };
 
   @override
   Future<List<SourceItem>> listSources({
@@ -409,8 +417,7 @@ class _FakeShellApiClient implements DestiladorApiClient {
     String? lens,
     String? collectionId,
     String? tag,
-  }) async =>
-      sources;
+  }) async => sources;
 
   @override
   Future<List<LensItem>> listLenses() async => lenses;
@@ -426,8 +433,7 @@ class _FakeShellApiClient implements DestiladorApiClient {
     String language = 'pt-BR',
     bool permissionConfirmed = false,
     String? url,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<UploadResult> uploadFile({
@@ -438,8 +444,7 @@ class _FakeShellApiClient implements DestiladorApiClient {
     String permissionBasis = 'user_confirmed',
     List<int>? bytes,
     String? filename,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<SourceItem> createUrlSource({
@@ -449,8 +454,7 @@ class _FakeShellApiClient implements DestiladorApiClient {
     String language = 'pt-BR',
     bool permissionConfirmed = true,
     String permissionBasis = 'user_confirmed',
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<LensItem> createCustomLens({
@@ -458,8 +462,7 @@ class _FakeShellApiClient implements DestiladorApiClient {
     required String title,
     required String description,
     required String prompt,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<JobStatus> startDistill({
@@ -469,8 +472,7 @@ class _FakeShellApiClient implements DestiladorApiClient {
     bool reuseTranscript = true,
     String? objective,
     String? idempotencyKey,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<JobStatus> getJob(String jobId) => throw UnimplementedError();
@@ -490,8 +492,7 @@ class _FakeShellApiClient implements DestiladorApiClient {
     required List<Map<String, dynamic>> items,
     String language = 'pt-BR',
     bool permissionConfirmed = false,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<BatchImportResult> uploadFilesBatch({
@@ -500,8 +501,7 @@ class _FakeShellApiClient implements DestiladorApiClient {
     String language = 'pt-BR',
     bool permissionConfirmed = true,
     String permissionBasis = 'user_confirmed',
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<BatchImportResult> createUrlSourcesBatch({
@@ -511,8 +511,7 @@ class _FakeShellApiClient implements DestiladorApiClient {
     String permissionBasis = 'user_confirmed',
     int maxEpisodes = 10,
     bool expandRss = true,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<BatchDistillResult> startDistillBatch({
@@ -522,8 +521,7 @@ class _FakeShellApiClient implements DestiladorApiClient {
     bool reuseTranscript = true,
     String? objective,
     String? idempotencyKey,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 }
 
 Widget _wrapScreen(
@@ -622,7 +620,10 @@ void main() {
 
       expect(api.createdNotes, <String>['Revisar validação no PR seguinte.']);
       expect(find.text('Revisar validação no PR seguinte.'), findsOneWidget);
-      expect(find.text('Sempre valide o schema antes de rodar.'), findsOneWidget);
+      expect(
+        find.text('Sempre valide o schema antes de rodar.'),
+        findsOneWidget,
+      );
     },
   );
 
@@ -660,10 +661,7 @@ void main() {
 
       expect(api.lastSegmentQuery, 'rede');
       expect(find.text('Quando a rede estiver disponível.'), findsOneWidget);
-      expect(
-        find.text('Sempre valide o schema antes de rodar.'),
-        findsNothing,
-      );
+      expect(find.text('Sempre valide o schema antes de rodar.'), findsNothing);
     },
   );
 
@@ -1062,7 +1060,9 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(
-        find.textContaining('Texto do segmento número 150 na transcrição longa.'),
+        find.textContaining(
+          'Texto do segmento número 150 na transcrição longa.',
+        ),
         findsOneWidget,
       );
     },
@@ -1126,7 +1126,10 @@ void main() {
       await tester.pumpAndSettle();
 
       // A prévia antiga foi invalidada
-      expect(find.textContaining('TRANSCRICAO_INTEGRAL_COMPLETA'), findsNothing);
+      expect(
+        find.textContaining('TRANSCRICAO_INTEGRAL_COMPLETA'),
+        findsNothing,
+      );
 
       await tester.ensureVisible(find.text('Salvar exportação'));
       await tester.tap(find.text('Salvar exportação'));
@@ -1157,8 +1160,10 @@ void main() {
         },
       );
       addTearDown(
-        () => tester.binding.defaultBinaryMessenger
-            .setMockMethodCallHandler(SystemChannels.platform, null),
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        ),
       );
 
       final api = _FakeReadingApi(

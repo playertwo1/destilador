@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import '../../core/api_client_pr08.dart';
 import '../../core/models.dart';
 import '../../core/models_pr08.dart';
+import '../../core/platform_file_service.dart';
 import '../../core/theme.dart';
 
 /// Tela 09 — Exportação segura MD/TXT/JSON/SRT com prévia real e gravação em
@@ -19,12 +20,14 @@ class ExportScreen extends StatefulWidget {
     required this.sourceId,
     required this.sourceTitle,
     this.onBack,
+    this.fileService,
   });
 
   final DestiladorReadingApi readingApi;
   final String sourceId;
   final String sourceTitle;
   final VoidCallback? onBack;
+  final PlatformFileService? fileService;
 
   @override
   State<ExportScreen> createState() => _ExportScreenState();
@@ -152,7 +155,9 @@ class _ExportScreenState extends State<ExportScreen> {
     });
     try {
       final result = await _requestExport();
-      final bytes = await widget.readingApi.downloadExportBytes(result.exportId);
+      final bytes = await widget.readingApi.downloadExportBytes(
+        result.exportId,
+      );
       final preview = utf8.decode(bytes, allowMalformed: true);
       if (!mounted) return;
       setState(() {
@@ -210,6 +215,71 @@ class _ExportScreenState extends State<ExportScreen> {
     }
   }
 
+  PlatformFileService get _fileService =>
+      widget.fileService ?? const DefaultPlatformFileService();
+
+  String _mimeTypeForFormat(String format) {
+    switch (format.toLowerCase()) {
+      case 'md':
+        return 'text/markdown';
+      case 'json':
+        return 'application/json';
+      case 'srt':
+        return 'application/x-subrip';
+      default:
+        return 'text/plain';
+    }
+  }
+
+  Future<void> _saveOrShareWithNativePicker() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+      _saveStatus = null;
+    });
+    try {
+      if (_result == null || _downloadedBytes == null) {
+        final result = await _requestExport();
+        final bytes = await widget.readingApi.downloadExportBytes(
+          result.exportId,
+        );
+        _result = result;
+        _downloadedBytes = bytes;
+        _previewText = utf8.decode(bytes, allowMalformed: true);
+        _applySuggestedFilename(result);
+      }
+      final suggested = _result?.suggestedFilename?.trim().isNotEmpty == true
+          ? _result!.suggestedFilename!.trim()
+          : 'destilador_${widget.sourceId}.$_format';
+      final savedPath = await _fileService.saveOrShareExport(
+        suggestedFilename: suggested,
+        bytes: _downloadedBytes!,
+        mimeType: _mimeTypeForFormat(_format),
+      );
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        if (savedPath != null && savedPath.isNotEmpty) {
+          _saveStatus = (Platform.isAndroid || Platform.isIOS)
+              ? 'Exportação pronta para compartilhar ($suggested).'
+              : 'Exportação salva em: $savedPath';
+        }
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = e.message;
+        _busy = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = 'Não foi possível salvar ou compartilhar a exportação: $e';
+        _busy = false;
+      });
+    }
+  }
+
   Future<void> _saveToLocalPath() async {
     final targetRaw = _destinationController.text.trim();
     if (targetRaw.isEmpty) {
@@ -252,8 +322,9 @@ class _ExportScreenState extends State<ExportScreen> {
     try {
       if (_result == null || _downloadedBytes == null) {
         final result = await _requestExport();
-        final bytes =
-            await widget.readingApi.downloadExportBytes(result.exportId);
+        final bytes = await widget.readingApi.downloadExportBytes(
+          result.exportId,
+        );
         _result = result;
         _downloadedBytes = bytes;
         _previewText = utf8.decode(bytes, allowMalformed: true);
@@ -336,9 +407,9 @@ class _ExportScreenState extends State<ExportScreen> {
                                 onSelected: _busy
                                     ? null
                                     : (_) => setState(() {
-                                          _format = fmt;
-                                          _invalidatePreview();
-                                        }),
+                                        _format = fmt;
+                                        _invalidatePreview();
+                                      }),
                               ),
                             ),
                           ),
@@ -366,11 +437,11 @@ class _ExportScreenState extends State<ExportScreen> {
                                   onSelected: _busy
                                       ? null
                                       : (_) => _onMarkdownOptionChanged(() {
-                                            _markdownPreset = preset.$1;
-                                            _includeFrontmatter =
-                                                preset.$1 == 'obsidian' ||
-                                                    preset.$1 == 'logseq';
-                                          }),
+                                          _markdownPreset = preset.$1;
+                                          _includeFrontmatter =
+                                              preset.$1 == 'obsidian' ||
+                                              preset.$1 == 'logseq';
+                                        }),
                                 ),
                               ),
                             ),
@@ -384,8 +455,8 @@ class _ExportScreenState extends State<ExportScreen> {
                         onChanged: _busy
                             ? null
                             : (val) => _onMarkdownOptionChanged(() {
-                                  _includeFrontmatter = val ?? false;
-                                }),
+                                _includeFrontmatter = val ?? false;
+                              }),
                         title: const Text('Incluir frontmatter YAML'),
                         subtitle: const Text(
                           'Adiciona propriedades YAML no topo da nota para Obsidian e Logseq.',
@@ -415,8 +486,8 @@ class _ExportScreenState extends State<ExportScreen> {
                                   onSelected: _busy
                                       ? null
                                       : (_) => _onMarkdownOptionChanged(() {
-                                            _filenamePattern = pattern.$1;
-                                          }),
+                                          _filenamePattern = pattern.$1;
+                                        }),
                                 ),
                               ),
                             ),
@@ -440,9 +511,9 @@ class _ExportScreenState extends State<ExportScreen> {
                       onChanged: _busy
                           ? null
                           : (val) => setState(() {
-                                _includeTranscript = val ?? false;
-                                _invalidatePreview();
-                              }),
+                              _includeTranscript = val ?? false;
+                              _invalidatePreview();
+                            }),
                       title: const Text('Incluir transcrição integral'),
                       subtitle: const Text(
                         'Desmarcado por padrão para manter a exportação objetiva.',
@@ -455,9 +526,9 @@ class _ExportScreenState extends State<ExportScreen> {
                       onChanged: _busy
                           ? null
                           : (val) => setState(() {
-                                _includeTimestamps = val ?? true;
-                                _invalidatePreview();
-                              }),
+                              _includeTimestamps = val ?? true;
+                              _invalidatePreview();
+                            }),
                       title: const Text('Incluir timestamps'),
                     ),
                   ],
@@ -501,6 +572,23 @@ class _ExportScreenState extends State<ExportScreen> {
                             label: const Text('Copiar Markdown'),
                           ),
                         FilledButton.icon(
+                          key: const Key('export_native_save_share_button'),
+                          onPressed: _busy
+                              ? null
+                              : _saveOrShareWithNativePicker,
+                          icon: Icon(
+                            (Platform.isAndroid || Platform.isIOS)
+                                ? Icons.share_outlined
+                                : Icons.save_alt_outlined,
+                            size: 18,
+                          ),
+                          label: Text(
+                            (Platform.isAndroid || Platform.isIOS)
+                                ? 'Compartilhar arquivo'
+                                : 'Salvar como…',
+                          ),
+                        ),
+                        FilledButton.tonalIcon(
                           onPressed: _busy ? null : _saveToLocalPath,
                           icon: const Icon(Icons.save_outlined, size: 18),
                           label: const Text('Salvar exportação'),
@@ -573,8 +661,9 @@ class _ExportScreenState extends State<ExportScreen> {
                         padding: const EdgeInsets.all(DestiladorTokens.space3),
                         decoration: BoxDecoration(
                           color: DestiladorColors.bg,
-                          borderRadius:
-                              BorderRadius.circular(DestiladorTokens.radiusSm),
+                          borderRadius: BorderRadius.circular(
+                            DestiladorTokens.radiusSm,
+                          ),
                           border: Border.all(color: DestiladorColors.border),
                         ),
                         child: SelectableText(

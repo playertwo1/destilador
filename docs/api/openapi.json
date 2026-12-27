@@ -1293,6 +1293,26 @@
       }
     },
     "/v1/backups": {
+      "get": {
+        "summary": "List Backups",
+        "operationId": "list_backups_v1_backups_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/BackupOut"
+                  },
+                  "type": "array",
+                  "title": "Response List Backups V1 Backups Get"
+                }
+              }
+            }
+          }
+        }
+      },
       "post": {
         "summary": "Create Backup",
         "operationId": "create_backup_v1_backups_post",
@@ -1796,6 +1816,41 @@
       }
     },
     "/v1/sources/{source_id}/media": {
+      "head": {
+        "summary": "Head Source Media",
+        "operationId": "head_source_media_v1_sources__source_id__media_head",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Source Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
       "get": {
         "summary": "Stream Source Media",
         "operationId": "stream_source_media_v1_sources__source_id__media_get",

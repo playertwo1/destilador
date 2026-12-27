@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import sqlite3
+import sys
 import tempfile
 import threading
 import time
@@ -131,7 +132,7 @@ def _migration_lock(lock_path: Path, timeout_seconds: float = 30.0) -> Iterator[
         delay = 0.01
         while True:
             try:
-                if os.name == "nt":
+                if sys.platform == "win32":
                     import msvcrt
 
                     fh.seek(0)
@@ -158,7 +159,7 @@ def _migration_lock(lock_path: Path, timeout_seconds: float = 30.0) -> Iterator[
         if fh is not None:
             if locked_os:
                 try:
-                    if os.name == "nt":
+                    if sys.platform == "win32":
                         import msvcrt
 
                         fh.seek(0)
@@ -289,9 +290,7 @@ def _verify_sqlite_file(db_file: Path) -> None:
                 status_code=422,
             )
 
-        table_rows = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type = 'table'"
-        ).fetchall()
+        table_rows = conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
         found_tables = {str(row[0]) for row in table_rows}
         missing_tables = sorted(_REQUIRED_RESTORE_TABLES - found_tables)
         if missing_tables:
@@ -375,6 +374,7 @@ class Database:
         self.db_path = Path(db_path).resolve()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.migrations_dir = Path(migrations_dir) if migrations_dir else _MIGRATIONS_DIR
+        self._wal_configured = False
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
@@ -382,7 +382,9 @@ class Database:
         conn = sqlite3.connect(str(self.db_path), timeout=5.0)
         conn.row_factory = sqlite3.Row
         try:
-            conn.execute("PRAGMA journal_mode=WAL")
+            if not self._wal_configured:
+                conn.execute("PRAGMA journal_mode=WAL")
+                self._wal_configured = True
             conn.execute("PRAGMA foreign_keys=ON")
             conn.execute("PRAGMA busy_timeout=5000")
             yield conn
@@ -529,6 +531,7 @@ class Database:
             finally:
                 conn.close()
 
+        self._wal_configured = True
         return applied_now
 
     def applied_migrations(self) -> list[dict[str, str]]:
@@ -590,6 +593,58 @@ class Database:
             **manifest,
             "backup_path": str(dest_db),
         }
+
+    def list_backups(self, backup_dir: Path) -> list[dict[str, object]]:
+        """Lista snapshots de backup válidos ordenados do mais recente ao mais antigo."""
+        target_dir = Path(backup_dir).resolve()
+        if not target_dir.is_dir():
+            return []
+
+        items: list[dict[str, object]] = []
+        for manifest_path in target_dir.glob("*.manifest.json"):
+            if not manifest_path.is_file():
+                continue
+            try:
+                raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if not isinstance(raw, dict):
+                continue
+
+            filename = Path(str(raw.get("filename") or "")).name
+            if not filename or filename != str(raw.get("filename") or ""):
+                continue
+            snapshot_path = (target_dir / filename).resolve()
+            if snapshot_path.parent != target_dir or not snapshot_path.is_file():
+                continue
+
+            db_sha256 = raw.get("db_sha256")
+            if not isinstance(db_sha256, str) or len(db_sha256.strip()) != 64:
+                continue
+
+            raw_bytes = raw.get("bytes")
+            size_bytes = (
+                int(raw_bytes)
+                if isinstance(raw_bytes, int) and not isinstance(raw_bytes, bool)
+                else snapshot_path.stat().st_size
+            )
+            created_at = str(raw.get("created_at") or "")
+            backup_id = str(raw.get("backup_id") or "")
+            entry: dict[str, object] = {
+                "filename": filename,
+                "bytes": size_bytes,
+                "created_at": created_at,
+                "db_sha256": db_sha256,
+            }
+            if backup_id:
+                entry["backup_id"] = backup_id
+            items.append(entry)
+
+        items.sort(
+            key=lambda item: (str(item.get("created_at") or ""), str(item.get("filename") or "")),
+            reverse=True,
+        )
+        return items
 
     def restore_from_staging(
         self, backup_file: Path, expected_sha256: str | None = None
@@ -654,6 +709,7 @@ class Database:
                 # M6: no Windows, outro processo/conexão pode manter o DB aberto.
                 _restore_via_backup_api(staged_db, self.db_path)
 
+            self._wal_configured = False
             return {
                 "restored": True,
                 "db_sha256": actual_sha256,

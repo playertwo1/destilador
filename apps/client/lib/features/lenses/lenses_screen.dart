@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/api_client.dart';
@@ -21,29 +22,30 @@ class _ModelProfileOption {
   final bool isRemote;
 }
 
-const List<_ModelProfileOption> _modelProfiles = <_ModelProfileOption>[
-  _ModelProfileOption(
+List<_ModelProfileOption> get _modelProfiles => <_ModelProfileOption>[
+  const _ModelProfileOption(
     id: 'local_default',
-    label: 'local_default (Padrão local)',
+    label: 'Local no computador (Padrão)',
     description: 'Execução local sem envio de dados para fora do dispositivo.',
   ),
-  _ModelProfileOption(
+  const _ModelProfileOption(
     id: 'ollama',
-    label: 'ollama (LLM local)',
+    label: 'Ollama (Local)',
     description: 'Usa o servidor Ollama configurado localmente.',
   ),
-  _ModelProfileOption(
-    id: 'mock',
-    label: 'mock (Simulação offline)',
-    description: 'Gera resposta simulada para testes sem consumir modelo.',
-  ),
-  _ModelProfileOption(
+  if (!kReleaseMode)
+    const _ModelProfileOption(
+      id: 'mock',
+      label: 'Simulação offline (desenvolvimento)',
+      description: 'Gera resposta simulada para testes sem consumir modelo.',
+    ),
+  const _ModelProfileOption(
     id: 'remote_openai',
     label: 'remote_openai (Remoto)',
     description: 'Envia trechos da transcrição para provedor externo.',
     isRemote: true,
   ),
-  _ModelProfileOption(
+  const _ModelProfileOption(
     id: 'remote_gemini',
     label: 'remote_gemini (Remoto)',
     description: 'Envia trechos da transcrição para provedor externo.',
@@ -125,9 +127,9 @@ class _LensesScreenState extends State<LensesScreen> {
       _hasValidSource && _selectedLensIds.isNotEmpty && !_starting;
 
   _ModelProfileOption get _activeProfile => _modelProfiles.firstWhere(
-        (p) => p.id == _modelProfile,
-        orElse: () => _modelProfiles.first,
-      );
+    (p) => p.id == _modelProfile,
+    orElse: () => _modelProfiles.first,
+  );
 
   @override
   void initState() {
@@ -151,8 +153,9 @@ class _LensesScreenState extends State<LensesScreen> {
       if (!mounted) return;
       setState(() {
         _lenses = items.where((l) => l.enabled).toList(growable: false);
-        _selectedLensIds
-            .removeWhere((id) => !_lenses.any((lens) => lens.id == id));
+        _selectedLensIds.removeWhere(
+          (id) => !_lenses.any((lens) => lens.id == id),
+        );
         _loading = false;
       });
     } on ApiException catch (e) {
@@ -206,11 +209,12 @@ class _LensesScreenState extends State<LensesScreen> {
     try {
       final sourceIds = _effectiveSourceIds;
       final objective = _objectiveController.text.trim();
-      final selectedKeys = _lenses
-          .where((l) => _selectedLensIds.contains(l.id))
-          .map((l) => l.key)
-          .toList()
-        ..sort();
+      final selectedKeys =
+          _lenses
+              .where((l) => _selectedLensIds.contains(l.id))
+              .map((l) => l.key)
+              .toList()
+            ..sort();
       final signature =
           '${sourceIds.join(",")}|${selectedKeys.join(",")}|$_modelProfile|$objective';
       if (_pendingIdempotencyKey == null ||
@@ -331,8 +335,8 @@ class _LensesScreenState extends State<LensesScreen> {
                   _isBatch
                       ? 'Lote: ${_effectiveSourceIds.length} fontes selecionadas'
                       : _hasValidSource
-                          ? 'Fonte: ${widget.sourceTitle?.trim().isNotEmpty == true ? widget.sourceTitle!.trim() : widget.sourceId}'
-                          : 'Nenhuma fonte selecionada.',
+                      ? 'Fonte: ${widget.sourceTitle?.trim().isNotEmpty == true ? widget.sourceTitle!.trim() : widget.sourceId}'
+                      : 'Nenhuma fonte selecionada.',
                   key: const Key('lenses_source_summary'),
                   style: theme.textTheme.bodyMedium?.copyWith(
                     color: _hasValidSource
@@ -362,7 +366,9 @@ class _LensesScreenState extends State<LensesScreen> {
                 const SizedBox(height: DestiladorTokens.space3),
                 if (_loading)
                   const Padding(
-                    padding: EdgeInsets.symmetric(vertical: DestiladorTokens.space6),
+                    padding: EdgeInsets.symmetric(
+                      vertical: DestiladorTokens.space6,
+                    ),
                     child: Center(child: CircularProgressIndicator()),
                   )
                 else if (_loadError != null)
@@ -390,8 +396,9 @@ class _LensesScreenState extends State<LensesScreen> {
                     padding: const EdgeInsets.all(DestiladorTokens.space3),
                     decoration: BoxDecoration(
                       color: DestiladorColors.danger.withValues(alpha: 0.12),
-                      borderRadius:
-                          BorderRadius.circular(DestiladorTokens.radiusSm),
+                      borderRadius: BorderRadius.circular(
+                        DestiladorTokens.radiusSm,
+                      ),
                       border: Border.all(color: DestiladorColors.danger),
                     ),
                     child: Row(
@@ -418,7 +425,9 @@ class _LensesScreenState extends State<LensesScreen> {
                 const SizedBox(height: DestiladorTokens.space4),
                 if (!_canStart && !_starting)
                   Padding(
-                    padding: const EdgeInsets.only(bottom: DestiladorTokens.space2),
+                    padding: const EdgeInsets.only(
+                      bottom: DestiladorTokens.space2,
+                    ),
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
@@ -459,8 +468,8 @@ class _LensesScreenState extends State<LensesScreen> {
                       _starting
                           ? 'Iniciando...'
                           : _isBatch
-                              ? 'Iniciar destilação (${_effectiveSourceIds.length} fontes)'
-                              : 'Iniciar destilação',
+                          ? 'Iniciar destilação (${_effectiveSourceIds.length} fontes)'
+                          : 'Iniciar destilação',
                     ),
                   ),
                 ),
@@ -518,10 +527,7 @@ class _LensesScreenState extends State<LensesScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Text(
-            'Nenhuma lente disponível',
-            style: theme.textTheme.titleMedium,
-          ),
+          Text('Nenhuma lente disponível', style: theme.textTheme.titleMedium),
           const SizedBox(height: DestiladorTokens.space1),
           Text(
             'Crie uma lente personalizada para começar a destilação.',
@@ -543,9 +549,7 @@ class _LensesScreenState extends State<LensesScreen> {
         label: '${lens.title}. ${lens.description}',
         button: true,
         child: Material(
-          color: selected
-              ? const Color(0xFF1F3327)
-              : DestiladorColors.surface,
+          color: selected ? const Color(0xFF1F3327) : DestiladorColors.surface,
           borderRadius: BorderRadius.circular(DestiladorTokens.radiusMd),
           child: InkWell(
             key: Key('lens_item_${lens.id}'),
@@ -612,10 +616,7 @@ class _LensesScreenState extends State<LensesScreen> {
                           ),
                         ),
                         const SizedBox(height: DestiladorTokens.space1),
-                        Text(
-                          example,
-                          style: theme.textTheme.bodySmall,
-                        ),
+                        Text(example, style: theme.textTheme.bodySmall),
                       ],
                     ),
                   ),
@@ -633,26 +634,18 @@ class _LensesScreenState extends State<LensesScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Text(
-          'Perfil de modelo',
-          style: theme.textTheme.titleMedium,
-        ),
+        Text('Perfil de modelo', style: theme.textTheme.titleMedium),
         const SizedBox(height: DestiladorTokens.space2),
         DropdownButtonFormField<String>(
           key: const Key('model_profile_dropdown'),
           initialValue: _modelProfile,
           isExpanded: true,
-          decoration: const InputDecoration(
-            labelText: 'Motor de extração',
-          ),
+          decoration: const InputDecoration(labelText: 'Motor de extração'),
           items: _modelProfiles
               .map(
                 (profile) => DropdownMenuItem<String>(
                   value: profile.id,
-                  child: Text(
-                    profile.label,
-                    overflow: TextOverflow.ellipsis,
-                  ),
+                  child: Text(profile.label, overflow: TextOverflow.ellipsis),
                 ),
               )
               .toList(growable: false),
@@ -665,10 +658,7 @@ class _LensesScreenState extends State<LensesScreen> {
                 },
         ),
         const SizedBox(height: DestiladorTokens.space2),
-        Text(
-          active.description,
-          style: theme.textTheme.bodySmall,
-        ),
+        Text(active.description, style: theme.textTheme.bodySmall),
         if (active.isRemote) ...<Widget>[
           const SizedBox(height: DestiladorTokens.space2),
           Container(

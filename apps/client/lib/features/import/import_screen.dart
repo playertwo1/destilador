@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 
 import '../../core/api_client.dart';
 import '../../core/models.dart';
+import '../../core/platform_file_service.dart';
 import '../../core/theme.dart';
+import '../../core/ui_labels.dart';
 
 enum ImportInputMode { file, url }
 
@@ -19,6 +21,7 @@ class ImportScreen extends StatefulWidget {
     this.onBatchImported,
     this.onOpenExistingSource,
     this.onBack,
+    this.fileService,
   });
 
   final DestiladorApiClient apiClient;
@@ -26,6 +29,7 @@ class ImportScreen extends StatefulWidget {
   final void Function(List<ImportedSourceRef> sources)? onBatchImported;
   final ValueChanged<String>? onOpenExistingSource;
   final VoidCallback? onBack;
+  final PlatformFileService? fileService;
 
   @override
   State<ImportScreen> createState() => _ImportScreenState();
@@ -33,14 +37,29 @@ class ImportScreen extends StatefulWidget {
 
 class _ImportScreenState extends State<ImportScreen> {
   static const int _maxBatchItems = 50;
+  static const List<String> _allowedExtensions = <String>[
+    'mp3',
+    'mp4',
+    'm4a',
+    'wav',
+    'ogg',
+    'flac',
+    'webm',
+    'mkv',
+    'mov',
+    'srt',
+    'vtt',
+  ];
 
   final TextEditingController _titleController = TextEditingController();
   final TextEditingController _filePathController = TextEditingController();
   final TextEditingController _urlController = TextEditingController();
   final TextEditingController _sizeBytesController = TextEditingController();
-  final TextEditingController _maxEpisodesController =
-      TextEditingController(text: '10');
+  final TextEditingController _maxEpisodesController = TextEditingController(
+    text: '10',
+  );
 
+  List<PickedLocalFile> _pickedFiles = const <PickedLocalFile>[];
   ImportInputMode _mode = ImportInputMode.file;
   String _language = 'pt-BR';
   bool _permissionConfirmed = false;
@@ -61,6 +80,59 @@ class _ImportScreenState extends State<ImportScreen> {
     _sizeBytesController.dispose();
     _maxEpisodesController.dispose();
     super.dispose();
+  }
+
+  PlatformFileService get _fileService =>
+      widget.fileService ?? const DefaultPlatformFileService();
+
+  Future<void> _pickLocalFiles() async {
+    try {
+      final picked = await _fileService.pickMediaFiles(
+        allowedExtensions: _allowedExtensions,
+      );
+      if (!mounted || picked.isEmpty) return;
+      final combined = <PickedLocalFile>[..._pickedFiles, ...picked];
+      final syncedPaths = combined
+          .map((f) => f.hasLocalPath ? f.path! : f.name)
+          .join('\n');
+      setState(() {
+        _pickedFiles = combined;
+        _filePathController.text = syncedPaths;
+        if (combined.length == 1 && combined.first.sizeBytes != null) {
+          _sizeBytesController.text = combined.first.sizeBytes.toString();
+        } else {
+          _sizeBytesController.clear();
+        }
+        _preflight = null;
+        _batchPreflight = null;
+        _batchResult = null;
+        _errorMessage = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _errorMessage = 'Não foi possível abrir o seletor de arquivos: $e';
+      });
+    }
+  }
+
+  void _removePickedFileAt(int index) {
+    if (index < 0 || index >= _pickedFiles.length) return;
+    final updated = List<PickedLocalFile>.from(_pickedFiles)..removeAt(index);
+    setState(() {
+      _pickedFiles = updated;
+      _filePathController.text = updated
+          .map((f) => f.hasLocalPath ? f.path! : f.name)
+          .join('\n');
+      if (updated.length == 1 && updated.first.sizeBytes != null) {
+        _sizeBytesController.text = updated.first.sizeBytes.toString();
+      } else {
+        _sizeBytesController.clear();
+      }
+      _preflight = null;
+      _batchPreflight = null;
+      _batchResult = null;
+    });
   }
 
   void _switchMode(ImportInputMode mode) {
@@ -120,9 +192,7 @@ class _ImportScreenState extends State<ImportScreen> {
     if (typed.isNotEmpty) return typed;
     if (_mode == ImportInputMode.file) {
       final path = _filePathController.text.trim();
-      return path.isEmpty
-          ? 'Sem título'
-          : path.split(RegExp(r'[/\\]')).last;
+      return path.isEmpty ? 'Sem título' : path.split(RegExp(r'[/\\]')).last;
     }
     final url = _urlController.text.trim();
     final uri = Uri.tryParse(url);
@@ -209,19 +279,18 @@ class _ImportScreenState extends State<ImportScreen> {
 
     try {
       if (entries.length > 1) {
-        final items = entries.map((entry) {
-          final kind = _inferKindFor(entry);
-          if (_mode == ImportInputMode.file) {
-            return <String, dynamic>{
-              'kind': kind,
-              'filename': entry.split(RegExp(r'[/\\]')).last,
-            };
-          }
-          return <String, dynamic>{
-            'kind': kind,
-            'url': entry,
-          };
-        }).toList(growable: false);
+        final items = entries
+            .map((entry) {
+              final kind = _inferKindFor(entry);
+              if (_mode == ImportInputMode.file) {
+                return <String, dynamic>{
+                  'kind': kind,
+                  'filename': entry.split(RegExp(r'[/\\]')).last,
+                };
+              }
+              return <String, dynamic>{'kind': kind, 'url': entry};
+            })
+            .toList(growable: false);
 
         final batchResult = await widget.apiClient.preflightBatch(
           items: items,
@@ -324,21 +393,33 @@ class _ImportScreenState extends State<ImportScreen> {
       if (useBatch) {
         final BatchImportResult result;
         if (_mode == ImportInputMode.file) {
-          result = await widget.apiClient.uploadFilesBatch(
-            filePaths: entries,
-            language: _language,
-            permissionConfirmed: _permissionConfirmed,
-          );
+          final client = widget.apiClient;
+          if (client is HttpDestiladorApiClient && _pickedFiles.isNotEmpty) {
+            result = await client.uploadPickedFilesBatch(
+              pickedFiles: _pickedFiles,
+              language: _language,
+              permissionConfirmed: _permissionConfirmed,
+            );
+          } else {
+            result = await widget.apiClient.uploadFilesBatch(
+              filePaths: entries,
+              language: _language,
+              permissionConfirmed: _permissionConfirmed,
+            );
+          }
         } else {
-          final items = entries.map((entry) {
-            final kind = _inferKindFor(entry);
-            return <String, dynamic>{
-              'kind': kind,
-              'url': entry,
-              if (entries.length == 1 && _titleController.text.trim().isNotEmpty)
-                'title': _titleController.text.trim(),
-            };
-          }).toList(growable: false);
+          final items = entries
+              .map((entry) {
+                final kind = _inferKindFor(entry);
+                return <String, dynamic>{
+                  'kind': kind,
+                  'url': entry,
+                  if (entries.length == 1 &&
+                      _titleController.text.trim().isNotEmpty)
+                    'title': _titleController.text.trim(),
+                };
+              })
+              .toList(growable: false);
           result = await widget.apiClient.createUrlSourcesBatch(
             items: items,
             language: _language,
@@ -363,11 +444,14 @@ class _ImportScreenState extends State<ImportScreen> {
       }
 
       if (_mode == ImportInputMode.file) {
+        final picked = _pickedFiles.length == 1 ? _pickedFiles.first : null;
         final result = await widget.apiClient.uploadFile(
-          filePath: entries.first,
+          filePath: picked?.path ?? entries.first,
           title: title,
           language: _language,
           permissionConfirmed: _permissionConfirmed,
+          bytes: picked?.bytes,
+          filename: picked?.name,
         );
         if (!mounted) return;
         setState(() => _isSubmitting = false);
@@ -482,7 +566,7 @@ class _ImportScreenState extends State<ImportScreen> {
                   color: DestiladorColors.textSecondary,
                 ),
               ),
-              const SizedBox(height: DestiladorTokens.space4),
+              const SizedBox(height: DestiladorTokens.space3),
 
               Wrap(
                 spacing: DestiladorTokens.space2,
@@ -534,33 +618,62 @@ class _ImportScreenState extends State<ImportScreen> {
                     ),
                 ],
               ),
-              const SizedBox(height: DestiladorTokens.space4),
+              const SizedBox(height: DestiladorTokens.space3),
 
               if (_mode == ImportInputMode.file) ...[
+                if (_pickedFiles.isNotEmpty) ...[
+                  Wrap(
+                    key: const Key('import_picked_files_list'),
+                    spacing: DestiladorTokens.space2,
+                    runSpacing: DestiladorTokens.space2,
+                    children: [
+                      for (var i = 0; i < _pickedFiles.length; i++)
+                        InputChip(
+                          key: Key('import_picked_file_$i'),
+                          label: Text(
+                            _pickedFiles[i].sizeBytes != null
+                                ? '${_pickedFiles[i].name} (${formatByteSize(_pickedFiles[i].sizeBytes!)})'
+                                : _pickedFiles[i].name,
+                          ),
+                          onDeleted: _isSubmitting
+                              ? null
+                              : () => _removePickedFileAt(i),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: DestiladorTokens.space3),
+                ],
                 TextField(
                   key: const Key('import_file_path_field'),
                   controller: _filePathController,
                   minLines: 1,
                   maxLines: 6,
                   onChanged: (_) => setState(() {
+                    _pickedFiles = const <PickedLocalFile>[];
                     _preflight = null;
                     _batchPreflight = null;
                     _batchResult = null;
                   }),
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     labelText:
-                        'Caminho(s) de arquivo ou legenda — um por linha (.mp3, .mp4, .wav, .srt, .vtt)',
+                        'Arquivo(s) de áudio, vídeo ou legenda (1 por linha)',
                     hintText: r'C:\midia\aula-01.srt',
+                    suffixIcon: IconButton(
+                      key: const Key('import_pick_files_button'),
+                      tooltip: 'Selecionar arquivos',
+                      onPressed: _isSubmitting ? null : _pickLocalFiles,
+                      icon: const Icon(Icons.folder_open_outlined),
+                    ),
                   ),
                 ),
-                if (!_isMultiEntry) ...[
+                if (!_isMultiEntry && _pickedFiles.isEmpty) ...[
                   const SizedBox(height: DestiladorTokens.space3),
                   TextField(
                     key: const Key('import_size_bytes_field'),
                     controller: _sizeBytesController,
                     keyboardType: TextInputType.number,
                     decoration: const InputDecoration(
-                      labelText: 'Tamanho em bytes (opcional para preflight)',
+                      labelText: 'Tamanho aproximado em bytes (opcional)',
                       hintText: 'Ex.: 2048000',
                     ),
                   ),
@@ -579,8 +692,7 @@ class _ImportScreenState extends State<ImportScreen> {
                     _rejectedAlternatives = const <String>[];
                   }),
                   decoration: const InputDecoration(
-                    labelText:
-                        'URL(s) de áudio/vídeo ou feed RSS autorizado — uma por linha',
+                    labelText: 'URL(s) de áudio/vídeo ou feed RSS autorizado — uma por linha',
                     hintText: 'https://exemplo.com/podcast/feed.xml',
                   ),
                 ),
@@ -614,9 +726,14 @@ class _ImportScreenState extends State<ImportScreen> {
               DropdownButtonFormField<String>(
                 key: const Key('import_language_field'),
                 initialValue: _language,
-                decoration: const InputDecoration(labelText: 'Idioma principal'),
+                decoration: const InputDecoration(
+                  labelText: 'Idioma principal',
+                ),
                 items: const [
-                  DropdownMenuItem(value: 'pt-BR', child: Text('Português (pt-BR)')),
+                  DropdownMenuItem(
+                    value: 'pt-BR',
+                    child: Text('Português (pt-BR)'),
+                  ),
                   DropdownMenuItem(value: 'en', child: Text('Inglês (en)')),
                   DropdownMenuItem(value: 'es', child: Text('Espanhol (es)')),
                 ],
@@ -633,7 +750,9 @@ class _ImportScreenState extends State<ImportScreen> {
                   padding: const EdgeInsets.all(DestiladorTokens.space3),
                   decoration: BoxDecoration(
                     color: DestiladorColors.surface,
-                    borderRadius: BorderRadius.circular(DestiladorTokens.radiusSm),
+                    borderRadius: BorderRadius.circular(
+                      DestiladorTokens.radiusSm,
+                    ),
                     border: Border.all(
                       color: _permissionConfirmed
                           ? DestiladorColors.action
@@ -684,8 +803,9 @@ class _ImportScreenState extends State<ImportScreen> {
                   result: _batchResult!,
                   onOpenExistingSource: widget.onOpenExistingSource,
                   onContinueToLenses: _batchResult!.createdSources.isNotEmpty
-                      ? () =>
-                          _finishWithBatchSources(_batchResult!.createdSources)
+                      ? () => _finishWithBatchSources(
+                          _batchResult!.createdSources,
+                        )
                       : null,
                 ),
                 const SizedBox(height: DestiladorTokens.space3),
@@ -704,7 +824,9 @@ class _ImportScreenState extends State<ImportScreen> {
                   padding: const EdgeInsets.all(DestiladorTokens.space3),
                   decoration: BoxDecoration(
                     color: const Color(0xFF2D1E1E),
-                    borderRadius: BorderRadius.circular(DestiladorTokens.radiusSm),
+                    borderRadius: BorderRadius.circular(
+                      DestiladorTokens.radiusSm,
+                    ),
                     border: Border.all(color: DestiladorColors.danger),
                   ),
                   child: Text(
@@ -723,7 +845,8 @@ class _ImportScreenState extends State<ImportScreen> {
                 children: [
                   OutlinedButton.icon(
                     key: const Key('import_preflight_button'),
-                    onPressed: (_isChecking ||
+                    onPressed:
+                        (_isChecking ||
                             !_hasRequiredInput ||
                             _exceedsBatchLimit)
                         ? null
@@ -735,11 +858,7 @@ class _ImportScreenState extends State<ImportScreen> {
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
                         : const Icon(Icons.fact_check_outlined),
-                    label: Text(
-                      _isMultiEntry
-                          ? 'Verificar lote (Preflight)'
-                          : 'Verificar (Preflight)',
-                    ),
+                    label: Text(_isMultiEntry ? 'Verificar lote' : 'Verificar'),
                   ),
                   FilledButton.icon(
                     key: const Key('import_submit_button'),
@@ -904,10 +1023,7 @@ class _RejectedUrlCard extends StatelessWidget {
 }
 
 class _BatchPreflightCard extends StatelessWidget {
-  const _BatchPreflightCard({
-    required this.result,
-    this.onOpenExistingSource,
-  });
+  const _BatchPreflightCard({required this.result, this.onOpenExistingSource});
 
   final BatchPreflightResult result;
   final ValueChanged<String>? onOpenExistingSource;
@@ -916,8 +1032,9 @@ class _BatchPreflightCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
     final hasIssues = result.unsupportedCount > 0 || result.duplicateCount > 0;
-    final borderColor =
-        hasIssues ? DestiladorColors.warning : DestiladorColors.action;
+    final borderColor = hasIssues
+        ? DestiladorColors.warning
+        : DestiladorColors.action;
 
     return Container(
       key: const Key('import_batch_preflight_card'),
@@ -947,24 +1064,21 @@ class _BatchPreflightCard extends StatelessWidget {
                     !item.supported
                         ? Icons.error_outline
                         : item.duplicate
-                            ? Icons.copy_all_outlined
-                            : Icons.check_circle_outline,
+                        ? Icons.copy_all_outlined
+                        : Icons.check_circle_outline,
                     size: 18,
                     color: !item.supported
                         ? DestiladorColors.danger
                         : item.duplicate
-                            ? DestiladorColors.warning
-                            : DestiladorColors.action,
+                        ? DestiladorColors.warning
+                        : DestiladorColors.action,
                   ),
                   const SizedBox(width: DestiladorTokens.space2),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          item.displayLabel,
-                          style: textTheme.bodyMedium,
-                        ),
+                        Text(item.displayLabel, style: textTheme.bodyMedium),
                         if (item.duplicate)
                           Text(
                             'Duplicata detectada',
@@ -1015,8 +1129,9 @@ class _BatchResultCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
     final hasWarnings = result.duplicateCount > 0 || result.errorCount > 0;
-    final borderColor =
-        hasWarnings ? DestiladorColors.warning : DestiladorColors.action;
+    final borderColor = hasWarnings
+        ? DestiladorColors.warning
+        : DestiladorColors.action;
 
     return Container(
       key: const Key('import_batch_result_card'),
@@ -1046,14 +1161,14 @@ class _BatchResultCard extends StatelessWidget {
                     item.isCreated
                         ? Icons.check_circle_outline
                         : item.isDuplicate
-                            ? Icons.copy_all_outlined
-                            : Icons.error_outline,
+                        ? Icons.copy_all_outlined
+                        : Icons.error_outline,
                     size: 18,
                     color: item.isCreated
                         ? DestiladorColors.action
                         : item.isDuplicate
-                            ? DestiladorColors.warning
-                            : DestiladorColors.danger,
+                        ? DestiladorColors.warning
+                        : DestiladorColors.danger,
                   ),
                   const SizedBox(width: DestiladorTokens.space2),
                   Expanded(

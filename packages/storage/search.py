@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import heapq
 import json
 import math
 import re
 import sqlite3
+import sys
+from array import array
+from pathlib import Path
 from typing import Any
 
 from packages.domain.errors import DestiladorError, ErrorCode
@@ -126,6 +130,34 @@ def _validate_vector(vector: Any, *, field_name: str = "vector") -> list[float]:
     return result
 
 
+def _encode_normalized_vector(vector: list[float]) -> tuple[bytes, float]:
+    """Codifica vetor normalizado (L2) em float32 little-endian retornando `(blob, norm)`."""
+    norm = math.sqrt(sum(v * v for v in vector))
+    if norm == 0.0:
+        arr = array("f", [0.0] * len(vector))
+    else:
+        inv_norm = 1.0 / norm
+        arr = array("f", (v * inv_norm for v in vector))
+    if sys.byteorder != "little":
+        arr.byteswap()
+    return arr.tobytes(), norm
+
+
+def _decode_float32_blob(blob: bytes | memoryview) -> array[float]:
+    arr = array("f")
+    arr.frombytes(blob)
+    if sys.byteorder != "little":
+        arr.byteswap()
+    return arr
+
+
+def _dot_product(vec_a: array[float], vec_b: array[float]) -> float:
+    total = 0.0
+    for a, b in zip(vec_a, vec_b, strict=True):
+        total += a * b
+    return total
+
+
 def _cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
     if len(vec_a) != len(vec_b) or not vec_a:
         return 0.0
@@ -160,6 +192,7 @@ def upsert_embedding(
         )
 
     validated = _validate_vector(vector, field_name="vector")
+    vector_blob, vector_norm = _encode_normalized_vector(validated)
     vector_ref = json.dumps(validated, separators=(",", ":"))
     dimension = len(validated)
     now = utc_now_iso()
@@ -168,15 +201,28 @@ def upsert_embedding(
         conn.execute(
             """
             INSERT INTO embeddings (
-                id, entity_type, entity_id, model_id, dimension, vector_ref, created_at
+                id, entity_type, entity_id, model_id, dimension,
+                vector_ref, vector_blob, vector_norm, created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (entity_type, entity_id, model_id) DO UPDATE SET
                 dimension = excluded.dimension,
                 vector_ref = excluded.vector_ref,
+                vector_blob = excluded.vector_blob,
+                vector_norm = excluded.vector_norm,
                 created_at = excluded.created_at
             """,
-            (new_uuid(), clean_type, clean_id, clean_model, dimension, vector_ref, now),
+            (
+                new_uuid(),
+                clean_type,
+                clean_id,
+                clean_model,
+                dimension,
+                vector_ref,
+                vector_blob,
+                vector_norm,
+                now,
+            ),
         )
 
 
@@ -207,9 +253,7 @@ def _build_scope_clauses(
     if language is not None:
         clean_lang = language.strip().lower()
         if clean_lang:
-            clauses.append(
-                "(LOWER(src.language) = ? OR LOWER(src.language) LIKE ? ESCAPE '\\')"
-            )
+            clauses.append("(LOWER(src.language) = ? OR LOWER(src.language) LIKE ? ESCAPE '\\')")
             params.extend([clean_lang, f"{_escape_like(clean_lang)}-%"])
 
     if entity_type is not None:
@@ -218,9 +262,7 @@ def _build_scope_clauses(
 
     if lens_id is not None:
         clean_lens = lens_id.strip()
-        clauses.append(
-            f"({alias_entity_type} = 'insight' AND (r.lens_id = ? OR l.key = ?))"
-        )
+        clauses.append(f"({alias_entity_type} = 'insight' AND (r.lens_id = ? OR l.key = ?))")
         params.extend([clean_lens, clean_lens])
 
     if kind is not None:
@@ -562,6 +604,25 @@ def _retrieve_lexical_candidates(
     return hits
 
 
+class _VectorCandidateHeapItem:
+    """Wrapper para min-heap de tamanho K preservando desempate (-sim, entity_type, entity_id)."""
+
+    __slots__ = ("sim", "entity_type", "entity_id")
+
+    def __init__(self, sim: float, entity_type: str, entity_id: str) -> None:
+        self.sim = sim
+        self.entity_type = entity_type
+        self.entity_id = entity_id
+
+    def __lt__(self, other: _VectorCandidateHeapItem) -> bool:
+        # Pior candidato fica no topo da min-heap (menor sim; ou maior entity_type/entity_id).
+        if self.sim != other.sim:
+            return self.sim < other.sim
+        if self.entity_type != other.entity_type:
+            return self.entity_type > other.entity_type
+        return self.entity_id > other.entity_id
+
+
 def _retrieve_vector_candidates(
     conn: sqlite3.Connection,
     query: str,
@@ -575,8 +636,21 @@ def _retrieve_vector_candidates(
     entity_type: str | None,
     limit: int = TOP_K_PER_CHANNEL,
 ) -> list[dict[str, Any]]:
-    """Recupera top-K por cosine similarity isolado estritamente por `model_id` (§7)."""
+    """Recupera top-K por cosine similarity isolado estritamente por `model_id` (§7).
+
+    Executa busca em dois estágios:
+    1. Varredura em streaming sobre `embeddings` (índice `(model_id, dimension)`) com
+       blob binário `float32` normalizado (fallback para `vector_ref` JSON legado) e
+       heap limitada a `limit` itens.
+    2. Hidratação de metadados das 7 tabelas apenas para as chaves vencedoras do top-K.
+    """
     target_dim = len(query_vector)
+    if target_dim == 0 or limit <= 0:
+        return []
+
+    query_blob, query_norm = _encode_normalized_vector(query_vector)
+    query_unit = _decode_float32_blob(query_blob) if query_norm > 0.0 else None
+
     clauses, scope_params = _build_scope_clauses(
         alias_source_id="src.id",
         alias_entity_type="e.entity_type",
@@ -587,11 +661,79 @@ def _retrieve_vector_candidates(
         entity_type=entity_type,
     )
 
-    sql = f"""
+    stage1_sql = f"""
         SELECT
             e.entity_type,
             e.entity_id,
-            e.vector_ref,
+            e.vector_blob,
+            e.vector_norm,
+            e.vector_ref
+        FROM embeddings e
+        LEFT JOIN segments seg ON e.entity_type = 'segment' AND seg.id = e.entity_id
+        LEFT JOIN transcripts tr ON tr.id = seg.transcript_id
+        LEFT JOIN insights ins ON e.entity_type = 'insight' AND ins.id = e.entity_id
+        LEFT JOIN runs r ON r.id = ins.run_id
+        LEFT JOIN lenses l ON l.id = r.lens_id
+        LEFT JOIN transcript_highlights hl ON e.entity_type = 'highlight' AND hl.id = e.entity_id
+        LEFT JOIN sources src_direct ON e.entity_type = 'source' AND src_direct.id = e.entity_id
+        JOIN sources src
+          ON src.id = COALESCE(tr.source_id, r.source_id, hl.source_id, src_direct.id)
+        WHERE e.model_id = ?
+          AND e.dimension = ?
+          AND {" AND ".join(clauses)}
+    """
+    expected_blob_len = target_dim * 4
+    top_heap: list[_VectorCandidateHeapItem] = []
+
+    cursor = conn.execute(stage1_sql, [embedding_model_id, target_dim, *scope_params])
+    try:
+        for row in cursor:
+            raw_blob = row["vector_blob"]
+            if raw_blob is not None and len(raw_blob) == expected_blob_len:
+                row_norm = row["vector_norm"]
+                if query_unit is None or (row_norm is not None and float(row_norm) == 0.0):
+                    sim = 0.0
+                else:
+                    sim = _dot_product(query_unit, _decode_float32_blob(raw_blob))
+            else:
+                try:
+                    vec = json.loads(str(row["vector_ref"]))
+                    if not isinstance(vec, list) or len(vec) != target_dim:
+                        continue
+                    fvec = [float(v) for v in vec]
+                except (ValueError, TypeError):
+                    continue
+                sim = _cosine_similarity(query_vector, fvec)
+
+            candidate = _VectorCandidateHeapItem(
+                sim,
+                str(row["entity_type"]),
+                str(row["entity_id"]),
+            )
+            if len(top_heap) < limit:
+                heapq.heappush(top_heap, candidate)
+            elif top_heap[0] < candidate:
+                heapq.heapreplace(top_heap, candidate)
+    finally:
+        cursor.close()
+
+    if not top_heap:
+        return []
+
+    top_candidates = sorted(
+        top_heap,
+        key=lambda item: (-item.sim, item.entity_type, item.entity_id),
+    )
+
+    pair_clauses = " OR ".join("(e.entity_type = ? AND e.entity_id = ?)" for _ in top_candidates)
+    pair_params: list[Any] = [embedding_model_id]
+    for cand in top_candidates:
+        pair_params.extend([cand.entity_type, cand.entity_id])
+
+    stage2_sql = f"""
+        SELECT
+            e.entity_type,
+            e.entity_id,
             COALESCE(tr.source_id, r.source_id, hl.source_id, src_direct.id) AS source_id,
             src.title AS source_title,
             src.language AS source_language,
@@ -619,48 +761,29 @@ def _retrieve_vector_candidates(
         JOIN sources src
           ON src.id = COALESCE(tr.source_id, r.source_id, hl.source_id, src_direct.id)
         WHERE e.model_id = ?
-          AND e.dimension = ?
-          AND {" AND ".join(clauses)}
+          AND ({pair_clauses})
     """
-    rows = conn.execute(sql, [embedding_model_id, target_dim, *scope_params]).fetchall()
-    if not rows:
-        return []
+    hydrated_rows = conn.execute(stage2_sql, pair_params).fetchall()
+    rows_by_key: dict[tuple[str, str], sqlite3.Row] = {
+        (str(r["entity_type"]), str(r["entity_id"])): r for r in hydrated_rows
+    }
 
-    scored_rows: list[tuple[float, sqlite3.Row]] = []
-    for row in rows:
-        try:
-            vec = json.loads(str(row["vector_ref"]))
-            if not isinstance(vec, list) or len(vec) != target_dim:
-                continue
-            fvec = [float(v) for v in vec]
-        except (ValueError, TypeError):
-            continue
-        sim = _cosine_similarity(query_vector, fvec)
-        scored_rows.append((sim, row))
-
-    if not scored_rows:
-        return []
-
-    scored_rows.sort(
-        key=lambda item: (-item[0], str(item[1]["entity_type"]), str(item[1]["entity_id"]))
-    )
-    top_rows = scored_rows[:limit]
-
-    insight_ids = [
-        str(row["entity_id"]) for _, row in top_rows if row["entity_type"] == "insight"
-    ]
+    insight_ids = [cand.entity_id for cand in top_candidates if cand.entity_type == "insight"]
     ev_meta = _load_first_evidence_meta(conn, insight_ids)
 
     hits: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
-    for sim, row in top_rows:
-        key = (str(row["entity_type"]), str(row["entity_id"]))
+    for cand in top_candidates:
+        key = (cand.entity_type, cand.entity_id)
         if key in seen:
+            continue
+        row = rows_by_key.get(key)
+        if row is None:
             continue
         seen.add(key)
         hit = _format_hit_from_row(row, query=query, evidence_meta=ev_meta)
-        hit["vector_similarity"] = round(sim, 6)
-        hit["score"] = round(sim, 6)
+        hit["vector_similarity"] = round(cand.sim, 6)
+        hit["score"] = round(cand.sim, 6)
         hits.append(hit)
     return hits
 
@@ -847,12 +970,17 @@ def purge_deleted_source(
     db: Database,
     blobs: BlobStore,
     source_id: str,
+    *,
+    exports_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Executa exclusão lógica imediata e purge seguro de FTS, vetores e blobs (AC-13)."""
+    """Executa exclusão lógica imediata e purge seguro de FTS, vetores, destaques e exports."""
     deleted_at = utc_now_iso()
     media_checks: list[tuple[str, int]] = []
+    export_safe_paths: list[str] = []
     fts_removed = 0
     embeddings_removed = 0
+    highlights_removed = 0
+    exports_removed = 0
 
     with db.connect() as conn:
         source_row = conn.execute(
@@ -918,6 +1046,31 @@ def purge_deleted_source(
                 highlight_ids,
             )
             embeddings_removed += max(0, cur_emb_hl.rowcount)
+
+        cur_hl = conn.execute(
+            "DELETE FROM transcript_highlights WHERE source_id = ?",
+            (source_id,),
+        )
+        highlights_removed = max(0, cur_hl.rowcount)
+
+        export_rows = conn.execute(
+            """
+            SELECT DISTINCT e.id, e.safe_path
+            FROM exports e
+            LEFT JOIN export_sources es ON es.export_id = e.id
+            WHERE e.source_id = ? OR es.source_id = ?
+            """,
+            (source_id, source_id),
+        ).fetchall()
+        export_ids = [str(row["id"]) for row in export_rows]
+        export_safe_paths = [str(row["safe_path"]) for row in export_rows if row["safe_path"]]
+        if export_ids:
+            placeholders = ",".join("?" for _ in export_ids)
+            cur_exp = conn.execute(
+                f"DELETE FROM exports WHERE id IN ({placeholders})",
+                export_ids,
+            )
+            exports_removed = max(0, cur_exp.rowcount)
 
         conn.execute(
             "DELETE FROM collection_sources WHERE source_id = ?",
@@ -988,11 +1141,45 @@ def purge_deleted_source(
         except (PermissionError, OSError):
             blobs_deferred_delete += 1
 
+    exports_files_deleted = 0
+    exports_deferred_delete = 0
+    if exports_dir is not None and export_safe_paths:
+        resolved_exports_root = Path(exports_dir).resolve()
+        for safe_path in export_safe_paths:
+            if (
+                not safe_path
+                or ".." in safe_path
+                or "/" in safe_path
+                or "\\" in safe_path
+                or ":" in safe_path
+            ):
+                continue
+            target_file = (resolved_exports_root / safe_path).resolve()
+            if target_file.parent != resolved_exports_root:
+                continue
+            try:
+                if target_file.is_file():
+                    target_file.unlink()
+                    exports_files_deleted += 1
+            except (PermissionError, OSError):
+                exports_deferred_delete += 1
+            meta_file = (resolved_exports_root / f"{safe_path}.meta.json").resolve()
+            if meta_file.parent == resolved_exports_root:
+                try:
+                    if meta_file.is_file():
+                        meta_file.unlink()
+                except (PermissionError, OSError):
+                    exports_deferred_delete += 1
+
     return {
         "source_id": source_id,
         "deleted": True,
         "fts_removed": fts_removed,
         "embeddings_removed": embeddings_removed,
+        "highlights_removed": highlights_removed,
+        "exports_removed": exports_removed,
+        "exports_files_deleted": exports_files_deleted,
+        "exports_deferred_delete": exports_deferred_delete,
         "blobs_deleted": blobs_deleted,
         "blobs_retained_shared": blobs_retained_shared,
         "blobs_deferred_delete": blobs_deferred_delete,

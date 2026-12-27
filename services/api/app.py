@@ -107,10 +107,9 @@ class _PairingRateLimiter:
                 if not ip_bucket:
                     self._by_ip.pop(client_ip, None)
                     ip_bucket = None
-            if (
-                (ip_bucket is not None and len(ip_bucket) >= self._max_per_ip)
-                or len(self._global) >= self._max_global
-            ):
+            if (ip_bucket is not None and len(ip_bucket) >= self._max_per_ip) or len(
+                self._global
+            ) >= self._max_global:
                 raise DestiladorError(
                     ErrorCode.RATE_LIMITED,
                     "Muitas tentativas de pareamento. Aguarde antes de tentar novamente.",
@@ -553,9 +552,7 @@ def create_app(
     ) -> Response:
         incoming_id = request.headers.get("x-request-id", "").strip()
         req_id = (
-            incoming_id
-            if _SAFE_REQUEST_ID_RE.match(incoming_id)
-            else f"req_{uuid4().hex[:16]}"
+            incoming_id if _SAFE_REQUEST_ID_RE.match(incoming_id) else f"req_{uuid4().hex[:16]}"
         )
         request.state.request_id = req_id
 
@@ -622,9 +619,7 @@ def create_app(
         return response
 
     @application.exception_handler(DestiladorError)
-    async def handle_destilador_error(
-        request: Request, exc: DestiladorError
-    ) -> JSONResponse:
+    async def handle_destilador_error(request: Request, exc: DestiladorError) -> JSONResponse:
         return _error_response(
             code=exc.code,
             message=exc.message,
@@ -652,9 +647,7 @@ def create_app(
         )
 
     @application.exception_handler(StarletteHTTPException)
-    async def handle_http_exception(
-        request: Request, exc: StarletteHTTPException
-    ) -> JSONResponse:
+    async def handle_http_exception(request: Request, exc: StarletteHTTPException) -> JSONResponse:
         status_code = exc.status_code
         code_map = {
             400: ErrorCode.VALIDATION_ERROR,
@@ -682,9 +675,7 @@ def create_app(
         )
 
     @application.exception_handler(Exception)
-    async def handle_unexpected_error(
-        request: Request, exc: Exception
-    ) -> JSONResponse:
+    async def handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
         logger.error(
             "Unhandled exception: %s",
             type(exc).__name__,
@@ -931,6 +922,7 @@ def create_app(
             runtime.db,
             BlobStore(runtime.config.data_dir / "blobs"),
             source_id,
+            exports_dir=runtime.config.data_dir / "exports",
         )
         return {"id": source_id, "status": "deletion_queued"}
 
@@ -1087,9 +1079,7 @@ def create_app(
         _session: dict[str, Any] = auth_dep,
     ) -> dict[str, Any]:
         runtime = get_runtime()
-        return _as_dict(
-            runtime.collections.attach_sources(collection_id, payload.source_ids)
-        )
+        return _as_dict(runtime.collections.attach_sources(collection_id, payload.source_ids))
 
     @application.post(
         f"/{API_VERSION}/collections/{{collection_id}}/sources/detach",
@@ -1101,9 +1091,7 @@ def create_app(
         _session: dict[str, Any] = auth_dep,
     ) -> dict[str, Any]:
         runtime = get_runtime()
-        return _as_dict(
-            runtime.collections.detach_sources(collection_id, payload.source_ids)
-        )
+        return _as_dict(runtime.collections.detach_sources(collection_id, payload.source_ids))
 
     @application.delete(
         f"/{API_VERSION}/collections/{{collection_id}}/sources/{{source_id}}",
@@ -1206,6 +1194,17 @@ def create_app(
         return _as_dict(runtime.tags.detach_sources(tag_id, [source_id]))
 
     # ---- Backups e restore em staging ----
+    @application.get(
+        f"/{API_VERSION}/backups",
+        response_model=list[BackupOut],
+    )
+    def list_backups(
+        _session: dict[str, Any] = auth_dep,
+    ) -> list[dict[str, Any]]:
+        runtime = get_runtime()
+        raw_items = runtime.db.list_backups(runtime.config.backups_dir)
+        return [_build_backup_response(item) for item in raw_items]
+
     @application.post(
         f"/{API_VERSION}/backups",
         response_model=BackupOut,
@@ -1267,7 +1266,9 @@ def create_app(
     application.include_router(create_jobs_router(rt.db, require_auth))
     application.include_router(create_sources_url_router(rt.db, require_auth))
     application.include_router(create_insights_router(rt.db, require_auth))
-    application.include_router(create_search_router(rt.db, blobs, require_auth))
+    application.include_router(
+        create_search_router(rt.db, blobs, require_auth, exports_dir=exports_dir)
+    )
     application.include_router(create_qa_export_router(rt.db, exports_dir, require_auth))
 
     return application

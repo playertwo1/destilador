@@ -81,8 +81,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   DestiladorCollectionsApi? get _collectionsApi =>
       widget.apiClient is DestiladorCollectionsApi
-          ? widget.apiClient as DestiladorCollectionsApi
-          : null;
+      ? widget.apiClient as DestiladorCollectionsApi
+      : null;
 
   Future<void> _loadGroups() async {
     final groupsApi = _collectionsApi;
@@ -114,7 +114,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
       final job = await widget.apiClient.getJob(jobId);
       if (!mounted) return;
       final stateLower = job.state.toLowerCase();
-      final terminalDone = stateLower == 'canceled' ||
+      final terminalDone =
+          stateLower == 'canceled' ||
           stateLower == 'failed' ||
           stateLower == 'succeeded';
       setState(() => _activeJobVisible = !terminalDone);
@@ -158,8 +159,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
         language: _selectedLanguage.isEmpty ? null : _selectedLanguage,
         status: _selectedStatus.isEmpty ? null : _selectedStatus,
         lens: _selectedLens.isEmpty ? null : _selectedLens,
-        collectionId:
-            _selectedCollectionId.isEmpty ? null : _selectedCollectionId,
+        collectionId: _selectedCollectionId.isEmpty
+            ? null
+            : _selectedCollectionId,
         tag: _selectedTag.isEmpty ? null : _selectedTag,
       );
       if (!mounted) return;
@@ -232,16 +234,19 @@ class _LibraryScreenState extends State<LibraryScreen> {
     if (saved != true || !mounted) return;
 
     try {
-      final toAttachCols =
-          selectedCollectionIds.difference(initialCollectionIds);
-      final toDetachCols =
-          initialCollectionIds.difference(selectedCollectionIds);
+      final toAttachCols = selectedCollectionIds.difference(
+        initialCollectionIds,
+      );
+      final toDetachCols = initialCollectionIds.difference(
+        selectedCollectionIds,
+      );
       final toAttachTags = selectedTagIds.difference(initialTagIds);
       final toDetachTags = initialTagIds.difference(selectedTagIds);
 
       await Future.wait(<Future<void>>[
         ...toAttachCols.map(
-          (cid) => groupsApi.attachSourcesToCollection(cid, <String>[source.id]),
+          (cid) =>
+              groupsApi.attachSourcesToCollection(cid, <String>[source.id]),
         ),
         ...toDetachCols.map(
           (cid) =>
@@ -277,10 +282,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              source.title,
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
+            Text(source.title, style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: DestiladorTokens.space3),
             const Text(
               'Esta ação oculta a fonte imediatamente, remove índices e '
@@ -321,9 +323,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() => _deletingId = null);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Erro ao excluir: ${e.message}')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Erro ao excluir: ${e.message}')));
     }
   }
 
@@ -537,10 +539,7 @@ class _ActiveJobBanner extends StatelessWidget {
               ),
             ],
           ),
-          TextButton(
-            onPressed: onOpen,
-            child: const Text('Acompanhar'),
-          ),
+          TextButton(onPressed: onOpen, child: const Text('Acompanhar')),
         ],
       ),
     );
@@ -585,9 +584,8 @@ class _ConnectionBanner extends StatelessWidget {
                   isUnauthorized
                       ? 'Autenticação necessária'
                       : 'Sem conexão ao motor local',
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        color: DestiladorColors.danger,
-                      ),
+                  style: Theme.of(context).textTheme.titleMedium
+                      ?.copyWith(color: DestiladorColors.danger),
                 ),
               ),
             ],
@@ -599,7 +597,7 @@ class _ConnectionBanner extends StatelessWidget {
             spacing: DestiladorTokens.space2,
             runSpacing: DestiladorTokens.space2,
             children: [
-              if (isUnauthorized && onConnectOrPair != null)
+              if (onConnectOrPair != null)
                 FilledButton.icon(
                   key: const Key('library_pair_button'),
                   onPressed: onConnectOrPair,
@@ -687,10 +685,8 @@ class _FilterBar extends StatelessWidget {
             items: <PopupMenuEntry<String>>[
               const PopupMenuItem(value: '', child: Text('Todas as coleções')),
               ...collections.map(
-                (col) => PopupMenuItem<String>(
-                  value: col.id,
-                  child: Text(col.name),
-                ),
+                (col) =>
+                    PopupMenuItem<String>(value: col.id, child: Text(col.name)),
               ),
             ],
             onSelected: onCollectionChanged,
@@ -713,7 +709,9 @@ class _FilterBar extends StatelessWidget {
           ),
         _FilterChipDropdown(
           key: const Key('library_filter_language'),
-          label: selectedLanguage.isEmpty ? 'Idioma' : 'Idioma: $selectedLanguage',
+          label: selectedLanguage.isEmpty
+              ? 'Idioma'
+              : 'Idioma: $selectedLanguage',
           selected: selectedLanguage.isNotEmpty,
           items: const <PopupMenuEntry<String>>[
             PopupMenuItem(value: '', child: Text('Todos os idiomas')),
@@ -872,7 +870,7 @@ class _EmptyLibraryState extends StatelessWidget {
             hasFilters
                 ? 'Limpe os filtros ou ajuste a busca para ver suas fontes.'
                 : 'Importe um áudio, vídeo, legenda ou feed RSS autorizado para '
-                    'extrair afirmações com origem visível.',
+                      'extrair afirmações com origem visível.',
             style: textTheme.bodyMedium?.copyWith(
               color: DestiladorColors.textSecondary,
             ),
@@ -946,10 +944,7 @@ class _SourceTile extends StatelessWidget {
                     ),
                   ),
                   Expanded(
-                    child: Text(
-                      item.title,
-                      style: textTheme.titleMedium,
-                    ),
+                    child: Text(item.title, style: textTheme.titleMedium),
                   ),
                   PopupMenuButton<String>(
                     key: Key('source_menu_${item.id}'),
@@ -1008,10 +1003,7 @@ class _SourceTile extends StatelessWidget {
                     '${item.insightsCount} insights',
                     style: textTheme.bodySmall,
                   ),
-                  Text(
-                    item.language.toUpperCase(),
-                    style: textTheme.bodySmall,
-                  ),
+                  Text(item.language.toUpperCase(), style: textTheme.bodySmall),
                   Text(
                     statusLabel,
                     style: textTheme.labelMedium?.copyWith(
@@ -1186,17 +1178,12 @@ class _OrganizeGroupsDialogState extends State<_OrganizeGroupsDialog> {
               if (_error != null) ...[
                 Text(
                   _error!,
-                  style: Theme.of(context)
-                      .textTheme
-                      .bodySmall
+                  style: Theme.of(context).textTheme.bodySmall
                       ?.copyWith(color: DestiladorColors.danger),
                 ),
                 const SizedBox(height: DestiladorTokens.space2),
               ],
-              Text(
-                'Coleções',
-                style: Theme.of(context).textTheme.titleSmall,
-              ),
+              Text('Coleções', style: Theme.of(context).textTheme.titleSmall),
               const SizedBox(height: DestiladorTokens.space2),
               Wrap(
                 spacing: DestiladorTokens.space2,
@@ -1248,10 +1235,7 @@ class _OrganizeGroupsDialogState extends State<_OrganizeGroupsDialog> {
                   ),
                 ),
               const Divider(),
-              Text(
-                'Tags',
-                style: Theme.of(context).textTheme.titleSmall,
-              ),
+              Text('Tags', style: Theme.of(context).textTheme.titleSmall),
               const SizedBox(height: DestiladorTokens.space2),
               Wrap(
                 spacing: DestiladorTokens.space2,

@@ -31,7 +31,12 @@ from packages.providers.llm import (
 )
 from packages.providers.media_validator import SUBTITLE_EXTENSIONS, validate_magic_bytes
 from packages.providers.subtitles import parse_subtitles, persist_subtitle_transcript
-from packages.providers.url_rss import parse_rss_enclosures, safe_fetch_with_redirects
+from packages.providers.url_rss import (
+    make_cached_resolver,
+    parse_rss_enclosures,
+    safe_fetch_with_redirects,
+    safe_stream_to_tempfile,
+)
 from packages.storage.blobs import BlobStore
 from packages.storage.db import Database
 from packages.storage.jobs import PIPELINE_STAGES, JobRepository
@@ -41,8 +46,11 @@ from services.worker.extractor import extract_lenses_for_transcript
 
 MAX_RSS_FEED_BYTES = 5 * 1024 * 1024
 MAX_MEDIA_DOWNLOAD_BYTES = 2 * 1024 * 1024 * 1024
+MEDIA_DOWNLOAD_TIMEOUT_S = 60.0
 DEFAULT_MAX_RSS_EPISODES = 10
 MAX_RSS_EPISODES = 50
+_DEFAULT_SAFE_FETCH = safe_fetch_with_redirects
+_DEFAULT_PARSE_RSS = parse_rss_enclosures
 
 
 def _build_asr_backend() -> AsrBackend:
@@ -214,31 +222,39 @@ def _build_ingesting_handler(db: Database, data_dir: Path) -> StageHandler:
                     status_code=422,
                 )
             enclosure_mime: str | None = None
+            cached_resolver = make_cached_resolver()
+            download_url = canonical_url
             if source_kind == "rss":
+                raw_cap = ctx.params.get("max_episodes", DEFAULT_MAX_RSS_EPISODES)
+                try:
+                    max_episodes = max(1, min(int(raw_cap), MAX_RSS_EPISODES))
+                except (TypeError, ValueError):
+                    max_episodes = DEFAULT_MAX_RSS_EPISODES
+
                 _, rss_body, _ = safe_fetch_with_redirects(
                     canonical_url,
                     max_bytes=MAX_RSS_FEED_BYTES,
                 )
-                episodes = parse_rss_enclosures(rss_body)
+                if parse_rss_enclosures is _DEFAULT_PARSE_RSS:
+                    episodes = parse_rss_enclosures(
+                        rss_body,
+                        resolver=cached_resolver,
+                        max_episodes=max_episodes,
+                    )
+                else:
+                    episodes = parse_rss_enclosures(rss_body)
                 if not episodes:
                     raise DestiladorError(
                         ErrorCode.NOT_FOUND,
                         "Feed RSS não contém enclosures de mídia válidos.",
                         status_code=422,
                     )
-                raw_cap = ctx.params.get("max_episodes", DEFAULT_MAX_RSS_EPISODES)
-                try:
-                    max_episodes = max(1, min(int(raw_cap), MAX_RSS_EPISODES))
-                except (TypeError, ValueError):
-                    max_episodes = DEFAULT_MAX_RSS_EPISODES
                 selected_episodes = episodes[:max_episodes]
 
                 # Expande episódios adicionais (1..N-1) como fontes individuais na fila FIFO
                 if len(selected_episodes) > 1:
                     job_repo = JobRepository(db)
-                    child_params = {
-                        k: v for k, v in ctx.params.items() if k != "max_episodes"
-                    }
+                    child_params = {k: v for k, v in ctx.params.items() if k != "max_episodes"}
                     parent_job_id = str(ctx.job["id"])
                     job_kind = str(ctx.job.get("kind") or "distill")
                     for ep_idx, ep in enumerate(selected_episodes[1:], start=1):
@@ -310,24 +326,59 @@ def _build_ingesting_handler(db: Database, data_dir: Path) -> StageHandler:
                         )
                         enqueued_episode_job_ids.append(str(ep_job["id"]))
 
-                enclosure_url = str(selected_episodes[0]["enclosure_url"])
+                download_url = str(selected_episodes[0]["enclosure_url"])
                 enclosure_mime = selected_episodes[0].get("mime_type")
-                final_url, body, headers = safe_fetch_with_redirects(
-                    enclosure_url,
-                    max_bytes=MAX_MEDIA_DOWNLOAD_BYTES,
-                )
-            else:
-                final_url, body, headers = safe_fetch_with_redirects(
-                    canonical_url,
-                    max_bytes=MAX_MEDIA_DOWNLOAD_BYTES,
-                )
 
-            ext = _infer_extension_from_url_or_mime(
-                final_url,
-                enclosure_mime or headers.get("content-type"),
-            )
-            mime = validate_magic_bytes(body, ext)
-            sha256, safe_rel_path, byte_size = blob_store.put_bytes(body, ext=ext)
+            tmp_download_path: Path | None = None
+            try:
+                if safe_fetch_with_redirects is _DEFAULT_SAFE_FETCH:
+                    (
+                        final_url,
+                        tmp_download_path,
+                        sha256,
+                        byte_size,
+                        head_sample,
+                        headers,
+                    ) = safe_stream_to_tempfile(
+                        download_url,
+                        resolver=cached_resolver,
+                        max_bytes=MAX_MEDIA_DOWNLOAD_BYTES,
+                        timeout_s=MEDIA_DOWNLOAD_TIMEOUT_S,
+                        temp_dir=blob_store.staging_dir(),
+                        heartbeat_cb=ctx.heartbeat,
+                    )
+                    ext = _infer_extension_from_url_or_mime(
+                        final_url,
+                        enclosure_mime or headers.get("content-type"),
+                    )
+                    if ext in SUBTITLE_EXTENSIONS:
+                        subtitle_bytes = tmp_download_path.read_bytes()
+                        mime = validate_magic_bytes(subtitle_bytes, ext)
+                    else:
+                        subtitle_bytes = None
+                        mime = validate_magic_bytes(head_sample, ext)
+                    sha256, safe_rel_path, byte_size = blob_store.promote_staged_file(
+                        tmp_download_path,
+                        sha256=sha256,
+                        ext=ext,
+                    )
+                    tmp_download_path = None
+                else:
+                    final_url, body, headers = safe_fetch_with_redirects(
+                        download_url,
+                        max_bytes=MAX_MEDIA_DOWNLOAD_BYTES,
+                    )
+                    ext = _infer_extension_from_url_or_mime(
+                        final_url,
+                        enclosure_mime or headers.get("content-type"),
+                    )
+                    mime = validate_magic_bytes(body, ext)
+                    sha256, safe_rel_path, byte_size = blob_store.put_bytes(body, ext=ext)
+                    subtitle_bytes = body if ext in SUBTITLE_EXTENSIONS else None
+            finally:
+                if tmp_download_path is not None and tmp_download_path.exists():
+                    tmp_download_path.unlink(missing_ok=True)
+
             created_at = utc_now_iso()
             with db.connect() as conn:
                 conn.execute(
@@ -349,8 +400,8 @@ def _build_ingesting_handler(db: Database, data_dir: Path) -> StageHandler:
                 )
             has_media = True
 
-            if ext in SUBTITLE_EXTENSIONS:
-                segments = parse_subtitles(body.decode("utf-8"), ext)
+            if ext in SUBTITLE_EXTENSIONS and subtitle_bytes is not None:
+                segments = parse_subtitles(subtitle_bytes.decode("utf-8"), ext)
                 persist_subtitle_transcript(
                     db=db,
                     source_id=ctx.source_id,
@@ -382,6 +433,21 @@ def _build_ingesting_handler(db: Database, data_dir: Path) -> StageHandler:
 
 def _build_transcribing_handler(db: Database, data_dir: Path) -> StageHandler:
     """Executa ASR janelado quando não há transcrição válida persistida."""
+    job_repo = JobRepository(db)
+    cached_asr_key: tuple[Any, ...] | None = None
+    cached_asr_backend: AsrBackend | None = None
+
+    def _get_asr_backend() -> AsrBackend:
+        nonlocal cached_asr_key, cached_asr_backend
+        key = (
+            _build_asr_backend,
+            os.environ.get("DESTILADOR_ASR_BACKEND", "faster_whisper").strip().lower(),
+            os.environ.get("DESTILADOR_ASR_MODEL", "small").strip(),
+        )
+        if cached_asr_backend is None or cached_asr_key != key:
+            cached_asr_backend = _build_asr_backend()
+            cached_asr_key = key
+        return cached_asr_backend
 
     def handle_transcribing(ctx: StageContext) -> dict[str, Any]:
         reuse_transcript = bool(ctx.job.get("params", {}).get("reuse_transcript", True))
@@ -432,38 +498,56 @@ def _build_transcribing_handler(db: Database, data_dir: Path) -> StageHandler:
             or (source_row["language"] if source_row is not None else None)
             or "pt-BR"
         )
-        raw_prior = list(ctx.checkpoint.get("asr_window_results") or [])
         prior_window_results: list[tuple[int, list[AsrSegment]]] = []
-        for item in raw_prior:
-            segs = [
-                AsrSegment(
-                    start_ms=int(s["start_ms"]),
-                    end_ms=int(s["end_ms"]),
-                    text=str(s["text"]),
-                    speaker=s.get("speaker"),
-                    word_times=s.get("word_times"),
-                )
-                for s in (item.get("segments") or [])
-            ]
-            prior_window_results.append((int(item["offset_ms"]), segs))
-        start_window_index = int(ctx.checkpoint.get("asr_next_window_index") or 0)
+        stored_windows = job_repo.load_asr_windows(ctx.job_id)
+        if stored_windows:
+            for _window_index, offset_ms, raw_segments in stored_windows:
+                segs = [
+                    AsrSegment(
+                        start_ms=int(s["start_ms"]),
+                        end_ms=int(s["end_ms"]),
+                        text=str(s["text"]),
+                        speaker=s.get("speaker"),
+                        word_times=s.get("word_times"),
+                    )
+                    for s in raw_segments
+                ]
+                prior_window_results.append((int(offset_ms), segs))
+        else:
+            raw_prior = list(ctx.checkpoint.get("asr_window_results") or [])
+            for item in raw_prior:
+                segs = [
+                    AsrSegment(
+                        start_ms=int(s["start_ms"]),
+                        end_ms=int(s["end_ms"]),
+                        text=str(s["text"]),
+                        speaker=s.get("speaker"),
+                        word_times=s.get("word_times"),
+                    )
+                    for s in (item.get("segments") or [])
+                ]
+                prior_window_results.append((int(item["offset_ms"]), segs))
+        start_window_index = int(
+            ctx.checkpoint.get("asr_next_window_index") or len(prior_window_results)
+        )
         transcribing_idx = PIPELINE_STAGES.index("transcribing")
 
         def _on_window_done(idx: int, offset_ms: int, segs: list[AsrSegment]) -> None:
-            raw_prior.append(
+            serialized_segments = [
                 {
-                    "offset_ms": offset_ms,
-                    "segments": [
-                        {
-                            "start_ms": s.start_ms,
-                            "end_ms": s.end_ms,
-                            "text": s.text,
-                            "speaker": s.speaker,
-                            "word_times": s.word_times,
-                        }
-                        for s in segs
-                    ],
+                    "start_ms": s.start_ms,
+                    "end_ms": s.end_ms,
+                    "text": s.text,
+                    "speaker": s.speaker,
+                    "word_times": s.word_times,
                 }
+                for s in segs
+            ]
+            job_repo.save_asr_window(
+                ctx.job_id,
+                window_index=idx,
+                offset_ms=offset_ms,
+                segments=serialized_segments,
             )
             ctx.save_checkpoint(
                 "transcribing",
@@ -471,11 +555,10 @@ def _build_transcribing_handler(db: Database, data_dir: Path) -> StageHandler:
                 len(PIPELINE_STAGES),
                 {
                     "asr_next_window_index": idx + 1,
-                    "asr_window_results": list(raw_prior),
                 },
             )
 
-        backend = _build_asr_backend()
+        backend = _get_asr_backend()
         result = transcribe_media_windowed(
             db=db,
             source_id=ctx.source_id,
@@ -496,6 +579,7 @@ def _build_transcribing_handler(db: Database, data_dir: Path) -> StageHandler:
                 "transcribing_status": "canceled",
                 "windows_completed": int(result.get("windows_completed", 0)),
             }
+        job_repo.delete_asr_windows(ctx.job_id)
         return {
             "asr_called": not bool(result.get("reused")),
             "transcript_id": str(result["transcript_id"]),
@@ -545,6 +629,26 @@ def _build_segmenting_handler(db: Database) -> StageHandler:
 
 def _build_extracting_handler(db: Database) -> StageHandler:
     """Handler de `extracting` para jobs `distill` com checkpoint por lente."""
+    cached_llm_key: tuple[Any, ...] | None = None
+    cached_llm_adapter: LlmAdapter | None = None
+
+    def _get_llm_adapter() -> LlmAdapter:
+        nonlocal cached_llm_key, cached_llm_adapter
+        key = (
+            _build_llm_adapter,
+            os.environ.get("DESTILADOR_LLM_PROVIDER", "ollama").strip().lower(),
+            os.environ.get("DESTILADOR_LLM_MODEL", "mock-lenses-v1").strip(),
+            os.environ.get("DESTILADOR_OLLAMA_BASE_URL", DEFAULT_OLLAMA_BASE_URL).strip(),
+            os.environ.get("DESTILADOR_OLLAMA_MODEL", DEFAULT_OLLAMA_MODEL).strip(),
+        )
+        if cached_llm_adapter is None or cached_llm_key != key:
+            if cached_llm_adapter is not None:
+                close_fn = getattr(cached_llm_adapter, "close", None)
+                if callable(close_fn):
+                    close_fn()
+            cached_llm_adapter = _build_llm_adapter()
+            cached_llm_key = key
+        return cached_llm_adapter
 
     def handle_extracting(ctx: StageContext) -> dict[str, Any]:
         transcript_id = (
@@ -562,7 +666,7 @@ def _build_extracting_handler(db: Database) -> StageHandler:
         lens_keys = _resolve_lens_keys(db, ctx.params)
         objective = ctx.params.get("objective")
         custom_instructions = ctx.params.get("custom_instructions")
-        llm = _build_llm_adapter()
+        llm = _get_llm_adapter()
         completed_lenses: list[str] = list(ctx.checkpoint.get("completed_lenses") or [])
         extracting_idx = PIPELINE_STAGES.index("extracting")
 

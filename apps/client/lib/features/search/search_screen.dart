@@ -9,13 +9,13 @@ import '../../core/theme.dart';
 /// Opções de filtro de lente na Tela 07 — Busca (fallback quando `apiClient` não é fornecido).
 const List<({String value, String label})> _defaultSearchLensOptions =
     <({String value, String label})>[
-  (value: '', label: 'Todas'),
-  (value: 'technical', label: 'Técnica'),
-  (value: 'practical', label: 'Prática'),
-  (value: 'knowledge', label: 'Conhecimento'),
-  (value: 'critical', label: 'Crítica'),
-  (value: 'opportunity', label: 'Oportunidades'),
-];
+      (value: '', label: 'Todas'),
+      (value: 'technical', label: 'Técnica'),
+      (value: 'practical', label: 'Prática'),
+      (value: 'knowledge', label: 'Conhecimento'),
+      (value: 'critical', label: 'Crítica'),
+      (value: 'opportunity', label: 'Oportunidades'),
+    ];
 
 /// Tela 07 — Busca textual (FTS5) e híbrida com fallback explícito (`design.md` e §6).
 class SearchScreen extends StatefulWidget {
@@ -36,7 +36,8 @@ class SearchScreen extends StatefulWidget {
     String? segmentId,
     int startMs,
     int endMs,
-  ) onOpenHit;
+  )
+  onOpenHit;
 
   @override
   State<SearchScreen> createState() => _SearchScreenState();
@@ -104,10 +105,7 @@ class _SearchScreenState extends State<SearchScreen> {
         ...lenses
             .where((l) => l.enabled && l.id.isNotEmpty)
             .map(
-              (l) => (
-                value: l.id,
-                label: l.title.isNotEmpty ? l.title : l.key,
-              ),
+              (l) => (value: l.id, label: l.title.isNotEmpty ? l.title : l.key),
             ),
       ];
       if (loaded.length > 1) {
@@ -135,7 +133,8 @@ class _SearchScreenState extends State<SearchScreen> {
     final query = _queryController.text.trim();
     if (query.isEmpty) {
       setState(() {
-        _error = 'Digite um termo ou símbolo (ex.: C++, pytest -q) para buscar.';
+        _error =
+            'Digite um termo ou símbolo (ex.: C++, pytest -q) para buscar.';
       });
       return;
     }
@@ -149,8 +148,9 @@ class _SearchScreenState extends State<SearchScreen> {
     try {
       final res = await widget.readingApi.searchLibrary(
         query: query,
-        collectionId:
-            _selectedCollectionId.isEmpty ? null : _selectedCollectionId,
+        collectionId: _selectedCollectionId.isEmpty
+            ? null
+            : _selectedCollectionId,
         tagIds: _selectedTagId.isEmpty ? null : <String>[_selectedTagId],
         language: _selectedLanguage.isEmpty ? null : _selectedLanguage,
         lensId: _selectedLens.isEmpty ? null : _selectedLens,
@@ -605,8 +605,9 @@ class _SearchModeBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final accent =
-        isFallback ? DestiladorColors.warning : DestiladorColors.action;
+    final accent = isFallback
+        ? DestiladorColors.warning
+        : DestiladorColors.action;
     final bg = isFallback ? const Color(0xFF2B2518) : const Color(0xFF1A2D21);
 
     return Container(
@@ -625,21 +626,21 @@ class _SearchModeBanner extends StatelessWidget {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Icon(
-                isFallback ? Icons.warning_amber_rounded : Icons.check_circle_outline,
+                isFallback
+                    ? Icons.warning_amber_rounded
+                    : Icons.check_circle_outline,
                 size: 18,
                 color: accent,
               ),
               Text(
                 label,
-                style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                      color: accent,
-                    ),
+                style: Theme.of(context).textTheme.labelLarge
+                    ?.copyWith(color: accent),
               ),
               Text(
                 '($total)',
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      fontFeatures: DestiladorTokens.tabularFigures,
-                    ),
+                style: Theme.of(context).textTheme.bodySmall
+                    ?.copyWith(fontFeatures: DestiladorTokens.tabularFigures),
               ),
             ],
           ),
@@ -732,10 +733,7 @@ class _SearchHitCard extends StatelessWidget {
                         ),
                       ),
                     ),
-                  Text(
-                    hit.sourceTitle,
-                    style: textTheme.titleMedium,
-                  ),
+                  Text(hit.sourceTitle, style: textTheme.titleMedium),
                 ],
               ),
               if (hit.text.isNotEmpty &&
@@ -766,10 +764,7 @@ class _SearchHitCard extends StatelessWidget {
                     style: textTheme.bodySmall,
                   ),
                   if (hit.lensKey != null && hit.lensKey!.isNotEmpty)
-                    Text(
-                      '• ${hit.lensKey}',
-                      style: textTheme.bodySmall,
-                    ),
+                    Text('• ${hit.lensKey}', style: textTheme.bodySmall),
                 ],
               ),
             ],

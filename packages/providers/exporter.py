@@ -13,7 +13,7 @@ from typing import Any
 
 from packages.domain.errors import DestiladorError, ErrorCode
 from packages.domain.models import new_uuid, utc_now_iso
-from packages.domain.proof import derive_precision, format_ms_range
+from packages.domain.proof import derive_precision, format_ms_range, has_word_times
 from packages.storage.db import Database
 
 SUPPORTED_EXPORT_FORMATS: tuple[str, ...] = ("md", "txt", "json", "srt")
@@ -266,19 +266,6 @@ def _derive_subtitle_origin(transcript_method: str | None) -> str | None:
     return None
 
 
-def _has_word_times(raw_json: str | None) -> bool:
-    if not raw_json:
-        return False
-    stripped = raw_json.strip()
-    if not stripped or stripped in ("[]", "null", "{}"):
-        return False
-    try:
-        parsed = json.loads(stripped)
-    except json.JSONDecodeError:
-        return False
-    return bool(parsed)
-
-
 def _load_export_bundle(
     db: Database,
     *,
@@ -402,7 +389,7 @@ def _load_export_bundle(
                                 "timestamp_precision": str(
                                     derive_precision(
                                         str(t_row["method"]),
-                                        _has_word_times(seg["word_times_json"]),
+                                        has_word_times(seg["word_times_json"]),
                                     )
                                 ),
                             }
@@ -467,7 +454,7 @@ def _load_export_bundle(
                                 "timestamp_precision": str(
                                     derive_precision(
                                         str(ev["transcript_method"]),
-                                        _has_word_times(ev["word_times_json"]),
+                                        has_word_times(ev["word_times_json"]),
                                     )
                                 ),
                             }
@@ -549,14 +536,14 @@ def _render_markdown_default(
                     quote = _sanitize_markdown_text(ref["quote"])
                     if include_timestamps:
                         lines.append(
-                            f'- [{ref["formatted_range"]}] '
-                            f'`source_id={ref["source_id"]}` '
-                            f'`segment_id={ref["segment_id"]}` '
+                            f"- [{ref['formatted_range']}] "
+                            f"`source_id={ref['source_id']}` "
+                            f"`segment_id={ref['segment_id']}` "
                             f'(`{ref["start_ms"]}-{ref["end_ms"]}ms`): "{quote}"'
                         )
                     else:
                         lines.append(
-                            f'- `source_id={ref["source_id"]}` '
+                            f"- `source_id={ref['source_id']}` "
                             f'`segment_id={ref["segment_id"]}`: "{quote}"'
                         )
                 lines.append("")
@@ -567,11 +554,9 @@ def _render_markdown_default(
             for seg in entry["segments"]:
                 seg_text = _sanitize_markdown_text(seg["text"])
                 if include_timestamps:
-                    lines.append(
-                        f'- [{seg["formatted_range"]}] `{seg["segment_id"]}`: {seg_text}'
-                    )
+                    lines.append(f"- [{seg['formatted_range']}] `{seg['segment_id']}`: {seg_text}")
                 else:
-                    lines.append(f'- `{seg["segment_id"]}`: {seg_text}')
+                    lines.append(f"- `{seg['segment_id']}`: {seg_text}")
             lines.append("")
 
     return "\n".join(lines).rstrip() + "\n"
@@ -628,15 +613,15 @@ def _render_markdown_obsidian(
                     quote = _sanitize_markdown_text(ref["quote"])
                     if include_timestamps:
                         header = (
-                            f'> [!quote] [{ref["formatted_range"]}] '
-                            f'`source_id={ref["source_id"]}` '
-                            f'`segment_id={ref["segment_id"]}` '
-                            f'(`{ref["start_ms"]}-{ref["end_ms"]}ms`)'
+                            f"> [!quote] [{ref['formatted_range']}] "
+                            f"`source_id={ref['source_id']}` "
+                            f"`segment_id={ref['segment_id']}` "
+                            f"(`{ref['start_ms']}-{ref['end_ms']}ms`)"
                         )
                     else:
                         header = (
-                            f'> [!quote] `source_id={ref["source_id"]}` '
-                            f'`segment_id={ref["segment_id"]}`'
+                            f"> [!quote] `source_id={ref['source_id']}` "
+                            f"`segment_id={ref['segment_id']}`"
                         )
                     lines.append(header)
                     lines.extend(_format_callout_lines(f'"{quote}"'))
@@ -648,11 +633,9 @@ def _render_markdown_obsidian(
             for seg in entry["segments"]:
                 seg_text = _sanitize_markdown_text(seg["text"], collapse_newlines=True)
                 if include_timestamps:
-                    lines.append(
-                        f'- [{seg["formatted_range"]}] `{seg["segment_id"]}`: {seg_text}'
-                    )
+                    lines.append(f"- [{seg['formatted_range']}] `{seg['segment_id']}`: {seg_text}")
                 else:
-                    lines.append(f'- `{seg["segment_id"]}`: {seg_text}')
+                    lines.append(f"- `{seg['segment_id']}`: {seg_text}")
             lines.append("")
 
     return "\n".join(lines).rstrip() + "\n"
@@ -694,14 +677,14 @@ def _render_markdown_logseq(
                     quote = _sanitize_markdown_text(ref["quote"], collapse_newlines=True)
                     if include_timestamps:
                         lines.append(
-                            f'      - [{ref["formatted_range"]}] '
-                            f'`source_id={ref["source_id"]}` '
-                            f'`segment_id={ref["segment_id"]}` '
+                            f"      - [{ref['formatted_range']}] "
+                            f"`source_id={ref['source_id']}` "
+                            f"`segment_id={ref['segment_id']}` "
                             f'(`{ref["start_ms"]}-{ref["end_ms"]}ms`): "{quote}"'
                         )
                     else:
                         lines.append(
-                            f'      - `source_id={ref["source_id"]}` '
+                            f"      - `source_id={ref['source_id']}` "
                             f'`segment_id={ref["segment_id"]}`: "{quote}"'
                         )
 
@@ -711,10 +694,10 @@ def _render_markdown_logseq(
                 seg_text = _sanitize_markdown_text(seg["text"], collapse_newlines=True)
                 if include_timestamps:
                     lines.append(
-                        f'    - [{seg["formatted_range"]}] `{seg["segment_id"]}`: {seg_text}'
+                        f"    - [{seg['formatted_range']}] `{seg['segment_id']}`: {seg_text}"
                     )
                 else:
-                    lines.append(f'    - `{seg["segment_id"]}`: {seg_text}')
+                    lines.append(f"    - `{seg['segment_id']}`: {seg_text}")
 
     return "\n".join(lines).rstrip() + "\n"
 
@@ -761,7 +744,7 @@ def _render_markdown_minimal(
             for seg in entry["segments"]:
                 seg_text = _sanitize_markdown_text(seg["text"])
                 if include_timestamps:
-                    lines.append(f'- [{seg["formatted_range"]}] {seg_text}')
+                    lines.append(f"- [{seg['formatted_range']}] {seg_text}")
                 else:
                     lines.append(f"- {seg_text}")
             lines.append("")
@@ -863,9 +846,7 @@ def _render_txt(
             lines.append("-" * 20)
             for seg in entry["segments"]:
                 if include_timestamps:
-                    lines.append(
-                        f"[{seg['formatted_range']}] {seg['segment_id']}: {seg['text']}"
-                    )
+                    lines.append(f"[{seg['formatted_range']}] {seg['segment_id']}: {seg['text']}")
                 else:
                     lines.append(f"{seg['segment_id']}: {seg['text']}")
             lines.append("")
@@ -874,11 +855,7 @@ def _render_txt(
 
 
 def _strip_timestamps(item: dict[str, Any]) -> dict[str, Any]:
-    return {
-        k: v
-        for k, v in item.items()
-        if k not in ("start_ms", "end_ms", "formatted_range")
-    }
+    return {k: v for k, v in item.items() if k not in ("start_ms", "end_ms", "formatted_range")}
 
 
 def _render_json(
@@ -1007,9 +984,7 @@ def create_export(
             status_code=422,
         )
 
-    normalized_preset = (
-        markdown_preset.strip().lower() if isinstance(markdown_preset, str) else ""
-    )
+    normalized_preset = markdown_preset.strip().lower() if isinstance(markdown_preset, str) else ""
     if normalized_preset not in SUPPORTED_MARKDOWN_PRESETS:
         supported_presets = ", ".join(SUPPORTED_MARKDOWN_PRESETS)
         raise DestiladorError(
@@ -1095,9 +1070,21 @@ def create_export(
             json.dumps({"suggested_filename": suggested_filename}, ensure_ascii=False),
         )
     subtitle_origin = _resolve_overall_subtitle_origin(bundle)
-    db_source_id = source_id if source_id is not None else (
-        bundle[0]["source"]["id"] if len(bundle) == 1 else None
+    db_source_id = (
+        source_id
+        if source_id is not None
+        else (bundle[0]["source"]["id"] if len(bundle) == 1 else None)
     )
+
+    bundle_source_ids = list(
+        dict.fromkeys(
+            str(entry["source"]["id"])
+            for entry in bundle
+            if isinstance(entry.get("source"), dict) and entry["source"].get("id")
+        )
+    )
+    if db_source_id is not None and db_source_id not in bundle_source_ids:
+        bundle_source_ids.insert(0, db_source_id)
 
     with db.connect() as conn:
         conn.execute(
@@ -1107,6 +1094,14 @@ def create_export(
             """,
             (export_id, db_source_id, normalized_fmt, content_hash, safe_rel_name, exported_at),
         )
+        for sid in bundle_source_ids:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO export_sources (export_id, source_id)
+                VALUES (?, ?)
+                """,
+                (export_id, sid),
+            )
 
     return {
         "export_id": export_id,
@@ -1139,16 +1134,45 @@ def resolve_export_file(
 
     with db.connect() as conn:
         row = conn.execute(
-            "SELECT id, format, safe_path FROM exports WHERE id = ?",
+            "SELECT id, source_id, format, safe_path FROM exports WHERE id = ?",
             (export_id,),
         ).fetchone()
+        if row is None:
+            raise DestiladorError(
+                ErrorCode.NOT_FOUND,
+                "Exportação não encontrada.",
+                status_code=404,
+            )
 
-    if row is None:
-        raise DestiladorError(
-            ErrorCode.NOT_FOUND,
-            "Exportação não encontrada.",
-            status_code=404,
-        )
+        linked_source_ids: list[str] = []
+        if row["source_id"] is not None:
+            linked_source_ids.append(str(row["source_id"]))
+        es_rows = conn.execute(
+            "SELECT source_id FROM export_sources WHERE export_id = ?",
+            (export_id,),
+        ).fetchall()
+        for es_row in es_rows:
+            sid = str(es_row["source_id"])
+            if sid not in linked_source_ids:
+                linked_source_ids.append(sid)
+
+        if linked_source_ids:
+            placeholders = ",".join("?" for _ in linked_source_ids)
+            active_count_row = conn.execute(
+                f"""
+                SELECT COUNT(*) AS cnt
+                FROM sources
+                WHERE id IN ({placeholders}) AND deleted_at IS NULL
+                """,
+                linked_source_ids,
+            ).fetchone()
+            active_count = int(active_count_row["cnt"]) if active_count_row is not None else 0
+            if active_count != len(linked_source_ids):
+                raise DestiladorError(
+                    ErrorCode.NOT_FOUND,
+                    "Exportação indisponível porque uma ou mais fontes foram excluídas.",
+                    status_code=404,
+                )
 
     fmt = str(row["format"]).lower()
     safe_path = str(row["safe_path"])

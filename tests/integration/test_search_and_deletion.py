@@ -601,9 +601,7 @@ def test_search_language_prefix_and_lens_id_or_key_h2_h3(tmp_path: Path) -> None
     )
     assert resp_lang.status_code == 200
     assert resp_lang.json()["total"] >= 1
-    assert all(
-        h["source_id"] == seeded["source_id"] for h in resp_lang.json()["hits"]
-    )
+    assert all(h["source_id"] == seeded["source_id"] for h in resp_lang.json()["hits"])
 
     # lens_id aceita tanto UUID quanto key ('technical')
     resp_uuid = client.post(

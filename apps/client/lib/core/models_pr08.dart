@@ -59,8 +59,8 @@ class EvidenceItem {
   factory EvidenceItem.fromJson(Map<String, dynamic> json) {
     final startMs = _asInt(json['start_ms'] ?? json['startMs']) ?? 0;
     final endMs = _asInt(json['end_ms'] ?? json['endMs']) ?? startMs;
-    final formatted =
-        (json['formatted_range'] ?? json['formattedRange'])?.toString();
+    final formatted = (json['formatted_range'] ?? json['formattedRange'])
+        ?.toString();
     return EvidenceItem(
       segmentId: (json['segment_id'] ?? json['segmentId'] ?? '').toString(),
       sourceId: (json['source_id'] ?? json['sourceId'] ?? '').toString(),
@@ -69,10 +69,11 @@ class EvidenceItem {
       formattedRange: (formatted != null && formatted.isNotEmpty)
           ? formatted
           : formatMsRange(startMs, endMs),
-      timestampPrecision: (json['timestamp_precision'] ??
-              json['timestampPrecision'] ??
-              'segment')
-          .toString(),
+      timestampPrecision:
+          (json['timestamp_precision'] ??
+                  json['timestampPrecision'] ??
+                  'segment')
+              .toString(),
       quote: (json['quote'] ?? '').toString(),
     );
   }
@@ -110,9 +111,9 @@ class InsightItem {
     final rawEvidence = json['evidence'];
     final evidence = rawEvidence is List
         ? rawEvidence
-            .whereType<Map<String, dynamic>>()
-            .map(EvidenceItem.fromJson)
-            .toList(growable: false)
+              .whereType<Map<String, dynamic>>()
+              .map(EvidenceItem.fromJson)
+              .toList(growable: false)
         : const <EvidenceItem>[];
     final rawAction = json['action'];
     return InsightItem(
@@ -122,8 +123,8 @@ class InsightItem {
       title: (json['title'] ?? '').toString(),
       claim: (json['claim'] ?? '').toString(),
       kind: (json['kind'] ?? json['type'] ?? '').toString(),
-      supportKind:
-          (json['support_kind'] ?? json['supportKind'] ?? 'direct').toString(),
+      supportKind: (json['support_kind'] ?? json['supportKind'] ?? 'direct')
+          .toString(),
       relevance: _asInt(json['relevance']) ?? 0,
       status: (json['status'] ?? 'valid').toString(),
       evidence: evidence,
@@ -157,8 +158,8 @@ class RelevanceBucket {
         _asInt(json['window_start_ms'] ?? json['windowStartMs']) ?? 0;
     final endMs =
         _asInt(json['window_end_ms'] ?? json['windowEndMs']) ?? startMs;
-    final formatted =
-        (json['formatted_range'] ?? json['formattedRange'])?.toString();
+    final formatted = (json['formatted_range'] ?? json['formattedRange'])
+        ?.toString();
     final score = _asDouble(json['score']) ?? 0.0;
     final normalized =
         _asDouble(json['normalized_score'] ?? json['normalizedScore']) ?? 0.0;
@@ -170,8 +171,7 @@ class RelevanceBucket {
           : formatMsRange(startMs, endMs),
       score: score,
       normalizedScore: normalized.clamp(0.0, 1.0),
-      insightCount:
-          _asInt(json['insight_count'] ?? json['insightCount']) ?? 0,
+      insightCount: _asInt(json['insight_count'] ?? json['insightCount']) ?? 0,
     );
   }
 }
@@ -192,17 +192,17 @@ class SourceInsightsResponse {
     final rawItems = json['items'];
     final items = rawItems is List
         ? rawItems
-            .whereType<Map<String, dynamic>>()
-            .map(InsightItem.fromJson)
-            .toList(growable: false)
+              .whereType<Map<String, dynamic>>()
+              .map(InsightItem.fromJson)
+              .toList(growable: false)
         : const <InsightItem>[];
 
     final rawMap = json['relevance_map'] ?? json['relevanceMap'];
     final parsedBuckets = rawMap is List
         ? rawMap
-            .whereType<Map<String, dynamic>>()
-            .map(RelevanceBucket.fromJson)
-            .toList(growable: false)
+              .whereType<Map<String, dynamic>>()
+              .map(RelevanceBucket.fromJson)
+              .toList(growable: false)
         : const <RelevanceBucket>[];
 
     // Se o backend não enviou `normalized_score`, deriva localmente pelo maior score.
@@ -215,17 +215,17 @@ class SourceInsightsResponse {
 
     final relevanceMap = (!hasExplicitNormalized && maxScore > 0.0)
         ? parsedBuckets
-            .map(
-              (b) => RelevanceBucket(
-                windowStartMs: b.windowStartMs,
-                windowEndMs: b.windowEndMs,
-                formattedRange: b.formattedRange,
-                score: b.score,
-                normalizedScore: (b.score / maxScore).clamp(0.0, 1.0),
-                insightCount: b.insightCount,
-              ),
-            )
-            .toList(growable: false)
+              .map(
+                (b) => RelevanceBucket(
+                  windowStartMs: b.windowStartMs,
+                  windowEndMs: b.windowEndMs,
+                  formattedRange: b.formattedRange,
+                  score: b.score,
+                  normalizedScore: (b.score / maxScore).clamp(0.0, 1.0),
+                  insightCount: b.insightCount,
+                ),
+              )
+              .toList(growable: false)
         : parsedBuckets;
 
     return SourceInsightsResponse(
@@ -291,8 +291,8 @@ class SegmentItem {
   factory SegmentItem.fromJson(Map<String, dynamic> json) {
     return SegmentItem(
       id: (json['id'] ?? json['segment_id'] ?? '').toString(),
-      transcriptId:
-          (json['transcript_id'] ?? json['transcriptId'] ?? '').toString(),
+      transcriptId: (json['transcript_id'] ?? json['transcriptId'] ?? '')
+          .toString(),
       ordinal: _asInt(json['ordinal']) ?? 0,
       startMs: _asInt(json['start_ms'] ?? json['startMs']) ?? 0,
       endMs: _asInt(json['end_ms'] ?? json['endMs']) ?? 0,
@@ -358,14 +358,14 @@ class HighlightItem {
   factory HighlightItem.fromJson(Map<String, dynamic> json) {
     final startMs = _asInt(json['start_ms'] ?? json['startMs']) ?? 0;
     final endMs = _asInt(json['end_ms'] ?? json['endMs']) ?? startMs;
-    final formatted =
-        (json['formatted_range'] ?? json['formattedRange'])?.toString();
+    final formatted = (json['formatted_range'] ?? json['formattedRange'])
+        ?.toString();
     final rawNote = json['note']?.toString();
     return HighlightItem(
       id: (json['id'] ?? '').toString(),
       sourceId: (json['source_id'] ?? json['sourceId'] ?? '').toString(),
-      transcriptId:
-          (json['transcript_id'] ?? json['transcriptId'] ?? '').toString(),
+      transcriptId: (json['transcript_id'] ?? json['transcriptId'] ?? '')
+          .toString(),
       segmentId: (json['segment_id'] ?? json['segmentId'] ?? '').toString(),
       startMs: startMs,
       endMs: endMs,
@@ -416,27 +416,26 @@ class SearchHit {
   factory SearchHit.fromJson(Map<String, dynamic> json) {
     final startMs = _asInt(json['start_ms'] ?? json['startMs']);
     final endMs = _asInt(json['end_ms'] ?? json['endMs']);
-    final rawFormatted =
-        (json['formatted_range'] ?? json['formattedRange'])?.toString();
+    final rawFormatted = (json['formatted_range'] ?? json['formattedRange'])
+        ?.toString();
     final formattedRange = (rawFormatted != null && rawFormatted.isNotEmpty)
         ? rawFormatted
         : (startMs != null && endMs != null
-            ? formatMsRange(startMs, endMs)
-            : null);
+              ? formatMsRange(startMs, endMs)
+              : null);
     final title = (json['title'] ?? '').toString();
     final snippet = (json['snippet'] ?? json['text'] ?? title).toString();
-    final text = (json['text'] ??
-            json['body'] ??
-            (title.isNotEmpty ? title : snippet))
-        .toString();
+    final text =
+        (json['text'] ?? json['body'] ?? (title.isNotEmpty ? title : snippet))
+            .toString();
     return SearchHit(
       entityType: (json['entity_type'] ?? json['entityType'] ?? '').toString(),
       entityId: (json['entity_id'] ?? json['entityId'] ?? '').toString(),
       sourceId: (json['source_id'] ?? json['sourceId'] ?? '').toString(),
-      sourceTitle:
-          (json['source_title'] ?? json['sourceTitle'] ?? '').toString(),
-      sourceLanguage:
-          (json['source_language'] ?? json['sourceLanguage'] ?? '').toString(),
+      sourceTitle: (json['source_title'] ?? json['sourceTitle'] ?? '')
+          .toString(),
+      sourceLanguage: (json['source_language'] ?? json['sourceLanguage'] ?? '')
+          .toString(),
       segmentId: (json['segment_id'] ?? json['segmentId'])?.toString(),
       startMs: startMs,
       endMs: endMs,
@@ -468,14 +467,14 @@ class SearchResponse {
     final rawHits = json['hits'];
     final hits = rawHits is List
         ? rawHits
-            .whereType<Map<String, dynamic>>()
-            .map(SearchHit.fromJson)
-            .toList(growable: false)
+              .whereType<Map<String, dynamic>>()
+              .map(SearchHit.fromJson)
+              .toList(growable: false)
         : const <SearchHit>[];
     return SearchResponse(
       hits: hits,
-      searchMode:
-          (json['search_mode'] ?? json['searchMode'] ?? 'lexical').toString(),
+      searchMode: (json['search_mode'] ?? json['searchMode'] ?? 'lexical')
+          .toString(),
       total: _asInt(json['total']) ?? hits.length,
       warnings: _asStringList(json['warnings']),
     );
@@ -509,25 +508,26 @@ class QaReference {
   factory QaReference.fromJson(Map<String, dynamic> json) {
     final startMs = _asInt(json['start_ms'] ?? json['startMs']) ?? 0;
     final endMs = _asInt(json['end_ms'] ?? json['endMs']) ?? startMs;
-    final formatted =
-        (json['formatted_range'] ?? json['formattedRange'])?.toString();
+    final formatted = (json['formatted_range'] ?? json['formattedRange'])
+        ?.toString();
     return QaReference(
       segmentId: (json['segment_id'] ?? json['segmentId'] ?? '').toString(),
       sourceId: (json['source_id'] ?? json['sourceId'] ?? '').toString(),
-      sourceTitle:
-          (json['source_title'] ?? json['sourceTitle'] ?? '').toString(),
-      sourceLanguage:
-          (json['source_language'] ?? json['sourceLanguage'] ?? '').toString(),
+      sourceTitle: (json['source_title'] ?? json['sourceTitle'] ?? '')
+          .toString(),
+      sourceLanguage: (json['source_language'] ?? json['sourceLanguage'] ?? '')
+          .toString(),
       startMs: startMs,
       endMs: endMs,
       formattedRange: (formatted != null && formatted.isNotEmpty)
           ? formatted
           : formatMsRange(startMs, endMs),
       quote: (json['quote'] ?? '').toString(),
-      timestampPrecision: (json['timestamp_precision'] ??
-              json['timestampPrecision'] ??
-              'segment')
-          .toString(),
+      timestampPrecision:
+          (json['timestamp_precision'] ??
+                  json['timestampPrecision'] ??
+                  'segment')
+              .toString(),
     );
   }
 }
@@ -554,9 +554,9 @@ class QaResponse {
     final rawRefs = json['references'];
     final refs = rawRefs is List
         ? rawRefs
-            .whereType<Map<String, dynamic>>()
-            .map(QaReference.fromJson)
-            .toList(growable: false)
+              .whereType<Map<String, dynamic>>()
+              .map(QaReference.fromJson)
+              .toList(growable: false)
         : const <QaReference>[];
     return QaResponse(
       sessionId: (json['session_id'] ?? json['sessionId'] ?? '').toString(),
@@ -564,8 +564,8 @@ class QaResponse {
       status: (json['status'] ?? 'insufficient_evidence').toString(),
       answer: (json['answer'] ?? '').toString(),
       references: refs,
-      searchMode:
-          (json['search_mode'] ?? json['searchMode'] ?? 'lexical').toString(),
+      searchMode: (json['search_mode'] ?? json['searchMode'] ?? 'lexical')
+          .toString(),
     );
   }
 }
@@ -602,22 +602,23 @@ class ExportResult {
     return ExportResult(
       exportId: (json['export_id'] ?? json['exportId'] ?? '').toString(),
       format: (json['format'] ?? 'md').toString(),
-      contentHash:
-          (json['content_hash'] ?? json['contentHash'] ?? '').toString(),
+      contentHash: (json['content_hash'] ?? json['contentHash'] ?? '')
+          .toString(),
       bytes: _asInt(json['bytes']) ?? 0,
       includeTranscript: _asBool(
         json['include_transcript'] ?? json['includeTranscript'],
       ),
-      subtitleOrigin:
-          (json['subtitle_origin'] ?? json['subtitleOrigin'])?.toString(),
+      subtitleOrigin: (json['subtitle_origin'] ?? json['subtitleOrigin'])
+          ?.toString(),
       suggestedFilename:
           (json['suggested_filename'] ?? json['suggestedFilename'])?.toString(),
-      markdownPreset:
-          (json['markdown_preset'] ?? json['markdownPreset'])?.toString(),
-      includeFrontmatter:
-          rawFrontmatter == null ? null : _asBool(rawFrontmatter),
-      filenamePattern:
-          (json['filename_pattern'] ?? json['filenamePattern'])?.toString(),
+      markdownPreset: (json['markdown_preset'] ?? json['markdownPreset'])
+          ?.toString(),
+      includeFrontmatter: rawFrontmatter == null
+          ? null
+          : _asBool(rawFrontmatter),
+      filenamePattern: (json['filename_pattern'] ?? json['filenamePattern'])
+          ?.toString(),
     );
   }
 }
@@ -705,10 +706,7 @@ class SessionRecord {
 
 /// Código temporário de pareamento gerado para cliente remoto (Tela 10).
 class PairingCodeInfo {
-  const PairingCodeInfo({
-    required this.code,
-    required this.expiresAt,
-  });
+  const PairingCodeInfo({required this.code, required this.expiresAt});
 
   final String code;
   final String expiresAt;

@@ -664,9 +664,7 @@ def test_export_markdown_safety_and_json_no_timestamps_h2_m3_l6(tmp_path: Path) 
             """,
             (seg_id, transcript_id, unsafe_text),
         )
-        lens_row = conn.execute(
-            "SELECT id FROM lenses WHERE key = 'technical' LIMIT 1"
-        ).fetchone()
+        lens_row = conn.execute("SELECT id FROM lenses WHERE key = 'technical' LIMIT 1").fetchone()
         assert lens_row is not None
         run_id = new_uuid()
         ins_id = new_uuid()
@@ -882,9 +880,10 @@ def test_export_pkm_presets_yaml_frontmatter_and_escaping(tmp_path: Path) -> Non
         headers=headers,
     )
     assert legacy_dl.status_code == 200
-    assert f'filename="destilador-{legacy_meta["export_id"]}.md"' in legacy_dl.headers[
-        "content-disposition"
-    ]
+    assert (
+        f'filename="destilador-{legacy_meta["export_id"]}.md"'
+        in legacy_dl.headers["content-disposition"]
+    )
     legacy_body = legacy_dl.content.decode("utf-8")
     assert legacy_body.startswith("# Exportação Destilador\n")
     assert not legacy_body.startswith("---\n")
@@ -1198,4 +1197,3 @@ def test_export_preferences_persist_in_app_settings(tmp_path: Path) -> None:
     assert reloaded["export_markdown_preset"] == "obsidian"
     assert reloaded["export_include_frontmatter"] is True
     assert reloaded["export_filename_pattern"] == "date_title_slug"
-
