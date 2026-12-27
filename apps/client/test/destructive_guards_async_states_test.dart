@@ -507,6 +507,13 @@ class _FakeReadingApi extends DestiladorReadingApi {
   }
 
   @override
+  Future<QaSessionDetail> getQaSession(String sessionId) =>
+      throw UnimplementedError();
+
+  @override
+  Future<void> deleteQaSession(String sessionId) async {}
+
+  @override
   Future<ExportResult> createExport({
     String? sourceId,
     List<String>? scopeSourceIds,
@@ -514,6 +521,8 @@ class _FakeReadingApi extends DestiladorReadingApi {
     bool includeTranscript = false,
     bool includeTimestamps = true,
     bool includeInsights = true,
+    bool includeHighlights = true,
+    bool includeNotes = true,
     String? markdownPreset,
     bool? includeFrontmatter,
     String? filenamePattern,

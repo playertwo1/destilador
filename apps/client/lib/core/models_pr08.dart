@@ -570,6 +570,141 @@ class QaResponse {
   }
 }
 
+/// Escopo persistido de uma sessão de Q&A (Tela 08).
+class QaSessionScope {
+  const QaSessionScope({
+    this.sourceIds = const <String>[],
+    this.collectionId,
+    this.tagIds = const <String>[],
+  });
+
+  final List<String> sourceIds;
+  final String? collectionId;
+  final List<String> tagIds;
+
+  factory QaSessionScope.fromJson(Map<String, dynamic> json) {
+    final rawCol = (json['collection_id'] ?? json['collectionId'])
+        ?.toString()
+        .trim();
+    return QaSessionScope(
+      sourceIds: _asStringList(json['source_ids'] ?? json['sourceIds']),
+      collectionId: (rawCol != null && rawCol.isNotEmpty) ? rawCol : null,
+      tagIds: _asStringList(json['tag_ids'] ?? json['tagIds']),
+    );
+  }
+}
+
+/// Resumo de uma sessão persistida de Q&A (Tela 08).
+class QaSessionSummary {
+  const QaSessionSummary({
+    required this.sessionId,
+    required this.title,
+    required this.scope,
+    required this.messageCount,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  final String sessionId;
+  final String title;
+  final QaSessionScope scope;
+  final int messageCount;
+  final String createdAt;
+  final String updatedAt;
+
+  int get turnCount => (messageCount / 2).ceil();
+
+  factory QaSessionSummary.fromJson(Map<String, dynamic> json) {
+    final rawScope = json['scope'];
+    return QaSessionSummary(
+      sessionId: (json['session_id'] ?? json['sessionId'] ?? json['id'] ?? '')
+          .toString(),
+      title: (json['title'] ?? 'Nova conversa').toString(),
+      scope: rawScope is Map<String, dynamic>
+          ? QaSessionScope.fromJson(rawScope)
+          : const QaSessionScope(),
+      messageCount: _asInt(json['message_count'] ?? json['messageCount']) ?? 0,
+      createdAt: (json['created_at'] ?? json['createdAt'] ?? '').toString(),
+      updatedAt: (json['updated_at'] ?? json['updatedAt'] ?? '').toString(),
+    );
+  }
+}
+
+/// Mensagem individual de uma sessão de Q&A (Tela 08).
+class QaSessionMessage {
+  const QaSessionMessage({
+    required this.id,
+    required this.role,
+    required this.content,
+    required this.citations,
+    required this.createdAt,
+  });
+
+  final String id;
+  final String role;
+  final String content;
+  final List<QaReference> citations;
+  final String createdAt;
+
+  factory QaSessionMessage.fromJson(Map<String, dynamic> json) {
+    final rawCitations = json['citations'];
+    final citations = rawCitations is List
+        ? rawCitations
+              .whereType<Map<String, dynamic>>()
+              .map(QaReference.fromJson)
+              .toList(growable: false)
+        : const <QaReference>[];
+    return QaSessionMessage(
+      id: (json['id'] ?? '').toString(),
+      role: (json['role'] ?? '').toString(),
+      content: (json['content'] ?? '').toString(),
+      citations: citations,
+      createdAt: (json['created_at'] ?? json['createdAt'] ?? '').toString(),
+    );
+  }
+}
+
+/// Detalhe completo de uma sessão de Q&A com histórico de mensagens (Tela 08).
+class QaSessionDetail {
+  const QaSessionDetail({
+    required this.sessionId,
+    required this.title,
+    required this.scope,
+    required this.createdAt,
+    required this.updatedAt,
+    required this.messages,
+  });
+
+  final String sessionId;
+  final String title;
+  final QaSessionScope scope;
+  final String createdAt;
+  final String updatedAt;
+  final List<QaSessionMessage> messages;
+
+  factory QaSessionDetail.fromJson(Map<String, dynamic> json) {
+    final rawScope = json['scope'];
+    final rawMessages = json['messages'];
+    final messages = rawMessages is List
+        ? rawMessages
+              .whereType<Map<String, dynamic>>()
+              .map(QaSessionMessage.fromJson)
+              .toList(growable: false)
+        : const <QaSessionMessage>[];
+    return QaSessionDetail(
+      sessionId: (json['session_id'] ?? json['sessionId'] ?? json['id'] ?? '')
+          .toString(),
+      title: (json['title'] ?? 'Nova conversa').toString(),
+      scope: rawScope is Map<String, dynamic>
+          ? QaSessionScope.fromJson(rawScope)
+          : const QaSessionScope(),
+      createdAt: (json['created_at'] ?? json['createdAt'] ?? '').toString(),
+      updatedAt: (json['updated_at'] ?? json['updatedAt'] ?? '').toString(),
+      messages: messages,
+    );
+  }
+}
+
 /// Resultado da criação de exportação MD/TXT/JSON/SRT (Tela 09).
 class ExportResult {
   const ExportResult({
@@ -578,6 +713,8 @@ class ExportResult {
     required this.contentHash,
     required this.bytes,
     required this.includeTranscript,
+    this.includeHighlights,
+    this.includeNotes,
     this.subtitleOrigin,
     this.suggestedFilename,
     this.markdownPreset,
@@ -590,6 +727,8 @@ class ExportResult {
   final String contentHash;
   final int bytes;
   final bool includeTranscript;
+  final bool? includeHighlights;
+  final bool? includeNotes;
   final String? subtitleOrigin;
   final String? suggestedFilename;
   final String? markdownPreset;
@@ -599,6 +738,9 @@ class ExportResult {
   factory ExportResult.fromJson(Map<String, dynamic> json) {
     final rawFrontmatter =
         json['include_frontmatter'] ?? json['includeFrontmatter'];
+    final rawHighlights =
+        json['include_highlights'] ?? json['includeHighlights'];
+    final rawNotes = json['include_notes'] ?? json['includeNotes'];
     return ExportResult(
       exportId: (json['export_id'] ?? json['exportId'] ?? '').toString(),
       format: (json['format'] ?? 'md').toString(),
@@ -608,6 +750,8 @@ class ExportResult {
       includeTranscript: _asBool(
         json['include_transcript'] ?? json['includeTranscript'],
       ),
+      includeHighlights: rawHighlights == null ? null : _asBool(rawHighlights),
+      includeNotes: rawNotes == null ? null : _asBool(rawNotes),
       subtitleOrigin: (json['subtitle_origin'] ?? json['subtitleOrigin'])
           ?.toString(),
       suggestedFilename:

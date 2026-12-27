@@ -259,3 +259,187 @@ def test_restore_succeeds_with_open_connection_and_permission_error_fallback(
     assert db.integrity_check() is True
     assert sources.get_source(original["id"]) is not None
     assert sources.get_source(extra2["id"]) is None
+
+
+def test_restore_implementation_has_no_sidecar_unlink_or_os_replace() -> None:
+    import inspect
+
+    from packages.storage import db as db_mod
+
+    restore_src = inspect.getsource(Database.restore_from_staging)
+    backup_api_src = inspect.getsource(db_mod._restore_via_backup_api)
+    combined = restore_src + "\n" + backup_api_src
+    assert "sidecar.unlink" not in combined
+    assert "os.replace" not in combined
+
+
+def test_restore_older_schema_backup_migrates_in_staging_for_live_api_routes(
+    tmp_path: Path,
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from services.api.app import create_app
+    from services.api.config import ApiConfig
+
+    # 1) Cria backup legado contendo apenas migrações 0001 e 0002 (sem 0003/0004)
+    legacy_migrations = tmp_path / "legacy_migrations"
+    legacy_migrations.mkdir()
+    full_migrations = Path(__file__).resolve().parents[2] / "packages" / "storage" / "migrations"
+    for name in ("0001_initial.sql", "0002_indexes_and_triggers.sql"):
+        (legacy_migrations / name).write_text(
+            (full_migrations / name).read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+
+    legacy_db = Database(tmp_path / "legacy" / "destilador.db", migrations_dir=legacy_migrations)
+    legacy_db.migrate()
+    legacy_sources = SourceRepository(legacy_db)
+    legacy_source = legacy_sources.create_source(
+        kind="upload",
+        title="Fonte Legada 0002",
+        permission_basis="owner",
+    )
+    token = "restore-legacy-token-123456"
+    config = ApiConfig(
+        data_dir=tmp_path / "live_data",
+        bootstrap_token=token,
+    )
+    backup_info = legacy_db.backup(config.backups_dir)
+
+    # Confirma que o backup legado não possui tabelas 0003/0004
+    chk = sqlite3.connect(str(backup_info["backup_path"]))
+    try:
+        tables = {
+            r[0]
+            for r in chk.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        assert "collections" not in tables
+        assert "transcript_highlights" not in tables
+    finally:
+        chk.close()
+
+    # 2) Inicia API moderna e restaura o backup legado via endpoint ao vivo
+    client = TestClient(create_app(data_dir=config.data_dir, bootstrap_token=token))
+    headers = {"Authorization": f"Bearer {token}"}
+
+    r_restore = client.post(
+        "/v1/backups/restore",
+        headers=headers,
+        json={
+            "filename": backup_info["filename"],
+            "expected_sha256": backup_info["db_sha256"],
+        },
+    )
+    assert r_restore.status_code == 200
+    assert r_restore.json()["integrity_check"] == "ok"
+
+    # Sem reiniciar a API, novo token de bootstrap funciona e rotas 0003/0004 operam normalmente
+    r_cols = client.get("/v1/collections", headers=headers)
+    assert r_cols.status_code == 200
+    assert r_cols.json() == []
+
+    r_hl = client.get(f"/v1/sources/{legacy_source['id']}/highlights", headers=headers)
+    assert r_hl.status_code == 200
+    hl_body = r_hl.json()
+    assert hl_body == [] or hl_body.get("items") == []
+
+    # Nenhum backup aninhado pre_upgrade_backups foi criado no diretório de dados ativo
+    assert not (config.data_dir / "pre_upgrade_backups").exists()
+
+
+def test_restore_staging_migration_failure_leaves_live_db_untouched(tmp_path: Path) -> None:
+    db_path = tmp_path / "data" / "destilador.sqlite"
+    backup_dir = tmp_path / "backups"
+    db = Database(db_path)
+    db.migrate()
+    sources = SourceRepository(db)
+    live_src = sources.create_source(
+        kind="upload", title="Estado Vivo Seguro", permission_basis="owner"
+    )
+    backup_info = db.backup(backup_dir)
+
+    # Adultera checksum em schema_migrations no backup para causar CONFLICT na migração
+    backup_path = Path(str(backup_info["backup_path"]))
+    conn = sqlite3.connect(str(backup_path))
+    try:
+        conn.execute(
+            "UPDATE schema_migrations SET checksum = 'deadbeef' WHERE version = '0001_initial.sql'"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    # Atualiza sha256 esperado para passar na etapa de arquivo e falhar na migração em staging
+    from packages.storage.db import _sha256_file
+
+    tampered_sha = _sha256_file(backup_path)
+    with pytest.raises(DestiladorError) as exc_info:
+        db.restore_from_staging(backup_path, expected_sha256=tampered_sha)
+    assert exc_info.value.code == ErrorCode.CONFLICT
+
+    # Banco vivo permanece intacto e íntegro
+    assert db.integrity_check() is True
+    assert sources.get_source(live_src["id"])["title"] == "Estado Vivo Seguro"
+
+
+def test_restore_with_concurrent_wal_readers_and_writers_preserves_integrity(
+    tmp_path: Path,
+) -> None:
+    import threading
+
+    db_path = tmp_path / "data" / "destilador.sqlite"
+    backup_dir = tmp_path / "backups"
+    db = Database(db_path)
+    db.migrate()
+    sources = SourceRepository(db)
+    original = sources.create_source(kind="upload", title="Snapshot Base", permission_basis="owner")
+    backup_info = db.backup(backup_dir)
+
+    stop_event = threading.Event()
+    errors: list[Exception] = []
+
+    def _reader() -> None:
+        while not stop_event.is_set():
+            try:
+                with db.connect() as conn:
+                    conn.execute("SELECT COUNT(*) FROM sources").fetchone()
+            except Exception as exc:  # pragma: no cover
+                errors.append(exc)
+                return
+
+    def _writer() -> None:
+        counter = 0
+        while not stop_event.is_set() and counter < 20:
+            counter += 1
+            try:
+                sources.create_source(
+                    kind="upload",
+                    title=f"Escrita Concorrente {counter}",
+                    permission_basis="owner",
+                )
+            except sqlite3.OperationalError:
+                # Lock transitório durante backup API é aceitável
+                continue
+            except Exception as exc:  # pragma: no cover
+                errors.append(exc)
+                return
+
+    t_read = threading.Thread(target=_reader, daemon=True)
+    t_write = threading.Thread(target=_writer, daemon=True)
+    t_read.start()
+    t_write.start()
+    try:
+        res = db.restore_from_staging(
+            Path(str(backup_info["backup_path"])),
+            expected_sha256=str(backup_info["db_sha256"]),
+        )
+        assert res["restored"] is True
+        assert res["integrity_check"] == "ok"
+    finally:
+        stop_event.set()
+        t_read.join(timeout=5.0)
+        t_write.join(timeout=5.0)
+
+    assert not errors
+    assert db.integrity_check() is True
+    assert sources.get_source(original["id"]) is not None

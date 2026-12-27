@@ -487,6 +487,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
         return QaScreen(
           apiClient: widget.apiClient,
           readingApi: _readingApi,
+          stateStore: widget.stateStore,
           onOpenReference: (sourceId, sourceTitle, segmentId, startMs, endMs) {
             _openTranscriptAt(
               sourceId: sourceId,

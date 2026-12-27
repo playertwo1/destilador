@@ -342,29 +342,19 @@ def _revoke_all_sessions(db_file: Path, revoked_at: str) -> None:
 
 
 def _restore_via_backup_api(staged_db: Path, target_db: Path) -> None:
-    """Fallback via SQLite Backup API quando o arquivo ativo está em uso no Windows."""
+    """Substitui páginas do banco ativo via SQLite Online Backup API em modo WAL."""
     src_conn = sqlite3.connect(str(staged_db), timeout=10.0)
     dst_conn = sqlite3.connect(str(target_db), timeout=10.0)
     try:
         src_conn.execute("PRAGMA busy_timeout=10000")
         dst_conn.execute("PRAGMA busy_timeout=10000")
+        dst_conn.execute("PRAGMA journal_mode=WAL")
+        dst_conn.execute("PRAGMA foreign_keys=ON")
         src_conn.backup(dst_conn)
         dst_conn.commit()
-        try:
-            dst_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        except sqlite3.Error:
-            pass
     finally:
         dst_conn.close()
         src_conn.close()
-
-    for suffix in ("-wal", "-shm"):
-        sidecar = Path(f"{target_db}{suffix}")
-        if sidecar.exists():
-            try:
-                sidecar.unlink()
-            except OSError:
-                pass
 
 
 class Database:
@@ -403,7 +393,7 @@ class Database:
         conn.execute("PRAGMA foreign_keys=ON")
         return conn
 
-    def migrate(self) -> list[str]:
+    def migrate(self, *, create_pre_upgrade_backup: bool = True) -> list[str]:
         """Aplica migrações SQL com lock inter-processo, checksum e backup pré-upgrade."""
         applied_now: list[str] = []
         sql_files = sorted(self.migrations_dir.glob("*.sql"))
@@ -445,7 +435,7 @@ class Database:
                 pending_files.append((sql_file, version, checksum))
 
             # Backup pré-upgrade automático (ADR 0006) quando já existem migrações aplicadas.
-            if db_existed and existing and pending_files:
+            if create_pre_upgrade_backup and db_existed and existing and pending_files:
                 self.backup(self.db_path.parent / "pre_upgrade_backups")
 
             conn = self._open_migration_conn()
@@ -649,7 +639,7 @@ class Database:
     def restore_from_staging(
         self, backup_file: Path, expected_sha256: str | None = None
     ) -> dict[str, object]:
-        """Valida backup em staging, revoga sessões antigas e restaura com fallback seguro."""
+        """Valida e migra backup em staging, revoga sessões e restaura via Online Backup API."""
         src_path = Path(backup_file).resolve()
         if not src_path.is_file():
             raise DestiladorError(
@@ -682,36 +672,30 @@ class Database:
 
             _verify_sqlite_file(staged_db)
 
+            # Aplica migrações pendentes e seed de lentes em staging sem gerar backup aninhado.
+            staged_database = Database(staged_db, migrations_dir=self.migrations_dir)
+            staged_database.migrate(create_pre_upgrade_backup=False)
+            _verify_sqlite_file(staged_db)
+
             restored_at = utc_now_iso()
-            # M5: revoga todas as sessões no banco em staging antes de substituir o ativo.
+            # M5: revoga todas as sessões no banco em staging antes de copiar ao banco ativo.
             _revoke_all_sessions(staged_db, revoked_at=restored_at)
 
-            # Tenta consolidar WAL do banco ativo antes de tentar substituição atômica.
-            if self.db_path.exists():
-                active_conn: sqlite3.Connection | None = None
-                try:
-                    active_conn = sqlite3.connect(str(self.db_path), timeout=5.0)
-                    active_conn.execute("PRAGMA busy_timeout=5000")
-                    active_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-                except sqlite3.Error:
-                    pass
-                finally:
-                    if active_conn is not None:
-                        active_conn.close()
-
-            try:
-                for suffix in ("-wal", "-shm"):
-                    sidecar = Path(f"{self.db_path}{suffix}")
-                    if sidecar.exists():
-                        sidecar.unlink()
-                os.replace(staged_db, self.db_path)
-            except PermissionError:
-                # M6: no Windows, outro processo/conexão pode manter o DB aberto.
+            lock_path = self.db_path.with_suffix(".migrate.lock")
+            with _migration_lock(lock_path):
                 _restore_via_backup_api(staged_db, self.db_path)
 
-            self._wal_configured = False
+            self._wal_configured = True
+            integrity_ok = self.integrity_check()
+            if not integrity_ok:
+                raise DestiladorError(
+                    ErrorCode.BACKUP_CORRUPT,
+                    "Banco restaurado falhou na verificação de integridade pós-restore.",
+                    status_code=422,
+                )
             return {
                 "restored": True,
+                "integrity_check": "ok",
                 "db_sha256": actual_sha256,
                 "bytes": self.db_path.stat().st_size,
                 "restored_at": restored_at,

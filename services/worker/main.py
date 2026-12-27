@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -30,6 +31,10 @@ from packages.providers.llm import (
     OllamaLlmAdapter,
 )
 from packages.providers.media_validator import SUBTITLE_EXTENSIONS, validate_magic_bytes
+from packages.providers.provider_resolver import (
+    build_llm_adapter_for_profile,
+    resolve_model_profile,
+)
 from packages.providers.subtitles import parse_subtitles, persist_subtitle_transcript
 from packages.providers.url_rss import (
     make_cached_resolver,
@@ -77,15 +82,20 @@ def _build_asr_backend() -> AsrBackend:
     )
 
 
-def _build_llm_adapter() -> LlmAdapter:
-    """Instancia adaptador LLM conforme `DESTILADOR_LLM_PROVIDER` (`ollama` ou `mock`)."""
+def _build_llm_adapter(
+    db: Database | None = None,
+    params: dict[str, Any] | None = None,
+) -> LlmAdapter:
+    """Instancia adaptador LLM via resolvedor compartilhado (perfil do job, app_settings ou env)."""
+    if db is not None:
+        return build_llm_adapter_for_profile(db, params)
     provider = os.environ.get("DESTILADOR_LLM_PROVIDER", "ollama").strip().lower()
     if provider == "mock":
         return MockLlmAdapter(
             mode="valid",
             model_name=os.environ.get("DESTILADOR_LLM_MODEL", "mock-lenses-v1"),
         )
-    if provider == "ollama":
+    if provider in ("ollama", "local", "local_ollama", "local_default", ""):
         return OllamaLlmAdapter(
             base_url=os.environ.get("DESTILADOR_OLLAMA_BASE_URL", DEFAULT_OLLAMA_BASE_URL),
             model_name=os.environ.get("DESTILADOR_OLLAMA_MODEL", DEFAULT_OLLAMA_MODEL),
@@ -95,6 +105,20 @@ def _build_llm_adapter() -> LlmAdapter:
         f"Provedor LLM não suportado: {provider}.",
         status_code=400,
     )
+
+
+_DEFAULT_BUILD_LLM_ADAPTER = _build_llm_adapter
+
+
+def _rss_episode_idempotency_key(
+    parent_job_id: str,
+    ep_url: str,
+    ep_guid: str | None,
+) -> str:
+    """Deriva chave de idempotência estável por identidade do episódio (GUID ou enclosure_url)."""
+    identity = f"guid:{ep_guid.strip()}" if ep_guid and ep_guid.strip() else f"url:{ep_url.strip()}"
+    episode_hash = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24]
+    return f"rss-ep:{parent_job_id}:{episode_hash}"
 
 
 def _resolve_lens_keys(db: Database, params: dict[str, Any]) -> list[str]:
@@ -257,11 +281,17 @@ def _build_ingesting_handler(db: Database, data_dir: Path) -> StageHandler:
                     child_params = {k: v for k, v in ctx.params.items() if k != "max_episodes"}
                     parent_job_id = str(ctx.job["id"])
                     job_kind = str(ctx.job.get("kind") or "distill")
+                    seen_child_keys: set[str] = set()
                     for ep_idx, ep in enumerate(selected_episodes[1:], start=1):
-                        ep_url = str(ep["enclosure_url"])
+                        ep_url = str(ep["enclosure_url"]).strip()
                         ep_guid = str(ep["guid"]).strip() if ep.get("guid") else None
                         if ep_guid == "":
                             ep_guid = None
+                        child_key = _rss_episode_idempotency_key(parent_job_id, ep_url, ep_guid)
+                        if child_key in seen_child_keys:
+                            continue
+                        seen_child_keys.add(child_key)
+
                         ep_title = str(ep.get("title") or "").strip() or f"Episódio {ep_idx + 1}"
                         ep_duration = ep.get("duration_ms")
                         with db.connect() as conn:
@@ -284,44 +314,55 @@ def _build_ingesting_handler(db: Database, data_dir: Path) -> StageHandler:
                                     """,
                                     (ep_url,),
                                 ).fetchone()
+
                             if dup_row is not None:
-                                continue
-                            ep_source_id = new_uuid()
-                            ep_created_at = utc_now_iso()
-                            conn.execute(
-                                """
-                                INSERT INTO sources (
-                                    id, kind, canonical_url, external_id, title, duration_ms,
-                                    language, permission_basis, created_at, deleted_at
+                                dup_source_id = str(dup_row["id"])
+                                existing_jobs = conn.execute(
+                                    "SELECT id, idempotency_key FROM jobs WHERE source_id = ?",
+                                    (dup_source_id,),
+                                ).fetchall()
+                                if existing_jobs and not any(
+                                    str(j["idempotency_key"]) == child_key for j in existing_jobs
+                                ):
+                                    continue
+                                ep_source_id = dup_source_id
+                            else:
+                                ep_source_id = new_uuid()
+                                ep_created_at = utc_now_iso()
+                                conn.execute(
+                                    """
+                                    INSERT INTO sources (
+                                        id, kind, canonical_url, external_id, title, duration_ms,
+                                        language, permission_basis, created_at, deleted_at
+                                    )
+                                    VALUES (?, 'url', ?, ?, ?, ?, ?, ?, ?, NULL)
+                                    """,
+                                    (
+                                        ep_source_id,
+                                        ep_url,
+                                        ep_guid,
+                                        ep_title,
+                                        ep_duration if isinstance(ep_duration, int) else None,
+                                        language,
+                                        permission_basis,
+                                        ep_created_at,
+                                    ),
                                 )
-                                VALUES (?, 'url', ?, ?, ?, ?, ?, ?, ?, NULL)
-                                """,
-                                (
-                                    ep_source_id,
-                                    ep_url,
-                                    ep_guid,
-                                    ep_title,
-                                    ep_duration if isinstance(ep_duration, int) else None,
-                                    language,
-                                    permission_basis,
-                                    ep_created_at,
-                                ),
-                            )
-                            conn.execute(
-                                """
-                                INSERT INTO search_fts (
-                                    entity_type, entity_id, source_id, title, body
+                                conn.execute(
+                                    """
+                                    INSERT INTO search_fts (
+                                        entity_type, entity_id, source_id, title, body
+                                    )
+                                    VALUES ('source', ?, ?, ?, '')
+                                    """,
+                                    (ep_source_id, ep_source_id, ep_title),
                                 )
-                                VALUES ('source', ?, ?, ?, '')
-                                """,
-                                (ep_source_id, ep_source_id, ep_title),
-                            )
                         expanded_episode_source_ids.append(ep_source_id)
                         ep_job, _ = job_repo.enqueue_job(
                             source_id=ep_source_id,
                             kind=job_kind,
                             params=child_params,
-                            idempotency_key=f"rss-ep:{parent_job_id}:{ep_idx}",
+                            idempotency_key=child_key,
                             parent_job_id=parent_job_id,
                         )
                         enqueued_episode_job_ids.append(str(ep_job["id"]))
@@ -632,11 +673,21 @@ def _build_extracting_handler(db: Database) -> StageHandler:
     cached_llm_key: tuple[Any, ...] | None = None
     cached_llm_adapter: LlmAdapter | None = None
 
-    def _get_llm_adapter() -> LlmAdapter:
+    def _get_llm_adapter(params: dict[str, Any]) -> tuple[LlmAdapter, bool]:
         nonlocal cached_llm_key, cached_llm_adapter
+        if _build_llm_adapter is not _DEFAULT_BUILD_LLM_ADAPTER:
+            return _build_llm_adapter(), False
+
+        raw_profile = params.get("model_profile")
+        requested = str(raw_profile) if raw_profile is not None else None
+        resolved = resolve_model_profile(db, requested, require_remote_consent=True)
+        if resolved.is_remote:
+            # Nunca reutiliza cache entre jobs remotos (revalida consentimento a cada execução).
+            return _build_llm_adapter(db, params), True
+
         key = (
             _build_llm_adapter,
-            os.environ.get("DESTILADOR_LLM_PROVIDER", "ollama").strip().lower(),
+            resolved.canonical,
             os.environ.get("DESTILADOR_LLM_MODEL", "mock-lenses-v1").strip(),
             os.environ.get("DESTILADOR_OLLAMA_BASE_URL", DEFAULT_OLLAMA_BASE_URL).strip(),
             os.environ.get("DESTILADOR_OLLAMA_MODEL", DEFAULT_OLLAMA_MODEL).strip(),
@@ -646,9 +697,9 @@ def _build_extracting_handler(db: Database) -> StageHandler:
                 close_fn = getattr(cached_llm_adapter, "close", None)
                 if callable(close_fn):
                     close_fn()
-            cached_llm_adapter = _build_llm_adapter()
+            cached_llm_adapter = _build_llm_adapter(db, params)
             cached_llm_key = key
-        return cached_llm_adapter
+        return cached_llm_adapter, False
 
     def handle_extracting(ctx: StageContext) -> dict[str, Any]:
         transcript_id = (
@@ -666,7 +717,7 @@ def _build_extracting_handler(db: Database) -> StageHandler:
         lens_keys = _resolve_lens_keys(db, ctx.params)
         objective = ctx.params.get("objective")
         custom_instructions = ctx.params.get("custom_instructions")
-        llm = _get_llm_adapter()
+        llm, should_close_llm = _get_llm_adapter(ctx.params)
         completed_lenses: list[str] = list(ctx.checkpoint.get("completed_lenses") or [])
         extracting_idx = PIPELINE_STAGES.index("extracting")
 
@@ -684,22 +735,28 @@ def _build_extracting_handler(db: Database) -> StageHandler:
             )
 
         resume_checkpoint = bool(int(ctx.job.get("attempts") or 1) > 1 or completed_lenses)
-        result = extract_lenses_for_transcript(
-            db=db,
-            source_id=ctx.source_id,
-            transcript_id=str(transcript_id),
-            lens_keys=lens_keys,
-            llm=llm,
-            objective=str(objective) if objective is not None else None,
-            custom_instructions=(
-                str(custom_instructions) if custom_instructions is not None else None
-            ),
-            heartbeat_cb=ctx.heartbeat,
-            is_canceled_cb=ctx.is_canceled,
-            completed_lenses=completed_lenses,
-            on_lens_done=_on_lens_done,
-            resume_checkpoint=resume_checkpoint,
-        )
+        try:
+            result = extract_lenses_for_transcript(
+                db=db,
+                source_id=ctx.source_id,
+                transcript_id=str(transcript_id),
+                lens_keys=lens_keys,
+                llm=llm,
+                objective=str(objective) if objective is not None else None,
+                custom_instructions=(
+                    str(custom_instructions) if custom_instructions is not None else None
+                ),
+                heartbeat_cb=ctx.heartbeat,
+                is_canceled_cb=ctx.is_canceled,
+                completed_lenses=completed_lenses,
+                on_lens_done=_on_lens_done,
+                resume_checkpoint=resume_checkpoint,
+            )
+        finally:
+            if should_close_llm:
+                close_fn = getattr(llm, "close", None)
+                if callable(close_fn):
+                    close_fn()
         if result["status"] == "canceled":
             return {
                 "extracting_status": "canceled",

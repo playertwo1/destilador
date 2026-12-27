@@ -220,6 +220,10 @@ class _FakeReadingApi implements DestiladorReadingApi {
     _notes.removeWhere((n) => n.id == noteId);
   }
 
+  bool includeFakeHighlightsAndNotes = false;
+  bool? lastIncludeHighlights;
+  bool? lastIncludeNotes;
+
   @override
   Future<ExportResult> createExport({
     String? sourceId,
@@ -228,6 +232,8 @@ class _FakeReadingApi implements DestiladorReadingApi {
     bool includeTranscript = false,
     bool includeTimestamps = true,
     bool includeInsights = true,
+    bool includeHighlights = true,
+    bool includeNotes = true,
     String? markdownPreset,
     bool? includeFrontmatter,
     String? filenamePattern,
@@ -235,6 +241,8 @@ class _FakeReadingApi implements DestiladorReadingApi {
     exportCallCount++;
     lastExportFormat = format;
     lastIncludeTranscript = includeTranscript;
+    lastIncludeHighlights = includeHighlights;
+    lastIncludeNotes = includeNotes;
     lastMarkdownPreset = markdownPreset;
     lastIncludeFrontmatter = includeFrontmatter;
     lastFilenamePattern = filenamePattern;
@@ -242,13 +250,24 @@ class _FakeReadingApi implements DestiladorReadingApi {
         includeTranscript && _exportContentWithTranscript != null
         ? _exportContentWithTranscript
         : _exportContent;
+    final buffer = StringBuffer();
     if (format == 'md' &&
         (includeFrontmatter == true || markdownPreset == 'obsidian')) {
-      _lastGeneratedContent =
-          '---\ntitle: "Episódio de Teste"\n---\n\n> [!info] Source Metadata\n$baseContent';
+      buffer.write(
+        '---\ntitle: "Episódio de Teste"\n---\n\n> [!info] Source Metadata\n$baseContent',
+      );
     } else {
-      _lastGeneratedContent = baseContent;
+      buffer.write(baseContent);
     }
+    if (includeFakeHighlightsAndNotes && format != 'srt') {
+      if (includeHighlights) {
+        buffer.write('\n## Destaques\n- Trecho destacado\n');
+      }
+      if (includeNotes) {
+        buffer.write('\n## Notas\n- Nota pessoal\n');
+      }
+    }
+    _lastGeneratedContent = buffer.toString();
     final resolvedFormat = format.isEmpty ? _exportFormat : format;
     final suggested = filenamePattern == 'date_title_slug'
         ? '2026-12-25-episodio-de-teste.$resolvedFormat'
@@ -262,6 +281,8 @@ class _FakeReadingApi implements DestiladorReadingApi {
       contentHash: 'abc123def456',
       bytes: encoded.length,
       includeTranscript: includeTranscript,
+      includeHighlights: includeHighlights,
+      includeNotes: includeNotes,
       subtitleOrigin: _subtitleOrigin,
       suggestedFilename: suggested,
       markdownPreset: markdownPreset ?? 'default',
@@ -351,6 +372,19 @@ class _FakeReadingApi implements DestiladorReadingApi {
     List<String>? tagIds,
     String? sessionId,
   }) => throw UnimplementedError();
+
+  @override
+  Future<List<QaSessionSummary>> listQaSessions({
+    int limit = 20,
+    int offset = 0,
+  }) async => const <QaSessionSummary>[];
+
+  @override
+  Future<QaSessionDetail> getQaSession(String sessionId) =>
+      throw UnimplementedError();
+
+  @override
+  Future<void> deleteQaSession(String sessionId) async {}
 
   @override
   Future<Map<String, dynamic>> getSettings() async {
@@ -1237,6 +1271,80 @@ void main() {
       expect(find.text('Incluir frontmatter YAML'), findsNothing);
       expect(find.text('Padrão de nome do arquivo'), findsNothing);
       expect(find.text('Copiar Markdown'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'S3: Tela 09 inclui destaques manuais e notas por padrão, atualiza prévia ao alternar e oculta toggles em SRT',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(960, 1200);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final api = _FakeReadingApi(
+        exportContent: '# Resumo da Fonte\n',
+        initialSettings: const <String, dynamic>{},
+      )..includeFakeHighlightsAndNotes = true;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildDestiladorTheme(),
+          home: ExportScreen(
+            readingApi: api,
+            sourceId: 'src-1',
+            sourceTitle: 'Episódio de Teste',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Ambos os checkboxes aparecem marcados por padrão
+      final hlBox = tester.widget<CheckboxListTile>(
+        find.byKey(const Key('export_include_highlights_checkbox')),
+      );
+      final notesBox = tester.widget<CheckboxListTile>(
+        find.byKey(const Key('export_include_notes_checkbox')),
+      );
+      expect(hlBox.value, isTrue);
+      expect(notesBox.value, isTrue);
+
+      // Gera prévia inicial com destaques e notas incluídos
+      await tester.tap(find.text('Gerar prévia'));
+      await tester.pumpAndSettle();
+      expect(api.lastIncludeHighlights, isTrue);
+      expect(api.lastIncludeNotes, isTrue);
+      expect(find.textContaining('## Destaques'), findsOneWidget);
+      expect(find.textContaining('## Notas'), findsOneWidget);
+
+      // Desmarcar destaques regenera prévia automaticamente sem destaques
+      await tester.tap(
+        find.byKey(const Key('export_include_highlights_checkbox')),
+      );
+      await tester.pumpAndSettle();
+      expect(api.lastIncludeHighlights, isFalse);
+      expect(api.lastIncludeNotes, isTrue);
+      expect(find.textContaining('## Destaques'), findsNothing);
+      expect(find.textContaining('## Notas'), findsOneWidget);
+
+      // Desmarcar notas regenera prévia automaticamente sem notas
+      await tester.tap(find.byKey(const Key('export_include_notes_checkbox')));
+      await tester.pumpAndSettle();
+      expect(api.lastIncludeHighlights, isFalse);
+      expect(api.lastIncludeNotes, isFalse);
+      expect(find.textContaining('## Notas'), findsNothing);
+
+      // Trocar para SRT oculta ambos os toggles
+      await tester.tap(find.widgetWithText(ChoiceChip, 'SRT'));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('export_include_highlights_checkbox')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const Key('export_include_notes_checkbox')),
+        findsNothing,
+      );
     },
   );
 }

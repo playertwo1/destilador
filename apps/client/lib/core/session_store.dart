@@ -80,18 +80,27 @@ abstract class ClientStateStore {
 
   Future<String?> loadToken();
   Future<void> saveToken(String? token);
+
+  Future<String?> loadQaSessionId();
+  Future<void> saveQaSessionId(String? sessionId);
 }
 
 /// Implementação em memória para testes e sessões efêmeras.
 class MemoryClientStateStore implements ClientStateStore {
-  MemoryClientStateStore({String? activeJobId, String? baseUrl, String? token})
-    : _activeJobId = activeJobId, // ignore: prefer_initializing_formals
-      _baseUrl = baseUrl, // ignore: prefer_initializing_formals
-      _token = token; // ignore: prefer_initializing_formals
+  MemoryClientStateStore({
+    String? activeJobId,
+    String? baseUrl,
+    String? token,
+    String? qaSessionId,
+  }) : _activeJobId = activeJobId, // ignore: prefer_initializing_formals
+       _baseUrl = baseUrl, // ignore: prefer_initializing_formals
+       _token = token, // ignore: prefer_initializing_formals
+       _qaSessionId = qaSessionId; // ignore: prefer_initializing_formals
 
   String? _activeJobId;
   String? _baseUrl;
   String? _token;
+  String? _qaSessionId;
 
   @override
   Future<String?> loadActiveJobId() async => _activeJobId;
@@ -115,6 +124,15 @@ class MemoryClientStateStore implements ClientStateStore {
   @override
   Future<void> saveToken(String? token) async {
     _token = token;
+  }
+
+  @override
+  Future<String?> loadQaSessionId() async => _qaSessionId;
+
+  @override
+  Future<void> saveQaSessionId(String? sessionId) async {
+    final trimmed = sessionId?.trim();
+    _qaSessionId = (trimmed == null || trimmed.isEmpty) ? null : trimmed;
   }
 }
 
@@ -203,6 +221,24 @@ class FileClientStateStore implements ClientStateStore {
   Future<void> saveBaseUrl(String url) async {
     final map = await _readMap();
     map['base_url'] = url.trim();
+    await _writeMap(map);
+  }
+
+  @override
+  Future<String?> loadQaSessionId() async {
+    final map = await _readMap();
+    final value = map['qa_session_id']?.toString().trim();
+    return (value == null || value.isEmpty) ? null : value;
+  }
+
+  @override
+  Future<void> saveQaSessionId(String? sessionId) async {
+    final map = await _readMap();
+    if (sessionId == null || sessionId.trim().isEmpty) {
+      map.remove('qa_session_id');
+    } else {
+      map['qa_session_id'] = sessionId.trim();
+    }
     await _writeMap(map);
   }
 

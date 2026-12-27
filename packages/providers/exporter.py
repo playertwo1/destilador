@@ -273,6 +273,8 @@ def _load_export_bundle(
     scope_source_ids: list[str] | None,
     include_transcript: bool,
     include_insights: bool,
+    include_highlights: bool = True,
+    include_notes: bool = True,
     require_transcript: bool,
 ) -> list[dict[str, Any]]:
     with db.connect() as conn:
@@ -473,6 +475,76 @@ def _load_export_bundle(
                         }
                     )
 
+            highlights: list[dict[str, Any]] = []
+            if include_highlights:
+                hl_rows = conn.execute(
+                    """
+                    SELECT
+                        id,
+                        source_id,
+                        transcript_id,
+                        segment_id,
+                        start_ms,
+                        end_ms,
+                        quote,
+                        note,
+                        created_at
+                    FROM transcript_highlights
+                    WHERE source_id = ?
+                    ORDER BY start_ms ASC, created_at ASC
+                    """,
+                    (sid,),
+                ).fetchall()
+                for hl in hl_rows:
+                    hl_start = int(hl["start_ms"])
+                    hl_end = int(hl["end_ms"])
+                    raw_hl_note = hl["note"]
+                    hl_note = (
+                        str(raw_hl_note).strip()
+                        if raw_hl_note is not None and str(raw_hl_note).strip()
+                        else None
+                    )
+                    highlights.append(
+                        {
+                            "id": str(hl["id"]),
+                            "source_id": str(hl["source_id"]),
+                            "transcript_id": str(hl["transcript_id"]),
+                            "segment_id": str(hl["segment_id"]),
+                            "start_ms": hl_start,
+                            "end_ms": hl_end,
+                            "formatted_range": format_ms_range(hl_start, hl_end),
+                            "quote": str(hl["quote"]).strip(),
+                            "note": hl_note,
+                            "created_at": str(hl["created_at"]),
+                        }
+                    )
+
+            notes: list[dict[str, Any]] = []
+            if include_notes:
+                note_rows = conn.execute(
+                    """
+                    SELECT id, source_id, insight_id, note, created_at
+                    FROM user_notes
+                    WHERE source_id = ?
+                    ORDER BY created_at ASC
+                    """,
+                    (sid,),
+                ).fetchall()
+                for n_row in note_rows:
+                    notes.append(
+                        {
+                            "id": str(n_row["id"]),
+                            "source_id": str(n_row["source_id"]),
+                            "insight_id": (
+                                str(n_row["insight_id"])
+                                if n_row["insight_id"] is not None
+                                else None
+                            ),
+                            "note": str(n_row["note"]).strip(),
+                            "created_at": str(n_row["created_at"]),
+                        }
+                    )
+
             bundle.append(
                 {
                     "source": {
@@ -489,6 +561,8 @@ def _load_export_bundle(
                     "subtitle_origin": subtitle_origin,
                     "segments": segments if (include_transcript or require_transcript) else [],
                     "insights": insights,
+                    "highlights": highlights,
+                    "notes": notes,
                 }
             )
 
@@ -501,6 +575,8 @@ def _render_markdown_default(
     include_transcript: bool,
     include_timestamps: bool,
     include_insights: bool,
+    include_highlights: bool = True,
+    include_notes: bool = True,
 ) -> str:
     lines: list[str] = ["# Exportação Destilador", ""]
     for entry in bundle:
@@ -548,6 +624,39 @@ def _render_markdown_default(
                         )
                 lines.append("")
 
+        if include_highlights and entry.get("highlights"):
+            lines.append("### Destaques")
+            lines.append("")
+            for hl in entry["highlights"]:
+                quote = _sanitize_markdown_text(hl["quote"], collapse_newlines=True)
+                if include_timestamps:
+                    lines.append(
+                        f"- [{hl['formatted_range']}] "
+                        f"`source_id={hl['source_id']}` "
+                        f"`segment_id={hl['segment_id']}` "
+                        f'(`{hl["start_ms"]}-{hl["end_ms"]}ms`): "{quote}"'
+                    )
+                else:
+                    lines.append(
+                        f"- `source_id={hl['source_id']}` "
+                        f'`segment_id={hl["segment_id"]}`: "{quote}"'
+                    )
+                if hl.get("note"):
+                    safe_note = _sanitize_markdown_text(hl["note"], collapse_newlines=True)
+                    lines.append(f"  - Nota: {safe_note}")
+            lines.append("")
+
+        if include_notes and entry.get("notes"):
+            lines.append("### Notas pessoais")
+            lines.append("")
+            for note_item in entry["notes"]:
+                safe_note = _sanitize_markdown_text(note_item["note"], collapse_newlines=True)
+                if note_item.get("insight_id"):
+                    lines.append(f"- (`insight_id={note_item['insight_id']}`): {safe_note}")
+                else:
+                    lines.append(f"- {safe_note}")
+            lines.append("")
+
         if include_transcript:
             lines.append("### Transcrição")
             lines.append("")
@@ -568,6 +677,8 @@ def _render_markdown_obsidian(
     include_transcript: bool,
     include_timestamps: bool,
     include_insights: bool,
+    include_highlights: bool = True,
+    include_notes: bool = True,
 ) -> str:
     lines: list[str] = []
     multi = len(bundle) > 1
@@ -627,6 +738,42 @@ def _render_markdown_obsidian(
                     lines.extend(_format_callout_lines(f'"{quote}"'))
                     lines.append("")
 
+        if include_highlights and entry.get("highlights"):
+            lines.append(f"{section_prefix} Highlights")
+            lines.append("")
+            for hl in entry["highlights"]:
+                quote = _sanitize_markdown_text(hl["quote"])
+                if include_timestamps:
+                    header = (
+                        f"> [!quote] [{hl['formatted_range']}] "
+                        f"`source_id={hl['source_id']}` "
+                        f"`segment_id={hl['segment_id']}` "
+                        f"(`{hl['start_ms']}-{hl['end_ms']}ms`)"
+                    )
+                else:
+                    header = (
+                        f"> [!quote] `source_id={hl['source_id']}` `segment_id={hl['segment_id']}`"
+                    )
+                lines.append(header)
+                lines.extend(_format_callout_lines(f'"{quote}"'))
+                if hl.get("note"):
+                    safe_note = _sanitize_markdown_text(hl["note"])
+                    lines.append(">")
+                    lines.extend(_format_callout_lines(f"**Nota:** {safe_note}"))
+                lines.append("")
+
+        if include_notes and entry.get("notes"):
+            lines.append(f"{section_prefix} Notes")
+            lines.append("")
+            for note_item in entry["notes"]:
+                safe_note = _sanitize_markdown_text(note_item["note"])
+                if note_item.get("insight_id"):
+                    lines.append(f"> [!note] `insight_id={note_item['insight_id']}`")
+                else:
+                    lines.append("> [!note] Personal Note")
+                lines.extend(_format_callout_lines(safe_note))
+                lines.append("")
+
         if include_transcript:
             lines.append(f"{section_prefix} Transcript")
             lines.append("")
@@ -647,6 +794,8 @@ def _render_markdown_logseq(
     include_transcript: bool,
     include_timestamps: bool,
     include_insights: bool,
+    include_highlights: bool = True,
+    include_notes: bool = True,
 ) -> str:
     lines: list[str] = []
     for entry in bundle:
@@ -688,6 +837,35 @@ def _render_markdown_logseq(
                             f'`segment_id={ref["segment_id"]}`: "{quote}"'
                         )
 
+        if include_highlights and entry.get("highlights"):
+            lines.append("  - ## Highlights")
+            for hl in entry["highlights"]:
+                quote = _sanitize_markdown_text(hl["quote"], collapse_newlines=True)
+                if include_timestamps:
+                    lines.append(
+                        f"    - [{hl['formatted_range']}] "
+                        f"`source_id={hl['source_id']}` "
+                        f"`segment_id={hl['segment_id']}` "
+                        f'(`{hl["start_ms"]}-{hl["end_ms"]}ms`): "{quote}"'
+                    )
+                else:
+                    lines.append(
+                        f"    - `source_id={hl['source_id']}` "
+                        f'`segment_id={hl["segment_id"]}`: "{quote}"'
+                    )
+                if hl.get("note"):
+                    safe_note = _sanitize_markdown_text(hl["note"], collapse_newlines=True)
+                    lines.append(f"      - Nota: {safe_note}")
+
+        if include_notes and entry.get("notes"):
+            lines.append("  - ## Notes")
+            for note_item in entry["notes"]:
+                safe_note = _sanitize_markdown_text(note_item["note"], collapse_newlines=True)
+                if note_item.get("insight_id"):
+                    lines.append(f"    - (`insight_id={note_item['insight_id']}`): {safe_note}")
+                else:
+                    lines.append(f"    - {safe_note}")
+
         if include_transcript:
             lines.append("  - ## Transcript")
             for seg in entry["segments"]:
@@ -708,6 +886,8 @@ def _render_markdown_minimal(
     include_transcript: bool,
     include_timestamps: bool,
     include_insights: bool,
+    include_highlights: bool = True,
+    include_notes: bool = True,
 ) -> str:
     lines: list[str] = []
     for entry in bundle:
@@ -738,6 +918,28 @@ def _render_markdown_minimal(
                         lines.append(f'- "{quote}"')
                 lines.append("")
 
+        if include_highlights and entry.get("highlights"):
+            lines.append("## Highlights")
+            lines.append("")
+            for hl in entry["highlights"]:
+                quote = _sanitize_markdown_text(hl["quote"], collapse_newlines=True)
+                if include_timestamps:
+                    lines.append(f'- [{hl["formatted_range"]}] "{quote}"')
+                else:
+                    lines.append(f'- "{quote}"')
+                if hl.get("note"):
+                    safe_note = _sanitize_markdown_text(hl["note"], collapse_newlines=True)
+                    lines.append(f"  - Nota: {safe_note}")
+            lines.append("")
+
+        if include_notes and entry.get("notes"):
+            lines.append("## Notes")
+            lines.append("")
+            for note_item in entry["notes"]:
+                safe_note = _sanitize_markdown_text(note_item["note"], collapse_newlines=True)
+                lines.append(f"- {safe_note}")
+            lines.append("")
+
         if include_transcript:
             lines.append("## Transcript")
             lines.append("")
@@ -758,6 +960,8 @@ def _render_markdown(
     include_transcript: bool,
     include_timestamps: bool,
     include_insights: bool,
+    include_highlights: bool = True,
+    include_notes: bool = True,
     markdown_preset: str = "default",
     include_frontmatter: bool = False,
     exported_at: str = "",
@@ -768,6 +972,8 @@ def _render_markdown(
             include_transcript=include_transcript,
             include_timestamps=include_timestamps,
             include_insights=include_insights,
+            include_highlights=include_highlights,
+            include_notes=include_notes,
         )
     elif markdown_preset == "logseq":
         body = _render_markdown_logseq(
@@ -775,6 +981,8 @@ def _render_markdown(
             include_transcript=include_transcript,
             include_timestamps=include_timestamps,
             include_insights=include_insights,
+            include_highlights=include_highlights,
+            include_notes=include_notes,
         )
     elif markdown_preset == "minimal":
         body = _render_markdown_minimal(
@@ -782,6 +990,8 @@ def _render_markdown(
             include_transcript=include_transcript,
             include_timestamps=include_timestamps,
             include_insights=include_insights,
+            include_highlights=include_highlights,
+            include_notes=include_notes,
         )
     else:
         body = _render_markdown_default(
@@ -789,6 +999,8 @@ def _render_markdown(
             include_transcript=include_transcript,
             include_timestamps=include_timestamps,
             include_insights=include_insights,
+            include_highlights=include_highlights,
+            include_notes=include_notes,
         )
 
     if include_frontmatter:
@@ -806,6 +1018,8 @@ def _render_txt(
     include_transcript: bool,
     include_timestamps: bool,
     include_insights: bool,
+    include_highlights: bool = True,
+    include_notes: bool = True,
 ) -> str:
     lines: list[str] = ["EXPORTACAO DESTILADOR", "=" * 40, ""]
     for entry in bundle:
@@ -841,6 +1055,34 @@ def _render_txt(
                         )
             lines.append("")
 
+        if include_highlights and entry.get("highlights"):
+            lines.append("DESTAQUES")
+            lines.append("-" * 20)
+            for hl in entry["highlights"]:
+                if include_timestamps:
+                    lines.append(
+                        f"[{hl['formatted_range']}] "
+                        f"source_id={hl['source_id']} segment_id={hl['segment_id']} "
+                        f"({hl['start_ms']}-{hl['end_ms']}ms): {hl['quote']}"
+                    )
+                else:
+                    lines.append(
+                        f"source_id={hl['source_id']} segment_id={hl['segment_id']}: {hl['quote']}"
+                    )
+                if hl.get("note"):
+                    lines.append(f"  Nota: {hl['note']}")
+            lines.append("")
+
+        if include_notes and entry.get("notes"):
+            lines.append("NOTAS PESSOAIS")
+            lines.append("-" * 20)
+            for note_item in entry["notes"]:
+                if note_item.get("insight_id"):
+                    lines.append(f"* (insight_id={note_item['insight_id']}) {note_item['note']}")
+                else:
+                    lines.append(f"* {note_item['note']}")
+            lines.append("")
+
         if include_transcript:
             lines.append("TRANSCRICAO")
             lines.append("-" * 20)
@@ -864,6 +1106,8 @@ def _render_json(
     include_transcript: bool,
     include_timestamps: bool,
     include_insights: bool,
+    include_highlights: bool = True,
+    include_notes: bool = True,
     exported_at: str,
 ) -> str:
     sources_out: list[dict[str, Any]] = []
@@ -873,6 +1117,8 @@ def _render_json(
             "subtitle_origin": entry["subtitle_origin"],
             "include_transcript": include_transcript,
             "include_timestamps": include_timestamps,
+            "include_highlights": include_highlights,
+            "include_notes": include_notes,
         }
         if include_insights:
             if include_timestamps:
@@ -885,6 +1131,15 @@ def _render_json(
                     }
                     for ins in entry["insights"]
                 ]
+        if include_highlights:
+            highlights_raw = entry.get("highlights") or []
+            item["highlights"] = (
+                highlights_raw
+                if include_timestamps
+                else [_strip_timestamps(hl) for hl in highlights_raw]
+            )
+        if include_notes:
+            item["notes"] = entry.get("notes") or []
         if include_transcript:
             segments_out = (
                 entry["segments"]
@@ -902,6 +1157,8 @@ def _render_json(
         "exported_at": exported_at,
         "include_transcript": include_transcript,
         "include_timestamps": include_timestamps,
+        "include_highlights": include_highlights,
+        "include_notes": include_notes,
         "sources": sources_out,
     }
     return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
@@ -970,6 +1227,8 @@ def create_export(
     include_transcript: bool = False,
     include_timestamps: bool = True,
     include_insights: bool = True,
+    include_highlights: bool = True,
+    include_notes: bool = True,
     markdown_preset: str = "default",
     include_frontmatter: bool | None = None,
     filename_pattern: str = "export_id",
@@ -1018,6 +1277,8 @@ def create_export(
         scope_source_ids=scope_source_ids,
         include_transcript=include_transcript,
         include_insights=include_insights,
+        include_highlights=include_highlights and not require_transcript,
+        include_notes=include_notes and not require_transcript,
         require_transcript=require_transcript,
     )
 
@@ -1028,6 +1289,8 @@ def create_export(
             include_transcript=include_transcript,
             include_timestamps=include_timestamps,
             include_insights=include_insights,
+            include_highlights=include_highlights,
+            include_notes=include_notes,
             markdown_preset=normalized_preset,
             include_frontmatter=resolved_include_frontmatter,
             exported_at=exported_at,
@@ -1038,6 +1301,8 @@ def create_export(
             include_transcript=include_transcript,
             include_timestamps=include_timestamps,
             include_insights=include_insights,
+            include_highlights=include_highlights,
+            include_notes=include_notes,
         )
     elif normalized_fmt == "json":
         content = _render_json(
@@ -1045,6 +1310,8 @@ def create_export(
             include_transcript=include_transcript,
             include_timestamps=include_timestamps,
             include_insights=include_insights,
+            include_highlights=include_highlights,
+            include_notes=include_notes,
             exported_at=exported_at,
         )
     else:
@@ -1110,6 +1377,8 @@ def create_export(
         "content_hash": content_hash,
         "bytes": byte_count,
         "include_transcript": include_transcript,
+        "include_highlights": include_highlights,
+        "include_notes": include_notes,
         "subtitle_origin": subtitle_origin,
         "exported_at": exported_at,
         "suggested_filename": suggested_filename,

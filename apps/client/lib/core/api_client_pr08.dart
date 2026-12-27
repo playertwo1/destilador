@@ -73,6 +73,15 @@ abstract class DestiladorReadingApi {
     String? sessionId,
   });
 
+  Future<List<QaSessionSummary>> listQaSessions({
+    int limit = 20,
+    int offset = 0,
+  }) async => const <QaSessionSummary>[];
+
+  Future<QaSessionDetail> getQaSession(String sessionId);
+
+  Future<void> deleteQaSession(String sessionId);
+
   Future<ExportResult> createExport({
     String? sourceId,
     List<String>? scopeSourceIds,
@@ -80,6 +89,8 @@ abstract class DestiladorReadingApi {
     bool includeTranscript = false,
     bool includeTimestamps = true,
     bool includeInsights = true,
+    bool includeHighlights = true,
+    bool includeNotes = true,
     String? markdownPreset,
     bool? includeFrontmatter,
     String? filenamePattern,
@@ -413,6 +424,48 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
   }
 
   @override
+  Future<List<QaSessionSummary>> listQaSessions({
+    int limit = 20,
+    int offset = 0,
+  }) async {
+    final res = await _sendJson(
+      'GET',
+      '/v1/qa/sessions',
+      query: <String, String?>{
+        'limit': limit.toString(),
+        'offset': offset.toString(),
+      },
+    );
+    if (res is Map<String, dynamic> && res['items'] is List) {
+      return (res['items'] as List)
+          .whereType<Map<String, dynamic>>()
+          .map(QaSessionSummary.fromJson)
+          .toList(growable: false);
+    }
+    if (res is List) {
+      return res
+          .whereType<Map<String, dynamic>>()
+          .map(QaSessionSummary.fromJson)
+          .toList(growable: false);
+    }
+    return const <QaSessionSummary>[];
+  }
+
+  @override
+  Future<QaSessionDetail> getQaSession(String sessionId) async {
+    final res = await _sendJson('GET', '/v1/qa/sessions/$sessionId');
+    if (res is Map<String, dynamic>) {
+      return QaSessionDetail.fromJson(res);
+    }
+    throw const ApiException(500, 'INVALID_RESPONSE', 'Resposta inválida.');
+  }
+
+  @override
+  Future<void> deleteQaSession(String sessionId) async {
+    await _sendJson('DELETE', '/v1/qa/sessions/$sessionId');
+  }
+
+  @override
   Future<ExportResult> createExport({
     String? sourceId,
     List<String>? scopeSourceIds,
@@ -420,6 +473,8 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
     bool includeTranscript = false,
     bool includeTimestamps = true,
     bool includeInsights = true,
+    bool includeHighlights = true,
+    bool includeNotes = true,
     String? markdownPreset,
     bool? includeFrontmatter,
     String? filenamePattern,
@@ -435,6 +490,8 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
         'include_transcript': includeTranscript,
         'include_timestamps': includeTimestamps,
         'include_insights': includeInsights,
+        'include_highlights': includeHighlights,
+        'include_notes': includeNotes,
         if (markdownPreset != null && markdownPreset.trim().isNotEmpty)
           'markdown_preset': markdownPreset.trim(),
         'include_frontmatter': ?includeFrontmatter,

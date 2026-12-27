@@ -190,6 +190,8 @@ class _MinimalExportReadingApi implements DestiladorReadingApi {
     bool includeTranscript = false,
     bool includeTimestamps = true,
     bool includeInsights = true,
+    bool includeHighlights = true,
+    bool includeNotes = true,
     String? markdownPreset,
     bool? includeFrontmatter,
     String? filenamePattern,
@@ -291,6 +293,19 @@ class _MinimalExportReadingApi implements DestiladorReadingApi {
     List<String>? tagIds,
     String? sessionId,
   }) => throw UnimplementedError();
+
+  @override
+  Future<List<QaSessionSummary>> listQaSessions({
+    int limit = 20,
+    int offset = 0,
+  }) async => const <QaSessionSummary>[];
+
+  @override
+  Future<QaSessionDetail> getQaSession(String sessionId) =>
+      throw UnimplementedError();
+
+  @override
+  Future<void> deleteQaSession(String sessionId) async {}
 
   @override
   Future<Map<String, dynamic>> getSettings() => throw UnimplementedError();

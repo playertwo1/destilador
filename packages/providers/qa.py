@@ -961,3 +961,201 @@ def answer_question(
         search_mode=search_mode,
         scope_metadata=scope_metadata,
     )
+
+
+def _parse_json_dict(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, str) or not raw.strip():
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _parse_json_list(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, str) or not raw.strip():
+        return []
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(parsed, list):
+        return []
+    return [item for item in parsed if isinstance(item, dict)]
+
+
+def _derive_session_title(first_question: str | None) -> str:
+    cleaned = " ".join(str(first_question or "").split()).strip()
+    if not cleaned:
+        return "Consulta sem título"
+    if len(cleaned) <= 120:
+        return cleaned
+    return cleaned[:117].rstrip() + "..."
+
+
+def list_qa_sessions(
+    db: Database,
+    *,
+    limit: int = 20,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """Lista sessões persistidas de Q&A ordenadas por `updated_at` decrescente."""
+    capped_limit = max(1, min(int(limit), 100))
+    safe_offset = max(0, int(offset))
+
+    with db.connect() as conn:
+        total_row = conn.execute("SELECT COUNT(*) AS cnt FROM qna_sessions").fetchone()
+        total = int(total_row["cnt"]) if total_row is not None else 0
+
+        rows = conn.execute(
+            """
+            SELECT
+                s.id,
+                s.scope_json,
+                s.created_at,
+                s.updated_at,
+                (
+                    SELECT COUNT(*)
+                    FROM qna_messages m
+                    WHERE m.session_id = s.id
+                ) AS message_count,
+                (
+                    SELECT COUNT(*)
+                    FROM qna_messages m
+                    WHERE m.session_id = s.id AND m.role = 'user'
+                ) AS turn_count,
+                (
+                    SELECT m.body
+                    FROM qna_messages m
+                    WHERE m.session_id = s.id AND m.role = 'user'
+                    ORDER BY m.created_at ASC, m.rowid ASC
+                    LIMIT 1
+                ) AS first_question
+            FROM qna_sessions s
+            ORDER BY s.updated_at DESC, s.rowid DESC
+            LIMIT ? OFFSET ?
+            """,
+            (capped_limit, safe_offset),
+        ).fetchall()
+
+    items: list[dict[str, Any]] = []
+    for row in rows:
+        items.append(
+            {
+                "id": str(row["id"]),
+                "title": _derive_session_title(row["first_question"]),
+                "message_count": int(row["message_count"] or 0),
+                "turn_count": int(row["turn_count"] or 0),
+                "scope": _parse_json_dict(row["scope_json"]),
+                "created_at": str(row["created_at"]),
+                "updated_at": str(row["updated_at"]),
+            }
+        )
+
+    return {
+        "items": items,
+        "total": total,
+        "limit": capped_limit,
+        "offset": safe_offset,
+        "has_more": (safe_offset + len(items)) < total,
+    }
+
+
+def get_qa_session(db: Database, session_id: str) -> dict[str, Any]:
+    """Retorna metadados, escopo e mensagens ordenadas de uma sessão de Q&A."""
+    cleaned_id = session_id.strip() if isinstance(session_id, str) else ""
+    if not cleaned_id:
+        raise DestiladorError(
+            ErrorCode.NOT_FOUND,
+            "Sessão de Q&A não encontrada.",
+            status_code=404,
+        )
+
+    with db.connect() as conn:
+        session_row = conn.execute(
+            """
+            SELECT id, scope_json, created_at, updated_at
+            FROM qna_sessions
+            WHERE id = ?
+            """,
+            (cleaned_id,),
+        ).fetchone()
+        if session_row is None:
+            raise DestiladorError(
+                ErrorCode.NOT_FOUND,
+                f"Sessão de Q&A não encontrada: {cleaned_id}.",
+                status_code=404,
+            )
+
+        msg_rows = conn.execute(
+            """
+            SELECT id, role, body, references_json, model_id, created_at
+            FROM qna_messages
+            WHERE session_id = ?
+            ORDER BY created_at ASC, rowid ASC
+            """,
+            (cleaned_id,),
+        ).fetchall()
+
+    messages: list[dict[str, Any]] = []
+    first_question: str | None = None
+    turn_count = 0
+    for msg in msg_rows:
+        role = str(msg["role"])
+        body = str(msg["body"])
+        refs = _parse_json_list(msg["references_json"])
+        if role == "user":
+            turn_count += 1
+            if first_question is None:
+                first_question = body
+            msg_status: str | None = None
+        elif role == "assistant":
+            msg_status = "answered" if refs else "insufficient_evidence"
+        else:
+            msg_status = None
+
+        messages.append(
+            {
+                "id": str(msg["id"]),
+                "role": role,
+                "body": body,
+                "references": refs,
+                "status": msg_status,
+                "model_id": msg["model_id"],
+                "created_at": str(msg["created_at"]),
+            }
+        )
+
+    return {
+        "id": str(session_row["id"]),
+        "title": _derive_session_title(first_question),
+        "scope": _parse_json_dict(session_row["scope_json"]),
+        "message_count": len(messages),
+        "turn_count": turn_count,
+        "created_at": str(session_row["created_at"]),
+        "updated_at": str(session_row["updated_at"]),
+        "messages": messages,
+    }
+
+
+def delete_qa_session(db: Database, session_id: str) -> dict[str, Any]:
+    """Remove sessão de Q&A e suas mensagens por cascata (`ON DELETE CASCADE`)."""
+    cleaned_id = session_id.strip() if isinstance(session_id, str) else ""
+    if not cleaned_id:
+        raise DestiladorError(
+            ErrorCode.NOT_FOUND,
+            "Sessão de Q&A não encontrada.",
+            status_code=404,
+        )
+
+    with db.connect() as conn:
+        cur = conn.execute("DELETE FROM qna_sessions WHERE id = ?", (cleaned_id,))
+        if cur.rowcount == 0:
+            raise DestiladorError(
+                ErrorCode.NOT_FOUND,
+                f"Sessão de Q&A não encontrada: {cleaned_id}.",
+                status_code=404,
+            )
+
+    return {"id": cleaned_id, "deleted": True}
