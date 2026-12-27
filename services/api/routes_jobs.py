@@ -14,12 +14,13 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from packages.domain.errors import DestiladorError, ErrorCode
 from packages.domain.models import new_uuid
 from packages.domain.version import API_VERSION
+from packages.providers.provider_resolver import (
+    SUPPORTED_MODEL_PROFILES,
+    resolve_model_profile,
+)
 from packages.storage.db import Database
 from packages.storage.jobs import TERMINAL_STATES, JobRepository
 
-SUPPORTED_MODEL_PROFILES: frozenset[str] = frozenset(
-    {"local_default", "local", "ollama", "mock", "remote_openai", "remote_gemini"}
-)
 MAX_BATCH_DISTILL_ITEMS = 50
 
 
@@ -70,23 +71,32 @@ class BatchDistillRequestIn(BaseModel):
         return normalized
 
 
-def _build_distill_job_params(req: DistillRequestIn | BatchDistillRequestIn) -> dict[str, Any]:
+def _build_distill_job_params(
+    db: Database,
+    req: DistillRequestIn | BatchDistillRequestIn,
+) -> dict[str, Any]:
     job_params = dict(req.params)
     if req.lens_ids is not None:
         job_params["lens_ids"] = list(req.lens_ids)
     if req.lenses is not None:
         job_params["lenses"] = list(req.lenses)
     if "model_profile" in req.model_fields_set:
-        job_params["model_profile"] = req.model_profile
-    elif (
-        "model_profile" in job_params
-        and str(job_params["model_profile"]).strip() not in SUPPORTED_MODEL_PROFILES
-    ):
-        raise DestiladorError(
-            ErrorCode.VALIDATION_ERROR,
-            f"model_profile inválido: {job_params['model_profile']!r}.",
-            status_code=422,
-        )
+        requested_profile: str | None = req.model_profile
+    elif "model_profile" in job_params:
+        raw_param_profile = str(job_params["model_profile"]).strip()
+        if raw_param_profile not in SUPPORTED_MODEL_PROFILES:
+            raise DestiladorError(
+                ErrorCode.VALIDATION_ERROR,
+                f"model_profile inválido: {job_params['model_profile']!r}.",
+                status_code=422,
+            )
+        requested_profile = raw_param_profile
+    else:
+        requested_profile = req.model_profile
+
+    resolved = resolve_model_profile(db, requested_profile, require_remote_consent=True)
+    job_params["model_profile"] = resolved.canonical
+
     if "reuse_transcript" in req.model_fields_set:
         job_params["reuse_transcript"] = req.reuse_transcript
     if req.objective is not None:
@@ -134,7 +144,7 @@ def create_jobs_router(db: Database, auth_dep: Any) -> APIRouter:
         payload: BatchDistillRequestIn,
         idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
     ) -> dict[str, Any]:
-        job_params = _build_distill_job_params(payload)
+        job_params = _build_distill_job_params(db, payload)
         base_key = idempotency_key.strip() if idempotency_key and idempotency_key.strip() else None
 
         items_out: list[dict[str, Any]] = []
@@ -211,7 +221,7 @@ def create_jobs_router(db: Database, auth_dep: Any) -> APIRouter:
         idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
     ) -> dict[str, Any]:
         req = payload or DistillRequestIn()
-        job_params = _build_distill_job_params(req)
+        job_params = _build_distill_job_params(db, req)
         key = idempotency_key.strip() if idempotency_key and idempotency_key.strip() else new_uuid()
         job, _created = repo.enqueue_job(
             source_id=source_id,

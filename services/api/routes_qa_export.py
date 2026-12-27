@@ -9,7 +9,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -17,7 +17,12 @@ from packages.domain.errors import DestiladorError, ErrorCode
 from packages.domain.models import new_uuid, utc_now_iso
 from packages.providers.exporter import create_export, resolve_export_file
 from packages.providers.llm import DEFAULT_OLLAMA_BASE_URL
-from packages.providers.qa import answer_question
+from packages.providers.qa import (
+    answer_question,
+    delete_qa_session,
+    get_qa_session,
+    list_qa_sessions,
+)
 from packages.storage.db import Database
 from packages.storage.repositories import SettingsRepository
 
@@ -64,6 +69,8 @@ class ExportCreateIn(BaseModel):
     include_transcript: bool = False
     include_timestamps: bool = True
     include_insights: bool = True
+    include_highlights: bool = True
+    include_notes: bool = True
     markdown_preset: str = Field(default="default", max_length=32)
     include_frontmatter: bool | None = None
     filename_pattern: str = Field(default="export_id", max_length=32)
@@ -161,6 +168,21 @@ def create_qa_export_router(
             max_evidences=payload.max_evidences,
         )
 
+    @router.get("/v1/qa/sessions")
+    def list_qa_sessions_endpoint(
+        limit: int = Query(default=20, ge=1, le=100),
+        offset: int = Query(default=0, ge=0),
+    ) -> dict[str, Any]:
+        return list_qa_sessions(db, limit=limit, offset=offset)
+
+    @router.get("/v1/qa/sessions/{session_id}")
+    def get_qa_session_endpoint(session_id: str) -> dict[str, Any]:
+        return get_qa_session(db, session_id)
+
+    @router.delete("/v1/qa/sessions/{session_id}")
+    def delete_qa_session_endpoint(session_id: str) -> dict[str, Any]:
+        return delete_qa_session(db, session_id)
+
     @router.post("/v1/exports", status_code=201)
     def create_export_endpoint(payload: ExportCreateIn) -> dict[str, Any]:
         return create_export(
@@ -172,6 +194,8 @@ def create_qa_export_router(
             include_transcript=payload.include_transcript,
             include_timestamps=payload.include_timestamps,
             include_insights=payload.include_insights,
+            include_highlights=payload.include_highlights,
+            include_notes=payload.include_notes,
             markdown_preset=payload.markdown_preset,
             include_frontmatter=payload.include_frontmatter,
             filename_pattern=payload.filename_pattern,

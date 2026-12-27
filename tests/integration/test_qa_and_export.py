@@ -1197,3 +1197,270 @@ def test_export_preferences_persist_in_app_settings(tmp_path: Path) -> None:
     assert reloaded["export_markdown_preset"] == "obsidian"
     assert reloaded["export_include_frontmatter"] is True
     assert reloaded["export_filename_pattern"] == "date_title_slug"
+
+
+def test_qa_sessions_list_detail_delete_and_scope_persistence(tmp_path: Path) -> None:
+    """S2: GET /v1/qa/sessions, GET /v1/qa/sessions/{id}, DELETE /v1/qa/sessions/{id}."""
+    from packages.storage.repositories import CollectionRepository
+
+    db = Database(tmp_path / "destilador.sqlite")
+    db.migrate()
+    exports_dir = tmp_path / "exports"
+    client = _make_client(db, exports_dir)
+    headers = _auth_headers()
+
+    source_id, _tr_id, _seg_ids = _seed_source(
+        db,
+        title="Arquitetura Local-First",
+        language="pt-BR",
+        method="human_caption",
+        segments=[
+            (0, 5_000, "SQLite em modo WAL garante durabilidade local e leituras concorrentes."),
+            (5_000, 10_000, "O worker processa jobs em fila com checkpoint por etapa."),
+        ],
+    )
+    col_repo = CollectionRepository(db)
+    col = col_repo.create_collection("Pesquisa Arquitetura")
+    col_repo.attach_sources(col["id"], [source_id])
+
+    # Sessão 1: pergunta respondida com citações
+    r_q1 = client.post(
+        "/v1/qa",
+        headers=headers,
+        json={
+            "question": "Como o SQLite WAL ajuda na durabilidade?",
+            "scope_source_ids": [source_id],
+        },
+    )
+    assert r_q1.status_code == 200
+    s1_id = r_q1.json()["session_id"]
+    assert r_q1.json()["status"] == "answered"
+
+    # Segundo turno na mesma sessão (insufficient_evidence)
+    r_q2 = client.post(
+        "/v1/qa",
+        headers=headers,
+        json={
+            "question": "Qual o preço do foguete lunar em Marte?",
+            "session_id": s1_id,
+            "collection_id": col["id"],
+        },
+    )
+    assert r_q2.status_code == 200
+    assert r_q2.json()["session_id"] == s1_id
+    assert r_q2.json()["status"] == "insufficient_evidence"
+
+    # Sessão 2: mais recente
+    r_q3 = client.post(
+        "/v1/qa",
+        headers=headers,
+        json={"question": "O que o worker faz com checkpoint?", "scope_source_ids": [source_id]},
+    )
+    assert r_q3.status_code == 200
+    s2_id = r_q3.json()["session_id"]
+    assert s2_id != s1_id
+
+    # Lista ordenada por updated_at DESC + paginação
+    r_list = client.get("/v1/qa/sessions?limit=1&offset=0", headers=headers)
+    assert r_list.status_code == 200
+    list_body = r_list.json()
+    assert list_body["total"] == 2
+    assert list_body["has_more"] is True
+    assert len(list_body["items"]) == 1
+    assert list_body["items"][0]["id"] == s2_id
+    assert "worker" in list_body["items"][0]["title"].lower()
+    assert list_body["items"][0]["message_count"] == 2
+    assert list_body["items"][0]["turn_count"] == 1
+
+    # Detalhe da sessão 1: mensagens cronológicas, status e scope com collection_id persistido
+    r_detail = client.get(f"/v1/qa/sessions/{s1_id}", headers=headers)
+    assert r_detail.status_code == 200
+    detail = r_detail.json()
+    assert detail["id"] == s1_id
+    assert detail["message_count"] == 4
+    assert detail["turn_count"] == 2
+    assert detail["scope"]["collection_id"] == col["id"]
+    roles = [m["role"] for m in detail["messages"]]
+    assert roles == ["user", "assistant", "user", "assistant"]
+    assert detail["messages"][1]["status"] == "answered"
+    assert len(detail["messages"][1]["references"]) >= 1
+    assert detail["messages"][3]["status"] == "insufficient_evidence"
+    assert detail["messages"][3]["references"] == []
+
+    # 404 para ID inexistente
+    assert client.get("/v1/qa/sessions/nao-existe", headers=headers).status_code == 404
+    assert client.delete("/v1/qa/sessions/nao-existe", headers=headers).status_code == 404
+
+    # DELETE remove sessão e cascata remove qna_messages
+    r_del = client.delete(f"/v1/qa/sessions/{s1_id}", headers=headers)
+    assert r_del.status_code == 200
+    assert r_del.json() == {"id": s1_id, "deleted": True}
+    with db.connect() as conn:
+        leftover = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM qna_messages WHERE session_id = ?",
+            (s1_id,),
+        ).fetchone()
+    assert leftover is not None and int(leftover["cnt"]) == 0
+    assert client.get(f"/v1/qa/sessions/{s1_id}", headers=headers).status_code == 404
+
+
+def test_export_includes_manual_highlights_and_notes_across_formats_and_sanitizes(
+    tmp_path: Path,
+) -> None:
+    """S3: destaques manuais e notas pessoais em MD (4 presets), TXT, JSON, toggles e AC-12."""
+    from packages.storage.repositories import HighlightRepository, NoteRepository
+
+    db = Database(tmp_path / "destilador.sqlite")
+    db.migrate()
+    exports_dir = tmp_path / "exports"
+    client = _make_client(db, exports_dir)
+    headers = _auth_headers()
+
+    source_id, _tr_id, seg_ids = _seed_source(
+        db,
+        title="Pesquisa PKM",
+        language="pt-BR",
+        method="human_caption",
+        segments=[
+            (
+                1_000,
+                6_000,
+                "Trecho destacado <script>alert(1)</script> com [link](javascript:evil()).",
+            ),
+            (6_000, 12_000, "Segundo trecho relevante sem nota adicional."),
+        ],
+        insight=("Insight automático", "Resumo do insight.", 0),
+    )
+
+    hl_repo = HighlightRepository(db)
+    hl_repo.create_highlight(
+        source_id=source_id,
+        segment_id=seg_ids[0],
+        quote="Trecho destacado <script>alert(1)</script> com [link](javascript:evil()).",
+        note="Nota do destaque com <img src=x> e\nsegunda linha",
+    )
+    hl_repo.create_highlight(
+        source_id=source_id,
+        segment_id=seg_ids[1],
+        quote="Segundo trecho relevante sem nota adicional.",
+        note=None,
+    )
+
+    note_repo = NoteRepository(db)
+    note_repo.create_note(
+        source_id=source_id,
+        note="Minha nota pessoal com [xss](javascript:alert(2)) e <b>html</b>.",
+    )
+
+    # 1) Os 4 presets Markdown incluem destaques e notas por padrão com sanitização AC-12
+    for preset in ("default", "obsidian", "logseq", "minimal"):
+        resp = client.post(
+            "/v1/exports",
+            headers=headers,
+            json={"source_id": source_id, "format": "md", "markdown_preset": preset},
+        )
+        assert resp.status_code == 201, resp.text
+        meta = resp.json()
+        assert meta["include_highlights"] is True
+        assert meta["include_notes"] is True
+        dl = client.get(f"/v1/exports/{meta['export_id']}/download", headers=headers)
+        assert dl.status_code == 200
+        body = dl.content.decode("utf-8")
+        assert "Trecho destacado" in body
+        assert "Nota do destaque" in body
+        assert "Minha nota pessoal" in body
+        assert "<script>" not in body
+        assert "<img " not in body
+        assert "](javascript:" not in body
+        if preset == "obsidian":
+            assert "> [!quote]" in body
+            assert "> [!note]" in body
+
+    # 2) Toggle include_highlights=False e include_notes=False omite ambos
+    resp_off = client.post(
+        "/v1/exports",
+        headers=headers,
+        json={
+            "source_id": source_id,
+            "format": "md",
+            "markdown_preset": "obsidian",
+            "include_highlights": False,
+            "include_notes": False,
+        },
+    )
+    assert resp_off.status_code == 201
+    assert resp_off.json()["include_highlights"] is False
+    assert resp_off.json()["include_notes"] is False
+    body_off = client.get(
+        f"/v1/exports/{resp_off.json()['export_id']}/download", headers=headers
+    ).content.decode("utf-8")
+    assert "## Highlights" not in body_off
+    assert "## Notes" not in body_off
+    assert "Minha nota pessoal" not in body_off
+
+    # 3) TXT e JSON respeitam include_timestamps=False
+    resp_txt = client.post(
+        "/v1/exports",
+        headers=headers,
+        json={"source_id": source_id, "format": "txt", "include_timestamps": False},
+    )
+    assert resp_txt.status_code == 201
+    txt_body = client.get(
+        f"/v1/exports/{resp_txt.json()['export_id']}/download", headers=headers
+    ).content.decode("utf-8")
+    assert "DESTAQUES" in txt_body
+    assert "NOTAS PESSOAIS" in txt_body
+    assert "00:01" not in txt_body
+
+    resp_json = client.post(
+        "/v1/exports",
+        headers=headers,
+        json={"source_id": source_id, "format": "json", "include_timestamps": False},
+    )
+    assert resp_json.status_code == 201
+    json_payload = json.loads(
+        client.get(
+            f"/v1/exports/{resp_json.json()['export_id']}/download", headers=headers
+        ).content.decode("utf-8")
+    )
+    assert json_payload["include_highlights"] is True
+    assert json_payload["include_notes"] is True
+    src_entry = json_payload["sources"][0]
+    assert len(src_entry["highlights"]) == 2
+    assert len(src_entry["notes"]) == 1
+    assert "start_ms" not in src_entry["highlights"][0]
+    assert "formatted_range" not in src_entry["highlights"][0]
+
+    # 4) SRT permanece apenas legendas
+    resp_srt = client.post(
+        "/v1/exports",
+        headers=headers,
+        json={"source_id": source_id, "format": "srt"},
+    )
+    assert resp_srt.status_code == 201
+    srt_body = client.get(
+        f"/v1/exports/{resp_srt.json()['export_id']}/download", headers=headers
+    ).content.decode("utf-8")
+    assert "Minha nota pessoal" not in srt_body
+    assert "-->" in srt_body
+
+    # 5) Fonte sem highlights ou notas não gera placeholders vazios em Obsidian/Logseq/Minimal
+    empty_src_id, _, _ = _seed_source(
+        db,
+        title="Fonte Sem Anotacoes",
+        language="pt-BR",
+        method="human_caption",
+        segments=[(0, 3_000, "Apenas segmento.")],
+    )
+    for preset in ("obsidian", "logseq", "minimal"):
+        r_empty = client.post(
+            "/v1/exports",
+            headers=headers,
+            json={"source_id": empty_src_id, "format": "md", "markdown_preset": preset},
+        )
+        assert r_empty.status_code == 201
+        empty_body = client.get(
+            f"/v1/exports/{r_empty.json()['export_id']}/download", headers=headers
+        ).content.decode("utf-8")
+        assert "## Highlights" not in empty_body
+        assert "## Notes" not in empty_body

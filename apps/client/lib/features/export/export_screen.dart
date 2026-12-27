@@ -56,6 +56,8 @@ class _ExportScreenState extends State<ExportScreen> {
   // AC-12: transcrição integral vem desmarcada por padrão.
   bool _includeTranscript = false;
   bool _includeTimestamps = true;
+  bool _includeHighlights = true;
+  bool _includeNotes = true;
   bool _busy = false;
   String? _error;
   String? _saveStatus;
@@ -141,6 +143,8 @@ class _ExportScreenState extends State<ExportScreen> {
       includeTranscript: _includeTranscript,
       includeTimestamps: _includeTimestamps,
       includeInsights: true,
+      includeHighlights: _includeHighlights,
+      includeNotes: _includeNotes,
       markdownPreset: _format == 'md' ? _markdownPreset : null,
       includeFrontmatter: _format == 'md' ? _includeFrontmatter : null,
       filenamePattern: _format == 'md' ? _filenamePattern : 'export_id',
@@ -189,6 +193,17 @@ class _ExportScreenState extends State<ExportScreen> {
       _invalidatePreview();
     });
     unawaited(_persistExportPreferences());
+    if (hadPreview) {
+      unawaited(_generatePreview());
+    }
+  }
+
+  void _onExportOptionChanged(VoidCallback updateState) {
+    final hadPreview = _previewText != null;
+    setState(() {
+      updateState();
+      _invalidatePreview();
+    });
     if (hadPreview) {
       unawaited(_generatePreview());
     }
@@ -519,17 +534,72 @@ class _ExportScreenState extends State<ExportScreen> {
                         'Desmarcado por padrão para manter a exportação objetiva.',
                       ),
                     ),
-                    CheckboxListTile(
-                      contentPadding: EdgeInsets.zero,
-                      controlAffinity: ListTileControlAffinity.leading,
-                      value: _includeTimestamps,
-                      onChanged: _busy
-                          ? null
-                          : (val) => setState(() {
-                              _includeTimestamps = val ?? true;
-                              _invalidatePreview();
-                            }),
-                      title: const Text('Incluir timestamps'),
+                    LayoutBuilder(
+                      builder: (context, constraints) {
+                        final timestampsTile = CheckboxListTile(
+                          dense: true,
+                          visualDensity: VisualDensity.compact,
+                          contentPadding: EdgeInsets.zero,
+                          controlAffinity: ListTileControlAffinity.leading,
+                          value: _includeTimestamps,
+                          onChanged: _busy
+                              ? null
+                              : (val) => setState(() {
+                                  _includeTimestamps = val ?? true;
+                                  _invalidatePreview();
+                                }),
+                          title: const Text('Incluir timestamps'),
+                        );
+                        if (_format == 'srt') {
+                          return timestampsTile;
+                        }
+                        final highlightsTile = CheckboxListTile(
+                          key: const Key('export_include_highlights_checkbox'),
+                          dense: true,
+                          visualDensity: VisualDensity.compact,
+                          contentPadding: EdgeInsets.zero,
+                          controlAffinity: ListTileControlAffinity.leading,
+                          value: _includeHighlights,
+                          onChanged: _busy
+                              ? null
+                              : (val) => _onExportOptionChanged(() {
+                                  _includeHighlights = val ?? true;
+                                }),
+                          title: const Text('Incluir destaques manuais'),
+                        );
+                        final notesTile = CheckboxListTile(
+                          key: const Key('export_include_notes_checkbox'),
+                          dense: true,
+                          visualDensity: VisualDensity.compact,
+                          contentPadding: EdgeInsets.zero,
+                          controlAffinity: ListTileControlAffinity.leading,
+                          value: _includeNotes,
+                          onChanged: _busy
+                              ? null
+                              : (val) => _onExportOptionChanged(() {
+                                  _includeNotes = val ?? true;
+                                }),
+                          title: const Text('Incluir notas pessoais'),
+                        );
+                        if (constraints.maxWidth >= 600) {
+                          return Row(
+                            children: <Widget>[
+                              Expanded(child: timestampsTile),
+                              const SizedBox(width: DestiladorTokens.space2),
+                              Expanded(child: highlightsTile),
+                              const SizedBox(width: DestiladorTokens.space2),
+                              Expanded(child: notesTile),
+                            ],
+                          );
+                        }
+                        return Column(
+                          children: <Widget>[
+                            timestampsTile,
+                            highlightsTile,
+                            notesTile,
+                          ],
+                        );
+                      },
                     ),
                   ],
                 ),

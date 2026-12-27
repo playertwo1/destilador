@@ -502,3 +502,191 @@ def test_batch_distill_partial_failure_does_not_abort_valid_sources(tmp_path: Pa
     assert body["items"][0]["status"] == "queued"
     assert body["items"][1]["status"] == "error"
     assert body["items"][1]["error"]["code"] == ErrorCode.NOT_FOUND
+
+
+def test_worker_rss_retry_after_feed_prepend_uses_stable_child_keys_without_conflict(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    monkeypatch.setenv("DESTILADOR_LLM_PROVIDER", "mock")
+    feed_url = "https://podcast.example.com/shift-rss.xml"
+    fetch_state = {"feed_calls": 0, "ep1_failed_once": False}
+
+    def _build_feed(ep_numbers: list[int]) -> bytes:
+        items = []
+        for idx in ep_numbers:
+            items.append(
+                f"""
+                <item>
+                  <title>Episódio {idx}</title>
+                  <guid>ep-guid-{idx}</guid>
+                  <enclosure
+                    url="https://media.example.com/ep{idx}.srt"
+                    type="application/x-subrip"
+                    length="128"
+                  />
+                </item>
+                """
+            )
+        return (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            "<rss version='2.0'><channel><title>Feed Shift</title>"
+            + "".join(items)
+            + "</channel></rss>"
+        ).encode("utf-8")
+
+    def fake_fetch(url: str, max_bytes: int = 0) -> tuple[str, bytes, dict[str, str]]:
+        _ = max_bytes
+        if url == feed_url:
+            fetch_state["feed_calls"] += 1
+            if fetch_state["feed_calls"] == 1:
+                return url, _build_feed([1, 2, 3]), {"content-type": "application/rss+xml"}
+            # Novo episódio 99 é inserido no topo antes do retry, deslocando 1, 2, 3!
+            return url, _build_feed([99, 1, 2, 3]), {"content-type": "application/rss+xml"}
+        if url == "https://media.example.com/ep1.srt" and not fetch_state["ep1_failed_once"]:
+            fetch_state["ep1_failed_once"] = True
+            raise DestiladorError(
+                ErrorCode.SERVICE_UNAVAILABLE,
+                "Falha transitória simulada ao baixar episódio 1.",
+                status_code=503,
+                retryable=True,
+            )
+        for idx in (99, 1, 2, 3):
+            if url == f"https://media.example.com/ep{idx}.srt":
+                return url, _make_srt(idx), {"content-type": "application/x-subrip"}
+        raise AssertionError(f"URL inesperada: {url}")
+
+    monkeypatch.setattr("services.worker.main.safe_fetch_with_redirects", fake_fetch)
+    monkeypatch.setattr(
+        "services.worker.main.parse_rss_enclosures",
+        lambda xml: __import__(
+            "packages.providers.url_rss", fromlist=["parse_rss_enclosures"]
+        ).parse_rss_enclosures(xml, resolver=_public_resolver),
+    )
+
+    client, db, _blobs = _build_batch_test_app(tmp_path)
+    src_res = client.post(
+        "/v1/sources",
+        headers=_headers(),
+        json={
+            "kind": "rss",
+            "url": feed_url,
+            "title": "Podcast Shift",
+            "language": "pt-BR",
+            "permission_confirmed": True,
+        },
+    )
+    assert src_res.status_code == 201
+    rss_source_id = src_res.json()["source_id"]
+
+    job_repo = JobRepository(db)
+    parent_job, _ = job_repo.enqueue_job(
+        source_id=rss_source_id,
+        kind="distill",
+        params={"lens_ids": ["technical"], "model_profile": "mock", "max_episodes": 3},
+        idempotency_key="rss-shift-parent-1",
+    )
+
+    engine = WorkerEngine(db=db, stage_handlers=build_stage_handlers(db, tmp_path))
+    processed_jobs: list[dict[str, Any]] = []
+    while True:
+        done = engine.run_once(worker_id="worker-rss-shift")
+        if done is None:
+            break
+        processed_jobs.append(done)
+
+    assert processed_jobs
+    assert processed_jobs[0]["id"] == parent_job["id"]
+    assert processed_jobs[0]["state"] == "succeeded"
+    assert all(j["state"] == "succeeded" for j in processed_jobs)
+
+    # Nenhuma fonte filha órfã (toda fonte criada tem ao menos 1 job)
+    with db.connect() as conn:
+        orphan_rows = conn.execute(
+            """
+            SELECT s.id
+            FROM sources s
+            LEFT JOIN jobs j ON j.source_id = s.id
+            WHERE s.deleted_at IS NULL AND j.id IS NULL
+            """
+        ).fetchall()
+    assert orphan_rows == []
+
+
+def test_worker_rss_retry_reuses_orphan_episode_source_without_job(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    monkeypatch.setenv("DESTILADOR_LLM_PROVIDER", "mock")
+    feed_url = "https://podcast.example.com/orphan-rss.xml"
+    rss_xml = _make_rss_xml(2)
+
+    def fake_fetch(url: str, max_bytes: int = 0) -> tuple[str, bytes, dict[str, str]]:
+        _ = max_bytes
+        if url == feed_url:
+            return url, rss_xml, {"content-type": "application/rss+xml"}
+        for idx in (1, 2):
+            if url == f"https://media.example.com/ep{idx}.srt":
+                return url, _make_srt(idx), {"content-type": "application/x-subrip"}
+        raise AssertionError(f"URL inesperada: {url}")
+
+    monkeypatch.setattr("services.worker.main.safe_fetch_with_redirects", fake_fetch)
+    monkeypatch.setattr(
+        "services.worker.main.parse_rss_enclosures",
+        lambda xml: __import__(
+            "packages.providers.url_rss", fromlist=["parse_rss_enclosures"]
+        ).parse_rss_enclosures(xml, resolver=_public_resolver),
+    )
+
+    client, db, _blobs = _build_batch_test_app(tmp_path)
+    src_res = client.post(
+        "/v1/sources",
+        headers=_headers(),
+        json={
+            "kind": "rss",
+            "url": feed_url,
+            "title": "Podcast Órfão",
+            "language": "pt-BR",
+            "permission_confirmed": True,
+        },
+    )
+    assert src_res.status_code == 201
+    rss_source_id = src_res.json()["source_id"]
+
+    # Pré-insere a fonte do episódio 2 SEM job (simulando crash parcial anterior)
+    orphan_ep2_id = "orphan-ep2-source-id"
+    with db.connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO sources (
+                id, kind, canonical_url, external_id, title, duration_ms,
+                language, permission_basis, created_at, deleted_at
+            )
+            VALUES (
+                ?, 'url', ?, ?, 'Episódio 2', NULL, 'pt-BR',
+                'user_confirmed', '2026-01-01T00:00:00Z', NULL
+            )
+            """,
+            (orphan_ep2_id, "https://media.example.com/ep2.srt", "ep-guid-2"),
+        )
+
+    job_repo = JobRepository(db)
+    parent_job, _ = job_repo.enqueue_job(
+        source_id=rss_source_id,
+        kind="distill",
+        params={"lens_ids": ["technical"], "model_profile": "mock", "max_episodes": 2},
+        idempotency_key="rss-orphan-parent-1",
+    )
+
+    engine = WorkerEngine(db=db, stage_handlers=build_stage_handlers(db, tmp_path))
+    processed_jobs: list[dict[str, Any]] = []
+    while True:
+        done = engine.run_once(worker_id="worker-rss-orphan")
+        if done is None:
+            break
+        processed_jobs.append(done)
+
+    assert len(processed_jobs) == 2
+    assert processed_jobs[0]["id"] == parent_job["id"]
+    assert processed_jobs[1]["source_id"] == orphan_ep2_id
+    assert all(j["state"] == "succeeded" for j in processed_jobs)

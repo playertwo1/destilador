@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -5,7 +7,9 @@ import '../../core/api_client.dart';
 import '../../core/api_client_pr08.dart';
 import '../../core/models.dart';
 import '../../core/models_pr08.dart';
+import '../../core/session_store.dart';
 import '../../core/theme.dart';
+import '../../shared/destructive_confirm_dialog.dart';
 import '../../shared/inline_error_banner.dart';
 
 class _QaTurn {
@@ -22,10 +26,12 @@ class QaScreen extends StatefulWidget {
     required this.apiClient,
     required this.readingApi,
     required this.onOpenReference,
+    this.stateStore,
   });
 
   final DestiladorApiClient apiClient;
   final DestiladorReadingApi readingApi;
+  final ClientStateStore? stateStore;
   final void Function(
     String sourceId,
     String sourceTitle,
@@ -51,7 +57,10 @@ class _QaScreenState extends State<QaScreen> {
   Set<String> _selectedTagIds = <String>{};
   final List<_QaTurn> _history = <_QaTurn>[];
 
+  List<QaSessionSummary> _sessions = const <QaSessionSummary>[];
   String? _sessionId;
+  String? _sessionTitle;
+  bool _loadingSessions = false;
   bool _loadingSources = true;
   String? _sourcesError;
   bool _sending = false;
@@ -61,7 +70,12 @@ class _QaScreenState extends State<QaScreen> {
   @override
   void initState() {
     super.initState();
-    _loadSources();
+    unawaited(_initialize());
+  }
+
+  Future<void> _initialize() async {
+    await _loadSources();
+    await _loadSessionsAndResume();
   }
 
   @override
@@ -120,6 +134,294 @@ class _QaScreenState extends State<QaScreen> {
         _sourcesError = 'Não foi possível carregar o escopo de fontes: $e';
         _loadingSources = false;
       });
+    }
+  }
+
+  void _applyRestoredScope(QaSessionScope scope) {
+    final validSourceIds = _sources.map((s) => s.id).toSet();
+    final validCollectionIds = _collections.map((c) => c.id).toSet();
+    final validTagIds = _tags.map((t) => t.id).toSet();
+
+    final restoredCollection =
+        scope.collectionId != null &&
+            (validCollectionIds.isEmpty ||
+                validCollectionIds.contains(scope.collectionId))
+        ? scope.collectionId
+        : null;
+    final restoredTags = scope.tagIds
+        .where((id) => validTagIds.isEmpty || validTagIds.contains(id))
+        .toSet();
+    final restoredSources = scope.sourceIds
+        .where((id) => validSourceIds.isEmpty || validSourceIds.contains(id))
+        .toSet();
+
+    if (restoredCollection != null) {
+      _selectedCollectionId = restoredCollection;
+      _selectedTagIds = <String>{};
+      _selectedSourceIds = <String>{};
+    } else if (restoredTags.isNotEmpty) {
+      _selectedCollectionId = null;
+      _selectedTagIds = restoredTags;
+      _selectedSourceIds = <String>{};
+    } else {
+      _selectedCollectionId = null;
+      _selectedTagIds = <String>{};
+      _selectedSourceIds = restoredSources;
+    }
+  }
+
+  List<_QaTurn> _hydrateTurns(QaSessionDetail detail) {
+    final turns = <_QaTurn>[];
+    String? pendingUserQuestion;
+    for (final msg in detail.messages) {
+      final role = msg.role.toLowerCase();
+      if (role == 'user') {
+        pendingUserQuestion = msg.content;
+      } else if (role == 'assistant') {
+        final question = pendingUserQuestion ?? '';
+        pendingUserQuestion = null;
+        final status = msg.citations.isEmpty
+            ? 'insufficient_evidence'
+            : 'answered';
+        turns.add(
+          _QaTurn(
+            question: question,
+            response: QaResponse(
+              sessionId: detail.sessionId,
+              messageId: msg.id,
+              status: status,
+              answer: msg.content,
+              references: msg.citations,
+              searchMode: 'lexical',
+            ),
+          ),
+        );
+      }
+    }
+    return turns;
+  }
+
+  Future<void> _loadSessionsAndResume() async {
+    if (mounted) {
+      setState(() => _loadingSessions = true);
+    }
+    try {
+      final sessions = await widget.readingApi.listQaSessions(limit: 50);
+      if (!mounted) return;
+      final savedId = await widget.stateStore?.loadQaSessionId();
+      if (!mounted) return;
+
+      String? targetId;
+      if (savedId != null && sessions.any((s) => s.sessionId == savedId)) {
+        targetId = savedId;
+      } else if (sessions.isNotEmpty) {
+        targetId = sessions.first.sessionId;
+      }
+
+      setState(() {
+        _sessions = sessions;
+      });
+
+      if (targetId != null) {
+        await _selectSession(targetId, persist: targetId != savedId);
+      } else {
+        if (savedId != null) {
+          unawaited(widget.stateStore?.saveQaSessionId(null));
+        }
+        if (mounted) {
+          setState(() => _loadingSessions = false);
+        }
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _loadingSessions = false);
+    }
+  }
+
+  Future<void> _refreshSessionList() async {
+    try {
+      final sessions = await widget.readingApi.listQaSessions(limit: 50);
+      if (!mounted) return;
+      setState(() {
+        _sessions = sessions;
+        if (_sessionId != null) {
+          for (final s in sessions) {
+            if (s.sessionId == _sessionId) {
+              _sessionTitle = s.title;
+              break;
+            }
+          }
+        }
+      });
+    } catch (_) {
+      // Atualização em segundo plano não bloqueia a conversa atual.
+    }
+  }
+
+  Future<void> _selectSession(String sessionId, {bool persist = true}) async {
+    if (mounted) {
+      setState(() {
+        _loadingSessions = true;
+        _error = null;
+      });
+    }
+    try {
+      final detail = await widget.readingApi.getQaSession(sessionId);
+      if (!mounted) return;
+      final hydrated = _hydrateTurns(detail);
+      setState(() {
+        _sessionId = detail.sessionId;
+        _sessionTitle = detail.title;
+        _history
+          ..clear()
+          ..addAll(hydrated);
+        _applyRestoredScope(detail.scope);
+        _loadingSessions = false;
+      });
+      if (persist) {
+        unawaited(widget.stateStore?.saveQaSessionId(detail.sessionId));
+      }
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = e.message;
+        _loadingSessions = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = 'Não foi possível carregar a sessão: $e';
+        _loadingSessions = false;
+      });
+    }
+  }
+
+  void _startNewSession() {
+    setState(() {
+      _sessionId = null;
+      _sessionTitle = null;
+      _history.clear();
+      _error = null;
+      _pendingQuestion = null;
+    });
+    unawaited(widget.stateStore?.saveQaSessionId(null));
+  }
+
+  Future<void> _deleteCurrentSession() async {
+    final currentId = _sessionId;
+    if (currentId == null) return;
+
+    final confirmed = await showDestructiveConfirmDialog(
+      context,
+      title: 'Excluir conversa?',
+      itemLabel: _sessionTitle ?? 'Conversa atual',
+      message: 'Todas as perguntas e respostas desta sessão de Q&A serão removidas permanentemente.',
+      confirmLabel: 'Excluir',
+    );
+    if (!confirmed || !mounted) return;
+
+    setState(() {
+      _loadingSessions = true;
+      _error = null;
+    });
+    try {
+      await widget.readingApi.deleteQaSession(currentId);
+      if (!mounted) return;
+      final remaining = await widget.readingApi.listQaSessions(limit: 50);
+      if (!mounted) return;
+      setState(() {
+        _sessions = remaining;
+      });
+      if (remaining.isNotEmpty) {
+        await _selectSession(remaining.first.sessionId);
+      } else {
+        setState(() {
+          _sessionId = null;
+          _sessionTitle = null;
+          _history.clear();
+          _loadingSessions = false;
+        });
+        unawaited(widget.stateStore?.saveQaSessionId(null));
+      }
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = e.message;
+        _loadingSessions = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = 'Não foi possível excluir a conversa: $e';
+        _loadingSessions = false;
+      });
+    }
+  }
+
+  Future<void> _openSessionSwitcher() async {
+    await _refreshSessionList();
+    if (!mounted) return;
+
+    final picked = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        key: const Key('qa_session_picker_dialog'),
+        title: const Text('Conversas salvas'),
+        content: SizedBox(
+          width: 380,
+          child: _sessions.isEmpty
+              ? const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 12),
+                  child: Text('Nenhuma conversa salva ainda.'),
+                )
+              : SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: _sessions.map((session) {
+                      final isActive = session.sessionId == _sessionId;
+                      final turns = session.turnCount;
+                      final turnsLabel = turns == 1
+                          ? '1 turno'
+                          : '$turns turnos';
+                      return ListTile(
+                        key: Key('qa_session_item_${session.sessionId}'),
+                        selected: isActive,
+                        leading: Icon(
+                          isActive
+                              ? Icons.chat_bubble
+                              : Icons.chat_bubble_outline,
+                          size: 18,
+                        ),
+                        title: Text(
+                          session.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        subtitle: Text(turnsLabel),
+                        trailing: isActive
+                            ? const Icon(
+                                Icons.check,
+                                size: 18,
+                                color: DestiladorColors.action,
+                              )
+                            : null,
+                        onTap: () =>
+                            Navigator.of(dialogContext).pop(session.sessionId),
+                      );
+                    }).toList(),
+                  ),
+                ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Fechar'),
+          ),
+        ],
+      ),
+    );
+    if (picked != null && picked.isNotEmpty && mounted) {
+      await _selectSession(picked);
     }
   }
 
@@ -372,11 +674,18 @@ class _QaScreenState extends State<QaScreen> {
       if (!mounted) return;
       setState(() {
         _sessionId = res.sessionId.isNotEmpty ? res.sessionId : _sessionId;
+        _sessionTitle ??= question.length > 60
+            ? '${question.substring(0, 57)}...'
+            : question;
         _history.add(_QaTurn(question: question, response: res));
         _questionController.clear();
         _pendingQuestion = null;
         _sending = false;
       });
+      if (_sessionId != null) {
+        unawaited(widget.stateStore?.saveQaSessionId(_sessionId));
+        unawaited(_refreshSessionList());
+      }
       _scrollToBottom();
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -438,6 +747,90 @@ class _QaScreenState extends State<QaScreen> {
             children: [
               Text('Consulta citada', style: textTheme.headlineMedium),
               const SizedBox(height: DestiladorTokens.space3),
+              // Barra de sessões persistidas (trocar / nova / excluir)
+              Container(
+                key: const Key('qa_session_bar'),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: DestiladorTokens.space3,
+                  vertical: DestiladorTokens.space2,
+                ),
+                decoration: BoxDecoration(
+                  color: DestiladorColors.surface,
+                  borderRadius: BorderRadius.circular(
+                    DestiladorTokens.radiusSm,
+                  ),
+                  border: Border.all(color: DestiladorColors.border),
+                ),
+                child: Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: DestiladorTokens.space2,
+                  runSpacing: DestiladorTokens.space2,
+                  children: [
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          Icons.history,
+                          size: 18,
+                          color: DestiladorColors.textSecondary,
+                        ),
+                        const SizedBox(width: DestiladorTokens.space2),
+                        Flexible(
+                          child: Text(
+                            _sessionTitle ?? 'Nova conversa',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: textTheme.labelLarge,
+                          ),
+                        ),
+                        if (_loadingSessions) ...[
+                          const SizedBox(width: DestiladorTokens.space2),
+                          const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                        ],
+                      ],
+                    ),
+                    Wrap(
+                      spacing: DestiladorTokens.space2,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        OutlinedButton.icon(
+                          key: const Key('qa_session_switcher_button'),
+                          onPressed: _sending ? null : _openSessionSwitcher,
+                          icon: const Icon(Icons.forum_outlined, size: 16),
+                          label: Text(
+                            _sessions.isEmpty
+                                ? 'Sessões'
+                                : 'Sessões (${_sessions.length})',
+                          ),
+                        ),
+                        OutlinedButton.icon(
+                          key: const Key('qa_new_session_button'),
+                          onPressed: _sending ? null : _startNewSession,
+                          icon: const Icon(Icons.add, size: 16),
+                          label: const Text('Nova conversa'),
+                        ),
+                        if (_sessionId != null)
+                          IconButton(
+                            key: const Key('qa_delete_session_button'),
+                            tooltip: 'Excluir conversa',
+                            onPressed: _sending ? null : _deleteCurrentSession,
+                            icon: const Icon(
+                              Icons.delete_outline,
+                              size: 18,
+                              color: DestiladorColors.danger,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: DestiladorTokens.space2),
               // Seletor de escopo sempre visível
               Container(
                 key: const Key('qa_scope_bar'),
