@@ -789,7 +789,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.textContaining('482913'), findsOneWidget);
 
-        // Revogar sessão
+        // Revogar sessão (com diálogo de confirmação)
         await tester.ensureVisible(
           find.byKey(const Key('settings_revoke_session_sess-mobile-1')),
         );
@@ -797,6 +797,8 @@ void main() {
         await tester.tap(
           find.byKey(const Key('settings_revoke_session_sess-mobile-1')),
         );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('destructive_confirm_accept')));
         await tester.pumpAndSettle();
         expect(readingApi.lastRevokedSessionId, 'sess-mobile-1');
         expect(find.text('Pixel 9 Pro'), findsNothing);

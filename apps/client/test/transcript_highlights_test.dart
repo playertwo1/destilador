@@ -342,8 +342,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('00:15'), findsWidgets);
 
-      // Remove highlight from seg-2
+      // Remove highlight from seg-2 (with confirmation dialog)
       await tester.tap(find.byKey(const Key('highlight-toggle-seg-2')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('destructive_confirm_accept')));
       await tester.pumpAndSettle();
       expect(api.highlights, hasLength(1));
       expect(find.byKey(const Key('highlight-chip-hl-1')), findsNothing);
