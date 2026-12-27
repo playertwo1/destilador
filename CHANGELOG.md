@@ -6,11 +6,16 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e
 
 ## [Unreleased]
 
-### Candidato a revisão humana — `0.1.0-alpha.1` (PR-10 / F4)
+## [0.1.0-alpha.1] - 2026-12-27 (pré-lançamento)
 
-> **Estado:** candidato técnico interno na branch `feat/pr-10-decisao` (base `42ec282`; `main` permanece intocada em `e83681a`). **NÃO publicado, NÃO mesclado e NÃO assinado para produção.** Depende de revisão humana obrigatória (`AGENTS.md` / §16), execução do piloto fechado (§17) e decisão de licença/marca/assinatura (`DECISOES.md` F4).
+> Publicação autorizada pelo responsável em 2026-12-27. Seguem em aberto o piloto fechado (§17) e as decisões de marca e licença (`DECISOES.md` F4).
 
-## [0.1.0-alpha.1] - 2026-12-25 (candidato a revisão humana)
+### Added (consolidado após o PR-10)
+
+- Presets de exportação PKM, destaques na transcrição, tags, coleções e importação em lote (#6, #4).
+- Sessões de perguntas e respostas, exportação de destaques e notas, consentimento por provedor e restauração segura do SQLite (#9).
+- Migrações `0005` a `0009`: índices, embeddings binários, checkpoints de ASR e vínculo de exportações (#7).
+- Confirmação antes de ações destrutivas e estados de erro com nova tentativa no cliente (#8).
 
 ### Added
 
