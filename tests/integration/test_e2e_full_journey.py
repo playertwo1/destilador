@@ -55,8 +55,7 @@ def test_e2e_full_journey_ac01_to_ac19(tmp_path: Path, monkeypatch: Any) -> None
                 start_ms=4_500,
                 end_ms=9_500,
                 text=(
-                    "Validar schema antes de persistir dados e reutilizar "
-                    "transcrição sem novo ASR."
+                    "Validar schema antes de persistir dados e reutilizar transcrição sem novo ASR."
                 ),
             ),
         ]

@@ -9,13 +9,13 @@ import '../../core/theme.dart';
 /// Opções de filtro de lente na Tela 07 — Busca (fallback quando `apiClient` não é fornecido).
 const List<({String value, String label})> _defaultSearchLensOptions =
     <({String value, String label})>[
-  (value: '', label: 'Todas'),
-  (value: 'technical', label: 'Técnica'),
-  (value: 'practical', label: 'Prática'),
-  (value: 'knowledge', label: 'Conhecimento'),
-  (value: 'critical', label: 'Crítica'),
-  (value: 'opportunity', label: 'Oportunidades'),
-];
+      (value: '', label: 'Todas'),
+      (value: 'technical', label: 'Técnica'),
+      (value: 'practical', label: 'Prática'),
+      (value: 'knowledge', label: 'Conhecimento'),
+      (value: 'critical', label: 'Crítica'),
+      (value: 'opportunity', label: 'Oportunidades'),
+    ];
 
 /// Tela 07 — Busca textual (FTS5) e híbrida com fallback explícito (`design.md` e §6).
 class SearchScreen extends StatefulWidget {
@@ -36,7 +36,8 @@ class SearchScreen extends StatefulWidget {
     String? segmentId,
     int startMs,
     int endMs,
-  ) onOpenHit;
+  )
+  onOpenHit;
 
   @override
   State<SearchScreen> createState() => _SearchScreenState();
@@ -46,8 +47,12 @@ class _SearchScreenState extends State<SearchScreen> {
   late final TextEditingController _queryController;
 
   List<({String value, String label})> _lensOptions = _defaultSearchLensOptions;
+  List<CollectionItem> _collections = const <CollectionItem>[];
+  List<TagItem> _tags = const <TagItem>[];
   String _selectedLanguage = '';
   String _selectedLens = '';
+  String _selectedCollectionId = '';
+  String _selectedTagId = '';
   bool _loading = false;
   bool _hasSearched = false;
   String? _error;
@@ -59,6 +64,7 @@ class _SearchScreenState extends State<SearchScreen> {
     _queryController = TextEditingController(text: widget.initialQuery ?? '');
     if (widget.apiClient != null) {
       _loadLenses();
+      _loadGroups();
     }
     if (_queryController.text.trim().isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -66,6 +72,25 @@ class _SearchScreenState extends State<SearchScreen> {
           _runSearch();
         }
       });
+    }
+  }
+
+  Future<void> _loadGroups() async {
+    final client = widget.apiClient;
+    if (client is! DestiladorCollectionsApi) return;
+    final groupsApi = client as DestiladorCollectionsApi;
+    try {
+      final results = await Future.wait<Object>(<Future<Object>>[
+        groupsApi.listCollections(),
+        groupsApi.listTags(),
+      ]);
+      if (!mounted) return;
+      setState(() {
+        _collections = results[0] as List<CollectionItem>;
+        _tags = results[1] as List<TagItem>;
+      });
+    } catch (_) {
+      // Coleções e tags são opcionais na busca.
     }
   }
 
@@ -80,10 +105,7 @@ class _SearchScreenState extends State<SearchScreen> {
         ...lenses
             .where((l) => l.enabled && l.id.isNotEmpty)
             .map(
-              (l) => (
-                value: l.id,
-                label: l.title.isNotEmpty ? l.title : l.key,
-              ),
+              (l) => (value: l.id, label: l.title.isNotEmpty ? l.title : l.key),
             ),
       ];
       if (loaded.length > 1) {
@@ -103,13 +125,16 @@ class _SearchScreenState extends State<SearchScreen> {
   bool get _hasActiveFilters =>
       _queryController.text.trim().isNotEmpty ||
       _selectedLanguage.isNotEmpty ||
-      _selectedLens.isNotEmpty;
+      _selectedLens.isNotEmpty ||
+      _selectedCollectionId.isNotEmpty ||
+      _selectedTagId.isNotEmpty;
 
   Future<void> _runSearch() async {
     final query = _queryController.text.trim();
     if (query.isEmpty) {
       setState(() {
-        _error = 'Digite um termo ou símbolo (ex.: C++, pytest -q) para buscar.';
+        _error =
+            'Digite um termo ou símbolo (ex.: C++, pytest -q) para buscar.';
       });
       return;
     }
@@ -123,6 +148,10 @@ class _SearchScreenState extends State<SearchScreen> {
     try {
       final res = await widget.readingApi.searchLibrary(
         query: query,
+        collectionId: _selectedCollectionId.isEmpty
+            ? null
+            : _selectedCollectionId,
+        tagIds: _selectedTagId.isEmpty ? null : <String>[_selectedTagId],
         language: _selectedLanguage.isEmpty ? null : _selectedLanguage,
         lensId: _selectedLens.isEmpty ? null : _selectedLens,
       );
@@ -151,10 +180,28 @@ class _SearchScreenState extends State<SearchScreen> {
       _queryController.clear();
       _selectedLanguage = '';
       _selectedLens = '';
+      _selectedCollectionId = '';
+      _selectedTagId = '';
       _response = null;
       _error = null;
       _hasSearched = false;
     });
+  }
+
+  String _collectionLabel() {
+    if (_selectedCollectionId.isEmpty) return 'Coleção: Todas';
+    for (final c in _collections) {
+      if (c.id == _selectedCollectionId) return 'Coleção: ${c.name}';
+    }
+    return 'Coleção: Selecionada';
+  }
+
+  String _tagLabel() {
+    if (_selectedTagId.isEmpty) return 'Tag: Todas';
+    for (final t in _tags) {
+      if (t.id == _selectedTagId) return 'Tag: #${t.name}';
+    }
+    return 'Tag: Selecionada';
   }
 
   String _searchModeLabel(String mode) {
@@ -231,6 +278,48 @@ class _SearchScreenState extends State<SearchScreen> {
           runSpacing: DestiladorTokens.space2,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
+            if (_collections.isNotEmpty || _selectedCollectionId.isNotEmpty)
+              _SearchFilterMenu(
+                key: const Key('search_filter_collection'),
+                label: _collectionLabel(),
+                selected: _selectedCollectionId.isNotEmpty,
+                items: <PopupMenuEntry<String>>[
+                  const PopupMenuItem(value: '', child: Text('Todas')),
+                  ..._collections.map(
+                    (col) => PopupMenuItem<String>(
+                      value: col.id,
+                      child: Text(col.name),
+                    ),
+                  ),
+                ],
+                onSelected: (val) {
+                  setState(() => _selectedCollectionId = val);
+                  if (_queryController.text.trim().isNotEmpty) {
+                    _runSearch();
+                  }
+                },
+              ),
+            if (_tags.isNotEmpty || _selectedTagId.isNotEmpty)
+              _SearchFilterMenu(
+                key: const Key('search_filter_tag'),
+                label: _tagLabel(),
+                selected: _selectedTagId.isNotEmpty,
+                items: <PopupMenuEntry<String>>[
+                  const PopupMenuItem(value: '', child: Text('Todas')),
+                  ..._tags.map(
+                    (tag) => PopupMenuItem<String>(
+                      value: tag.id,
+                      child: Text('#${tag.name}'),
+                    ),
+                  ),
+                ],
+                onSelected: (val) {
+                  setState(() => _selectedTagId = val);
+                  if (_queryController.text.trim().isNotEmpty) {
+                    _runSearch();
+                  }
+                },
+              ),
             _SearchFilterMenu(
               key: const Key('search_filter_language'),
               label: _selectedLanguage.isEmpty
@@ -277,6 +366,15 @@ class _SearchScreenState extends State<SearchScreen> {
               icon: const Icon(Icons.search),
               label: const Text('Buscar'),
             ),
+            if (_selectedCollectionId.isNotEmpty ||
+                _selectedTagId.isNotEmpty ||
+                _selectedLanguage.isNotEmpty ||
+                _selectedLens.isNotEmpty)
+              TextButton(
+                key: const Key('search_clear_filters_row_button'),
+                onPressed: _clearFilters,
+                child: const Text('Limpar filtros'),
+              ),
           ],
         ),
         if (_response != null && searchMode != null) ...[
@@ -507,8 +605,9 @@ class _SearchModeBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final accent =
-        isFallback ? DestiladorColors.warning : DestiladorColors.action;
+    final accent = isFallback
+        ? DestiladorColors.warning
+        : DestiladorColors.action;
     final bg = isFallback ? const Color(0xFF2B2518) : const Color(0xFF1A2D21);
 
     return Container(
@@ -527,21 +626,21 @@ class _SearchModeBanner extends StatelessWidget {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Icon(
-                isFallback ? Icons.warning_amber_rounded : Icons.check_circle_outline,
+                isFallback
+                    ? Icons.warning_amber_rounded
+                    : Icons.check_circle_outline,
                 size: 18,
                 color: accent,
               ),
               Text(
                 label,
-                style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                      color: accent,
-                    ),
+                style: Theme.of(context).textTheme.labelLarge
+                    ?.copyWith(color: accent),
               ),
               Text(
                 '($total)',
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      fontFeatures: DestiladorTokens.tabularFigures,
-                    ),
+                style: Theme.of(context).textTheme.bodySmall
+                    ?.copyWith(fontFeatures: DestiladorTokens.tabularFigures),
               ),
             ],
           ),
@@ -615,10 +714,26 @@ class _SearchHitCard extends StatelessWidget {
                       ),
                     ),
                   ),
-                  Text(
-                    hit.sourceTitle,
-                    style: textTheme.titleMedium,
-                  ),
+                  if (hit.entityType == 'highlight')
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF332D1E),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: DestiladorColors.warning),
+                      ),
+                      child: Text(
+                        'Destaque',
+                        style: textTheme.labelSmall?.copyWith(
+                          color: DestiladorColors.warning,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  Text(hit.sourceTitle, style: textTheme.titleMedium),
                 ],
               ),
               if (hit.text.isNotEmpty &&
@@ -649,10 +764,7 @@ class _SearchHitCard extends StatelessWidget {
                     style: textTheme.bodySmall,
                   ),
                   if (hit.lensKey != null && hit.lensKey!.isNotEmpty)
-                    Text(
-                      '• ${hit.lensKey}',
-                      style: textTheme.bodySmall,
-                    ),
+                    Text('• ${hit.lensKey}', style: textTheme.bodySmall),
                 ],
               ),
             ],

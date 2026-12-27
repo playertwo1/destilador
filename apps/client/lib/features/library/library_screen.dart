@@ -34,9 +34,13 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   List<SourceItem> _sources = const <SourceItem>[];
   List<LensItem> _lenses = const <LensItem>[];
+  List<CollectionItem> _collections = const <CollectionItem>[];
+  List<TagItem> _tags = const <TagItem>[];
   String _selectedLanguage = '';
   String _selectedStatus = '';
   String _selectedLens = '';
+  String _selectedCollectionId = '';
+  String _selectedTag = '';
   bool _loading = true;
   String? _connectionError;
   bool _isUnauthorized = false;
@@ -69,9 +73,33 @@ class _LibraryScreenState extends State<LibraryScreen> {
   Future<void> _loadInitial() async {
     await Future.wait(<Future<void>>[
       _loadLenses(),
+      _loadGroups(),
       _loadSources(),
       _verifyActiveJob(),
     ]);
+  }
+
+  DestiladorCollectionsApi? get _collectionsApi =>
+      widget.apiClient is DestiladorCollectionsApi
+      ? widget.apiClient as DestiladorCollectionsApi
+      : null;
+
+  Future<void> _loadGroups() async {
+    final groupsApi = _collectionsApi;
+    if (groupsApi == null) return;
+    try {
+      final results = await Future.wait<Object>(<Future<Object>>[
+        groupsApi.listCollections(),
+        groupsApi.listTags(),
+      ]);
+      if (!mounted) return;
+      setState(() {
+        _collections = results[0] as List<CollectionItem>;
+        _tags = results[1] as List<TagItem>;
+      });
+    } catch (_) {
+      // Coleções e tags são opcionais; não bloqueia a listagem principal.
+    }
   }
 
   Future<void> _verifyActiveJob() async {
@@ -86,7 +114,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
       final job = await widget.apiClient.getJob(jobId);
       if (!mounted) return;
       final stateLower = job.state.toLowerCase();
-      final terminalDone = stateLower == 'canceled' ||
+      final terminalDone =
+          stateLower == 'canceled' ||
           stateLower == 'failed' ||
           stateLower == 'succeeded';
       setState(() => _activeJobVisible = !terminalDone);
@@ -130,6 +159,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
         language: _selectedLanguage.isEmpty ? null : _selectedLanguage,
         status: _selectedStatus.isEmpty ? null : _selectedStatus,
         lens: _selectedLens.isEmpty ? null : _selectedLens,
+        collectionId: _selectedCollectionId.isEmpty
+            ? null
+            : _selectedCollectionId,
+        tag: _selectedTag.isEmpty ? null : _selectedTag,
       );
       if (!mounted) return;
       setState(() {
@@ -159,7 +192,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
       _searchController.text.trim().isNotEmpty ||
       _selectedLanguage.isNotEmpty ||
       _selectedStatus.isNotEmpty ||
-      _selectedLens.isNotEmpty;
+      _selectedLens.isNotEmpty ||
+      _selectedCollectionId.isNotEmpty ||
+      _selectedTag.isNotEmpty;
 
   void _clearFilters() {
     setState(() {
@@ -167,8 +202,75 @@ class _LibraryScreenState extends State<LibraryScreen> {
       _selectedLanguage = '';
       _selectedStatus = '';
       _selectedLens = '';
+      _selectedCollectionId = '';
+      _selectedTag = '';
     });
     _loadSources();
+  }
+
+  Future<void> _openOrganizeDialog(SourceItem source) async {
+    final groupsApi = _collectionsApi;
+    if (groupsApi == null) return;
+
+    await _loadGroups();
+    if (!mounted) return;
+
+    final initialCollectionIds = source.collections.map((c) => c.id).toSet();
+    final initialTagIds = source.tags.map((t) => t.id).toSet();
+    final selectedCollectionIds = Set<String>.from(initialCollectionIds);
+    final selectedTagIds = Set<String>.from(initialTagIds);
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => _OrganizeGroupsDialog(
+        sourceTitle: source.title,
+        groupsApi: groupsApi,
+        initialCollections: _collections,
+        initialTags: _tags,
+        selectedCollectionIds: selectedCollectionIds,
+        selectedTagIds: selectedTagIds,
+      ),
+    );
+
+    if (saved != true || !mounted) return;
+
+    try {
+      final toAttachCols = selectedCollectionIds.difference(
+        initialCollectionIds,
+      );
+      final toDetachCols = initialCollectionIds.difference(
+        selectedCollectionIds,
+      );
+      final toAttachTags = selectedTagIds.difference(initialTagIds);
+      final toDetachTags = initialTagIds.difference(selectedTagIds);
+
+      await Future.wait(<Future<void>>[
+        ...toAttachCols.map(
+          (cid) =>
+              groupsApi.attachSourcesToCollection(cid, <String>[source.id]),
+        ),
+        ...toDetachCols.map(
+          (cid) =>
+              groupsApi.detachSourcesFromCollection(cid, <String>[source.id]),
+        ),
+        ...toAttachTags.map(
+          (tid) => groupsApi.attachSourcesToTag(tid, <String>[source.id]),
+        ),
+        ...toDetachTags.map(
+          (tid) => groupsApi.detachSourcesFromTag(tid, <String>[source.id]),
+        ),
+      ]);
+      if (!mounted) return;
+      await Future.wait(<Future<void>>[_loadGroups(), _loadSources()]);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Coleções e tags atualizadas.')),
+      );
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Erro ao atualizar vínculos: ${e.message}')),
+      );
+    }
   }
 
   Future<void> _confirmAndDelete(SourceItem source) async {
@@ -180,10 +282,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              source.title,
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
+            Text(source.title, style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: DestiladorTokens.space3),
             const Text(
               'Esta ação oculta a fonte imediatamente, remove índices e '
@@ -224,9 +323,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() => _deletingId = null);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Erro ao excluir: ${e.message}')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Erro ao excluir: ${e.message}')));
     }
   }
 
@@ -338,7 +437,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
             selectedLanguage: _selectedLanguage,
             selectedStatus: _selectedStatus,
             selectedLens: _selectedLens,
+            selectedCollectionId: _selectedCollectionId,
+            selectedTag: _selectedTag,
             lenses: _lenses,
+            collections: _collections,
+            tags: _tags,
             onLanguageChanged: (val) {
               setState(() => _selectedLanguage = val);
               _loadSources();
@@ -349,6 +452,14 @@ class _LibraryScreenState extends State<LibraryScreen> {
             },
             onLensChanged: (val) {
               setState(() => _selectedLens = val);
+              _loadSources();
+            },
+            onCollectionChanged: (val) {
+              setState(() => _selectedCollectionId = val);
+              _loadSources();
+            },
+            onTagChanged: (val) {
+              setState(() => _selectedTag = val);
               _loadSources();
             },
             onClearFilters: _hasActiveFilters ? _clearFilters : null,
@@ -381,6 +492,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   statusColor: _statusColor(item.status),
                   isDeleting: _deletingId == item.id,
                   onTap: () => widget.onOpenSource(item),
+                  onOrganize: _collectionsApi != null
+                      ? () => _openOrganizeDialog(item)
+                      : null,
                   onDelete: () => _confirmAndDelete(item),
                 ),
               );
@@ -425,10 +539,7 @@ class _ActiveJobBanner extends StatelessWidget {
               ),
             ],
           ),
-          TextButton(
-            onPressed: onOpen,
-            child: const Text('Acompanhar'),
-          ),
+          TextButton(onPressed: onOpen, child: const Text('Acompanhar')),
         ],
       ),
     );
@@ -473,9 +584,8 @@ class _ConnectionBanner extends StatelessWidget {
                   isUnauthorized
                       ? 'Autenticação necessária'
                       : 'Sem conexão ao motor local',
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        color: DestiladorColors.danger,
-                      ),
+                  style: Theme.of(context).textTheme.titleMedium
+                      ?.copyWith(color: DestiladorColors.danger),
                 ),
               ),
             ],
@@ -487,7 +597,7 @@ class _ConnectionBanner extends StatelessWidget {
             spacing: DestiladorTokens.space2,
             runSpacing: DestiladorTokens.space2,
             children: [
-              if (isUnauthorized && onConnectOrPair != null)
+              if (onConnectOrPair != null)
                 FilledButton.icon(
                   key: const Key('library_pair_button'),
                   onPressed: onConnectOrPair,
@@ -513,21 +623,52 @@ class _FilterBar extends StatelessWidget {
     required this.selectedLanguage,
     required this.selectedStatus,
     required this.selectedLens,
+    required this.selectedCollectionId,
+    required this.selectedTag,
     required this.lenses,
+    required this.collections,
+    required this.tags,
     required this.onLanguageChanged,
     required this.onStatusChanged,
     required this.onLensChanged,
+    required this.onCollectionChanged,
+    required this.onTagChanged,
     this.onClearFilters,
   });
 
   final String selectedLanguage;
   final String selectedStatus;
   final String selectedLens;
+  final String selectedCollectionId;
+  final String selectedTag;
   final List<LensItem> lenses;
+  final List<CollectionItem> collections;
+  final List<TagItem> tags;
   final ValueChanged<String> onLanguageChanged;
   final ValueChanged<String> onStatusChanged;
   final ValueChanged<String> onLensChanged;
+  final ValueChanged<String> onCollectionChanged;
+  final ValueChanged<String> onTagChanged;
   final VoidCallback? onClearFilters;
+
+  String _collectionLabel() {
+    if (selectedCollectionId.isEmpty) return 'Coleção';
+    for (final c in collections) {
+      if (c.id == selectedCollectionId) return 'Coleção: ${c.name}';
+    }
+    return 'Coleção: selecionada';
+  }
+
+  String _tagLabel() {
+    if (selectedTag.isEmpty) return 'Tag';
+    for (final t in tags) {
+      if (t.id == selectedTag ||
+          t.name.toLowerCase() == selectedTag.toLowerCase()) {
+        return 'Tag: #${t.name}';
+      }
+    }
+    return 'Tag: #$selectedTag';
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -536,9 +677,41 @@ class _FilterBar extends StatelessWidget {
       runSpacing: DestiladorTokens.space2,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
+        if (collections.isNotEmpty || selectedCollectionId.isNotEmpty)
+          _FilterChipDropdown(
+            key: const Key('library_filter_collection'),
+            label: _collectionLabel(),
+            selected: selectedCollectionId.isNotEmpty,
+            items: <PopupMenuEntry<String>>[
+              const PopupMenuItem(value: '', child: Text('Todas as coleções')),
+              ...collections.map(
+                (col) =>
+                    PopupMenuItem<String>(value: col.id, child: Text(col.name)),
+              ),
+            ],
+            onSelected: onCollectionChanged,
+          ),
+        if (tags.isNotEmpty || selectedTag.isNotEmpty)
+          _FilterChipDropdown(
+            key: const Key('library_filter_tag'),
+            label: _tagLabel(),
+            selected: selectedTag.isNotEmpty,
+            items: <PopupMenuEntry<String>>[
+              const PopupMenuItem(value: '', child: Text('Todas as tags')),
+              ...tags.map(
+                (tag) => PopupMenuItem<String>(
+                  value: tag.name,
+                  child: Text('#${tag.name}'),
+                ),
+              ),
+            ],
+            onSelected: onTagChanged,
+          ),
         _FilterChipDropdown(
           key: const Key('library_filter_language'),
-          label: selectedLanguage.isEmpty ? 'Idioma' : 'Idioma: $selectedLanguage',
+          label: selectedLanguage.isEmpty
+              ? 'Idioma'
+              : 'Idioma: $selectedLanguage',
           selected: selectedLanguage.isNotEmpty,
           items: const <PopupMenuEntry<String>>[
             PopupMenuItem(value: '', child: Text('Todos os idiomas')),
@@ -579,6 +752,7 @@ class _FilterBar extends StatelessWidget {
           ),
         if (onClearFilters != null)
           TextButton(
+            key: const Key('library_clear_filters_button'),
             onPressed: onClearFilters,
             child: const Text('Limpar filtros'),
           ),
@@ -696,7 +870,7 @@ class _EmptyLibraryState extends StatelessWidget {
             hasFilters
                 ? 'Limpe os filtros ou ajuste a busca para ver suas fontes.'
                 : 'Importe um áudio, vídeo, legenda ou feed RSS autorizado para '
-                    'extrair afirmações com origem visível.',
+                      'extrair afirmações com origem visível.',
             style: textTheme.bodyMedium?.copyWith(
               color: DestiladorColors.textSecondary,
             ),
@@ -727,6 +901,7 @@ class _SourceTile extends StatelessWidget {
     required this.statusColor,
     required this.isDeleting,
     required this.onTap,
+    this.onOrganize,
     required this.onDelete,
   });
 
@@ -735,6 +910,7 @@ class _SourceTile extends StatelessWidget {
   final Color statusColor;
   final bool isDeleting;
   final VoidCallback onTap;
+  final VoidCallback? onOrganize;
   final VoidCallback onDelete;
 
   @override
@@ -768,20 +944,32 @@ class _SourceTile extends StatelessWidget {
                     ),
                   ),
                   Expanded(
-                    child: Text(
-                      item.title,
-                      style: textTheme.titleMedium,
-                    ),
+                    child: Text(item.title, style: textTheme.titleMedium),
                   ),
                   PopupMenuButton<String>(
                     key: Key('source_menu_${item.id}'),
                     tooltip: 'Mais opções',
                     enabled: !isDeleting,
                     onSelected: (value) {
+                      if (value == 'organize') onOrganize?.call();
                       if (value == 'delete') onDelete();
                     },
-                    itemBuilder: (_) => const [
-                      PopupMenuItem<String>(
+                    itemBuilder: (_) => <PopupMenuEntry<String>>[
+                      if (onOrganize != null)
+                        const PopupMenuItem<String>(
+                          value: 'organize',
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.folder_outlined,
+                                color: DestiladorColors.action,
+                              ),
+                              SizedBox(width: 8),
+                              Text('Coleções e tags'),
+                            ],
+                          ),
+                        ),
+                      const PopupMenuItem<String>(
                         value: 'delete',
                         child: Row(
                           children: [
@@ -815,10 +1003,7 @@ class _SourceTile extends StatelessWidget {
                     '${item.insightsCount} insights',
                     style: textTheme.bodySmall,
                   ),
-                  Text(
-                    item.language.toUpperCase(),
-                    style: textTheme.bodySmall,
-                  ),
+                  Text(item.language.toUpperCase(), style: textTheme.bodySmall),
                   Text(
                     statusLabel,
                     style: textTheme.labelMedium?.copyWith(
@@ -828,6 +1013,32 @@ class _SourceTile extends StatelessWidget {
                   ),
                 ],
               ),
+              if (item.collections.isNotEmpty || item.tags.isNotEmpty) ...[
+                const SizedBox(height: DestiladorTokens.space2),
+                Wrap(
+                  spacing: DestiladorTokens.space2,
+                  runSpacing: DestiladorTokens.space1,
+                  children: [
+                    ...item.collections.map(
+                      (col) => Text(
+                        col.name,
+                        style: textTheme.labelSmall?.copyWith(
+                          color: DestiladorColors.action,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    ...item.tags.map(
+                      (tag) => Text(
+                        '#${tag.name}',
+                        style: textTheme.labelSmall?.copyWith(
+                          color: DestiladorColors.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
               if (item.progress != null &&
                   item.progress! > 0 &&
                   item.progress! < 1) ...[
@@ -843,6 +1054,253 @@ class _SourceTile extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _OrganizeGroupsDialog extends StatefulWidget {
+  const _OrganizeGroupsDialog({
+    required this.sourceTitle,
+    required this.groupsApi,
+    required this.initialCollections,
+    required this.initialTags,
+    required this.selectedCollectionIds,
+    required this.selectedTagIds,
+  });
+
+  final String sourceTitle;
+  final DestiladorCollectionsApi groupsApi;
+  final List<CollectionItem> initialCollections;
+  final List<TagItem> initialTags;
+  final Set<String> selectedCollectionIds;
+  final Set<String> selectedTagIds;
+
+  @override
+  State<_OrganizeGroupsDialog> createState() => _OrganizeGroupsDialogState();
+}
+
+class _OrganizeGroupsDialogState extends State<_OrganizeGroupsDialog> {
+  final TextEditingController _newCollectionController =
+      TextEditingController();
+  final TextEditingController _newTagController = TextEditingController();
+  late List<CollectionItem> _collections;
+  late List<TagItem> _tags;
+  String? _error;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _collections = List<CollectionItem>.from(widget.initialCollections);
+    _tags = List<TagItem>.from(widget.initialTags);
+  }
+
+  @override
+  void dispose() {
+    _newCollectionController.dispose();
+    _newTagController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _createCollection() async {
+    final name = _newCollectionController.text.trim();
+    if (name.isEmpty || _saving) return;
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      final created = await widget.groupsApi.createCollection(name: name);
+      if (!mounted) return;
+      _newCollectionController.clear();
+      setState(() {
+        _collections = <CollectionItem>[..._collections, created];
+        widget.selectedCollectionIds.add(created.id);
+        _saving = false;
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = e.message;
+        _saving = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = 'Erro ao criar coleção: $e';
+        _saving = false;
+      });
+    }
+  }
+
+  Future<void> _createTag() async {
+    final name = _newTagController.text.trim();
+    if (name.isEmpty || _saving) return;
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      final created = await widget.groupsApi.createTag(name: name);
+      if (!mounted) return;
+      _newTagController.clear();
+      setState(() {
+        _tags = <TagItem>[..._tags, created];
+        widget.selectedTagIds.add(created.id);
+        _saving = false;
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = e.message;
+        _saving = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = 'Erro ao criar tag: $e';
+        _saving = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text('Organizar "${widget.sourceTitle}"'),
+      content: SizedBox(
+        width: 380,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (_error != null) ...[
+                Text(
+                  _error!,
+                  style: Theme.of(context).textTheme.bodySmall
+                      ?.copyWith(color: DestiladorColors.danger),
+                ),
+                const SizedBox(height: DestiladorTokens.space2),
+              ],
+              Text('Coleções', style: Theme.of(context).textTheme.titleSmall),
+              const SizedBox(height: DestiladorTokens.space2),
+              Wrap(
+                spacing: DestiladorTokens.space2,
+                runSpacing: DestiladorTokens.space2,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  SizedBox(
+                    width: 220,
+                    child: TextField(
+                      key: const Key('organize_new_collection_field'),
+                      controller: _newCollectionController,
+                      textInputAction: TextInputAction.done,
+                      onSubmitted: (_) => _createCollection(),
+                      decoration: const InputDecoration(
+                        hintText: 'Nova coleção',
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                  OutlinedButton(
+                    key: const Key('organize_create_collection_button'),
+                    onPressed: _saving ? null : _createCollection,
+                    child: const Text('Criar'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: DestiladorTokens.space2),
+              if (_collections.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 6),
+                  child: Text('Nenhuma coleção criada ainda.'),
+                )
+              else
+                ..._collections.map(
+                  (col) => CheckboxListTile(
+                    key: Key('organize_collection_${col.id}'),
+                    contentPadding: EdgeInsets.zero,
+                    value: widget.selectedCollectionIds.contains(col.id),
+                    title: Text(col.name),
+                    onChanged: (checked) {
+                      setState(() {
+                        if (checked == true) {
+                          widget.selectedCollectionIds.add(col.id);
+                        } else {
+                          widget.selectedCollectionIds.remove(col.id);
+                        }
+                      });
+                    },
+                  ),
+                ),
+              const Divider(),
+              Text('Tags', style: Theme.of(context).textTheme.titleSmall),
+              const SizedBox(height: DestiladorTokens.space2),
+              Wrap(
+                spacing: DestiladorTokens.space2,
+                runSpacing: DestiladorTokens.space2,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  SizedBox(
+                    width: 220,
+                    child: TextField(
+                      key: const Key('organize_new_tag_field'),
+                      controller: _newTagController,
+                      textInputAction: TextInputAction.done,
+                      onSubmitted: (_) => _createTag(),
+                      decoration: const InputDecoration(
+                        hintText: 'Nova tag',
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                  OutlinedButton(
+                    key: const Key('organize_create_tag_button'),
+                    onPressed: _saving ? null : _createTag,
+                    child: const Text('Criar'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: DestiladorTokens.space2),
+              if (_tags.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 6),
+                  child: Text('Nenhuma tag criada ainda.'),
+                )
+              else
+                ..._tags.map(
+                  (tag) => CheckboxListTile(
+                    key: Key('organize_tag_${tag.id}'),
+                    contentPadding: EdgeInsets.zero,
+                    value: widget.selectedTagIds.contains(tag.id),
+                    title: Text('#${tag.name}'),
+                    onChanged: (checked) {
+                      setState(() {
+                        if (checked == true) {
+                          widget.selectedTagIds.add(tag.id);
+                        } else {
+                          widget.selectedTagIds.remove(tag.id);
+                        }
+                      });
+                    },
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.of(context).pop(false),
+          child: const Text('Cancelar'),
+        ),
+        FilledButton(
+          key: const Key('organize_save_button'),
+          onPressed: _saving ? null : () => Navigator.of(context).pop(true),
+          child: const Text('Salvar'),
+        ),
+      ],
     );
   }
 }

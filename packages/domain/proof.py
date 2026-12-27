@@ -26,6 +26,20 @@ def format_ms_range(start_ms: int, end_ms: int) -> str:
     return f"{format_ms_timestamp(start_ms)}–{format_ms_timestamp(end_ms)}"
 
 
+def has_word_times(raw_json: str | None) -> bool:
+    """Verifica se uma string JSON de marcações por palavra representa dados não vazios."""
+    if not raw_json:
+        return False
+    stripped = raw_json.strip()
+    if not stripped or stripped in ("[]", "null", "{}"):
+        return False
+    try:
+        parsed = json.loads(stripped)
+    except json.JSONDecodeError:
+        return False
+    return bool(parsed)
+
+
 def _has_non_empty_word_times(segment: dict[str, Any]) -> bool:
     """Verifica se o segmento canônico contém marcações de tempo por palavra."""
     if segment.get("has_word_times"):
@@ -41,14 +55,7 @@ def _has_non_empty_word_times(segment: dict[str, Any]) -> bool:
     if isinstance(raw_json, (list, tuple)):
         return len(raw_json) > 0
     if isinstance(raw_json, str):
-        stripped = raw_json.strip()
-        if not stripped or stripped in ("[]", "null", "{}"):
-            return False
-        try:
-            parsed = json.loads(stripped)
-        except json.JSONDecodeError:
-            return False
-        return bool(parsed)
+        return has_word_times(raw_json)
     return False
 
 
@@ -79,7 +86,7 @@ def _extract_draft_quote_map(draft: ExtractedInsightDraft) -> dict[str, str]:
     return quote_map
 
 
-def _select_canonical_quote(
+def select_canonical_quote(
     segment_text: str,
     candidate_quote: str | None,
 ) -> str:
@@ -175,7 +182,7 @@ def validate_and_anchor_insight(
         candidate_quote = quote_map.get(seg_id)
         if candidate_quote is None and len(evidence_ids) == 1:
             candidate_quote = fallback_single_quote
-        quote = _select_canonical_quote(str(seg.get("text", "")), candidate_quote)
+        quote = select_canonical_quote(str(seg.get("text", "")), candidate_quote)
 
         anchored.append(
             {

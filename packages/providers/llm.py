@@ -329,6 +329,38 @@ class OllamaLlmAdapter:
         self.model_name = model_name
         self.timeout_seconds = timeout_seconds
         self._transport = transport
+        self._client: httpx.Client | None = None
+        self._client_cm: Any = None
+
+    def _ensure_client(self) -> httpx.Client:
+        if self._client is None or self._client.is_closed:
+            created: Any = httpx.Client(
+                timeout=self.timeout_seconds,
+                transport=self._transport,
+                trust_env=False,
+            )
+            if not hasattr(created, "post") and hasattr(created, "__enter__"):
+                self._client_cm = created
+                self._client = created.__enter__()
+            else:
+                self._client_cm = None
+                self._client = created
+        assert self._client is not None
+        return self._client
+
+    def close(self) -> None:
+        if self._client_cm is not None:
+            self._client_cm.__exit__(None, None, None)
+            self._client_cm = None
+        elif self._client is not None and not self._client.is_closed:
+            self._client.close()
+        self._client = None
+
+    def __enter__(self) -> OllamaLlmAdapter:
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()
 
     def generate_json(
         self,
@@ -349,14 +381,10 @@ class OllamaLlmAdapter:
             payload["format"] = "json"
 
         try:
-            with httpx.Client(
-                timeout=self.timeout_seconds,
-                transport=self._transport,
-                trust_env=False,
-            ) as client:
-                resp = client.post(f"{self.base_url}/api/chat", json=payload)
-                resp.raise_for_status()
-                data = resp.json()
+            client = self._ensure_client()
+            resp = client.post(f"{self.base_url}/api/chat", json=payload)
+            resp.raise_for_status()
+            data = resp.json()
         except httpx.HTTPError as exc:
             raise DestiladorError(
                 ErrorCode.SERVICE_UNAVAILABLE,
@@ -417,6 +445,27 @@ class RemoteLlmAdapter:
         self.model_name = model_name
         self.timeout_seconds = timeout_seconds
         self._transport = transport
+        self._client: httpx.Client | None = None
+
+    def _ensure_client(self) -> httpx.Client:
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.Client(
+                timeout=self.timeout_seconds,
+                transport=self._transport,
+                trust_env=False,
+            )
+        return self._client
+
+    def close(self) -> None:
+        if self._client is not None and not self._client.is_closed:
+            self._client.close()
+        self._client = None
+
+    def __enter__(self) -> RemoteLlmAdapter:
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()
 
     def generate_json(
         self,
@@ -456,13 +505,10 @@ class RemoteLlmAdapter:
         }
 
         try:
-            with httpx.Client(
-                timeout=self.timeout_seconds,
-                transport=self._transport,
-            ) as client:
-                resp = client.post(self.endpoint_url, json=payload, headers=headers)
-                resp.raise_for_status()
-                data = resp.json()
+            client = self._ensure_client()
+            resp = client.post(self.endpoint_url, json=payload, headers=headers)
+            resp.raise_for_status()
+            data = resp.json()
         except httpx.HTTPError as exc:
             # Contabiliza o custo estimado conservador para impedir furo do teto em erros/timeouts.
             self.budget_guard.record_spend(

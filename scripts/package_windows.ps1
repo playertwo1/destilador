@@ -1,13 +1,21 @@
 param(
     [switch]$SkipFlutterBuild,
     [string]$Version = "",
-    [string]$OutDir = ""
+    [string]$OutDir = "",
+    [string]$FlutterBin = ""
 )
 
 $ErrorActionPreference = "Stop"
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$FlutterPath = "C:\Users\notefael\tools\flutter\bin\flutter.bat"
+$FlutterPath = if (-not [string]::IsNullOrWhiteSpace($FlutterBin)) {
+    $FlutterBin
+} elseif (-not [string]::IsNullOrWhiteSpace($env:FLUTTER_BIN)) {
+    $env:FLUTTER_BIN
+} else {
+    $flutterCmd = Get-Command flutter -ErrorAction SilentlyContinue
+    if ($flutterCmd) { $flutterCmd.Source } else { "" }
+}
 $ClientDir = Join-Path $RepoRoot "apps\client"
 
 if (-not $Version) {

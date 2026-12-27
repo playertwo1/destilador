@@ -34,6 +34,41 @@ class ErrorEnvelope(BaseModel):
     error: ErrorDetail
 
 
+class CollectionSummaryOut(BaseModel):
+    """Resumo compacto de uma coleção vinculada a uma fonte."""
+
+    id: str
+    name: str
+
+
+class TagSummaryOut(BaseModel):
+    """Resumo compacto de uma tag vinculada a uma fonte."""
+
+    id: str
+    name: str
+
+
+class CollectionOut(BaseModel):
+    """Representação pública de uma coleção salva."""
+
+    id: str
+    name: str
+    description: str = ""
+    source_count: int = 0
+    created_at: str
+    updated_at: str
+
+
+class TagOut(BaseModel):
+    """Representação pública de uma tag leve."""
+
+    id: str
+    name: str
+    source_count: int = 0
+    created_at: str
+    updated_at: str
+
+
 class SourceOut(BaseModel):
     """Representação pública de uma fonte."""
 
@@ -50,6 +85,8 @@ class SourceOut(BaseModel):
     status: str = "ready"
     insights_count: int = 0
     progress: float | None = None
+    collections: list[CollectionSummaryOut] = Field(default_factory=list)
+    tags: list[TagSummaryOut] = Field(default_factory=list)
 
 
 class LensOut(BaseModel):
@@ -80,6 +117,38 @@ class NoteOut(BaseModel):
     insight_id: str | None = None
     note: str
     created_at: str
+
+
+class HighlightCreate(BaseModel):
+    """Payload de criação de destaque manual ancorado em segmento."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    segment_id: str = Field(min_length=1, max_length=128)
+    note: str | None = Field(default=None, max_length=10_000)
+    quote: str | None = Field(default=None, max_length=10_000)
+
+
+class HighlightOut(BaseModel):
+    """Representação pública de um destaque manual de transcrição."""
+
+    id: str
+    source_id: str
+    transcript_id: str
+    segment_id: str
+    start_ms: int
+    end_ms: int
+    formatted_range: str
+    quote: str
+    note: str | None = None
+    created_at: str
+
+
+class HighlightDeleteOut(BaseModel):
+    """Resposta de exclusão de destaque manual."""
+
+    id: str
+    deleted: bool = True
 
 
 class SettingsOut(BaseModel):

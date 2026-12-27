@@ -113,30 +113,6 @@ def normalize_whisper_language(language: str | None) -> str | None:
     return primary or None
 
 
-def _tokenize_normalized(text: str) -> list[str]:
-    norm = _normalize_for_compare(text)
-    return norm.split() if norm else []
-
-
-def _drop_leading_normalized_words(text: str, drop_count: int) -> str:
-    """Remove os primeiros ``drop_count`` tokens normalizados preservando o restante original."""
-    if drop_count <= 0:
-        return _clean_text(text)
-    raw_tokens = text.split()
-    removed = 0
-    cut_idx = 0
-    for idx, raw_tok in enumerate(raw_tokens):
-        sub_tokens = _tokenize_normalized(raw_tok)
-        if not sub_tokens:
-            cut_idx = idx + 1
-            continue
-        removed += len(sub_tokens)
-        cut_idx = idx + 1
-        if removed >= drop_count:
-            break
-    return _clean_text(" ".join(raw_tokens[cut_idx:]))
-
-
 def _normalize_compact_token(token: str) -> str:
     """Normaliza token removendo acentos, hífens e pontuação (ex.: 'FTS-5' -> 'fts5')."""
     decomposed = unicodedata.normalize("NFKD", token.lower())
@@ -190,9 +166,8 @@ def _find_overlap_prefix_drop_count(prev_text: str, curr_text: str) -> int:
             needle = curr_tokens[1 : 1 + k]
             limit = len(prev_tokens) - k
             for pos in range(limit, 0, -1):
-                if (
-                    prev_tokens[pos : pos + k] == needle
-                    and prev_tokens[pos - 1].endswith(curr_tokens[0])
+                if prev_tokens[pos : pos + k] == needle and prev_tokens[pos - 1].endswith(
+                    curr_tokens[0]
                 ):
                     return 1 + k
 
@@ -580,9 +555,7 @@ def reconcile_window_segments(
 
     sorted_windows = sorted(window_results, key=lambda item: item[0])
     bounds_by_start: dict[int, tuple[int, int]] = (
-        {int(s): (int(s), int(e)) for s, e in window_bounds}
-        if window_bounds
-        else {}
+        {int(s): (int(s), int(e)) for s, e in window_bounds} if window_bounds else {}
     )
 
     per_window: list[tuple[int, int | None, list[AsrSegment]]] = []
@@ -650,13 +623,11 @@ def reconcile_window_segments(
                 if seg.end_ms <= last_kept_end_ms:
                     continue
                 if seg.start_ms < last_kept_end_ms < seg.end_ms:
-                    drop_count = _find_overlap_prefix_drop_count(
-                        last_prev_seg.text, seg.text
-                    )
+                    drop_count = _find_overlap_prefix_drop_count(last_prev_seg.text, seg.text)
                     if drop_count > 0:
-                        orig_overlap_ms = min(
-                            last_prev_seg.end_ms, orig_range[1]
-                        ) - max(last_prev_seg.start_ms, orig_range[0])
+                        orig_overlap_ms = min(last_prev_seg.end_ms, orig_range[1]) - max(
+                            last_prev_seg.start_ms, orig_range[0]
+                        )
                         shorter_ms = min(
                             last_prev_seg.end_ms - last_prev_seg.start_ms,
                             orig_range[1] - orig_range[0],
@@ -668,9 +639,7 @@ def reconcile_window_segments(
                         trimmed_text = _drop_leading_raw_words(seg.text, drop_count)
                         if not trimmed_text:
                             continue
-                        new_word_times = (
-                            seg.word_times[drop_count:] if seg.word_times else None
-                        )
+                        new_word_times = seg.word_times[drop_count:] if seg.word_times else None
                     else:
                         trimmed_text = seg.text
                         new_word_times = seg.word_times
@@ -959,11 +928,21 @@ def transcribe_media_windowed(
         base_dir: Path,
     ) -> tuple[list[tuple[int, list[AsrSegment]]], int, int | None]:
         normalized_wav = base_dir / "normalized_16k_mono.wav"
-        normalize_audio_16k_mono(audio_path, normalized_wav)
-        leading_silence_ms = detect_leading_silence_ms(
-            normalized_wav,
-            threshold_rms=leading_silence_threshold_rms,
+        reusing_normalized = (
+            start_window_index > 0
+            and normalized_wav.is_file()
+            and normalized_wav.stat().st_size > 0
         )
+        if not reusing_normalized:
+            normalize_audio_16k_mono(audio_path, normalized_wav)
+
+        if start_window_index > 0:
+            leading_silence_ms = 0
+        else:
+            leading_silence_ms = detect_leading_silence_ms(
+                normalized_wav,
+                threshold_rms=leading_silence_threshold_rms,
+            )
 
         window_results: list[tuple[int, list[AsrSegment]]] = list(prior_window_results or [])
 
@@ -1005,6 +984,7 @@ def transcribe_media_windowed(
                 stop_hb.set()
                 if hb_thread is not None:
                     hb_thread.join(timeout=1.0)
+                win_wav.unlink(missing_ok=True)
 
             if is_canceled_cb is not None and is_canceled_cb():
                 return window_results, leading_silence_ms, idx
@@ -1020,6 +1000,7 @@ def transcribe_media_windowed(
             if on_window_done is not None:
                 on_window_done(idx, win_start, segs)
 
+        normalized_wav.unlink(missing_ok=True)
         return window_results, leading_silence_ms, None
 
     if work_dir is not None:

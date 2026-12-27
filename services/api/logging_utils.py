@@ -32,9 +32,7 @@ _SENSITIVE_KEY_NAMES = frozenset(
 )
 
 _BEARER_PATTERN = re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]+")
-_AUTH_HEADER_PATTERN = re.compile(
-    r"(?i)(authorization['\"]?\s*[:=]\s*['\"]?)([^'\",\r\n}]+)"
-)
+_AUTH_HEADER_PATTERN = re.compile(r"(?i)(authorization['\"]?\s*[:=]\s*['\"]?)([^'\",\r\n}]+)")
 _ESCAPED_JSON_SECRET_PATTERN = re.compile(
     r"(?i)(\\\"|\\')\b(x[-_]api[-_]key|token|access_token|refresh_token|bootstrap_token|"
     r"consent_token|api_key|apikey|secret|client_secret|password|pairing_code)\b"

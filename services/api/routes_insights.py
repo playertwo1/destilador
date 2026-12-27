@@ -8,23 +8,10 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query
 
 from packages.domain.errors import DestiladorError, ErrorCode
-from packages.domain.proof import derive_precision, format_ms_range
+from packages.domain.proof import derive_precision, format_ms_range, has_word_times
 from packages.storage.db import Database
 
 RELEVANCE_WINDOW_MS = 60_000
-
-
-def _has_word_times(raw_json: str | None) -> bool:
-    if not raw_json:
-        return False
-    stripped = raw_json.strip()
-    if not stripped or stripped in ("[]", "null", "{}"):
-        return False
-    try:
-        parsed = json.loads(stripped)
-    except json.JSONDecodeError:
-        return False
-    return bool(parsed)
 
 
 def _parse_action_json(raw_json: str | None) -> Any:
@@ -41,7 +28,7 @@ def _build_evidence_item(row: Any) -> dict[str, Any]:
     end_ms = int(row["end_ms"])
     precision = derive_precision(
         str(row["transcript_method"]),
-        _has_word_times(row["word_times_json"]),
+        has_word_times(row["word_times_json"]),
     )
     quote = row["quote"] if row["quote"] else str(row["segment_text"]).strip()
     return {
@@ -197,9 +184,7 @@ def create_insights_router(db: Database, auth_dep: Any) -> APIRouter:
                     insight_ids,
                 ).fetchall()
                 for ev_row in ev_rows:
-                    evidence_by_insight[ev_row["insight_id"]].append(
-                        _build_evidence_item(ev_row)
-                    )
+                    evidence_by_insight[ev_row["insight_id"]].append(_build_evidence_item(ev_row))
 
         items: list[dict[str, Any]] = []
         for row in insight_rows:

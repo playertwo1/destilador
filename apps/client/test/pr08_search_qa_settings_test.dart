@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:destilador_client/core/api_client.dart';
 import 'package:destilador_client/core/api_client_pr08.dart';
 import 'package:destilador_client/core/models.dart';
@@ -29,8 +31,9 @@ class _FakeApiClient implements DestiladorApiClient {
     String? language,
     String? status,
     String? lens,
-  }) async =>
-      sources;
+    String? collectionId,
+    String? tag,
+  }) async => sources;
 
   @override
   Future<void> deleteSource(String sourceId) async {}
@@ -43,8 +46,7 @@ class _FakeApiClient implements DestiladorApiClient {
     String language = 'pt-BR',
     bool permissionConfirmed = false,
     String? url,
-  }) async =>
-      const PreflightResult(supported: true, requiresAsr: false);
+  }) async => const PreflightResult(supported: true, requiresAsr: false);
 
   @override
   Future<UploadResult> uploadFile({
@@ -55,8 +57,7 @@ class _FakeApiClient implements DestiladorApiClient {
     String permissionBasis = 'user_confirmed',
     List<int>? bytes,
     String? filename,
-  }) async =>
-      const UploadResult(sourceId: 'src-1', asrRequired: false);
+  }) async => const UploadResult(sourceId: 'src-1', asrRequired: false);
 
   @override
   Future<SourceItem> createUrlSource({
@@ -66,8 +67,7 @@ class _FakeApiClient implements DestiladorApiClient {
     String language = 'pt-BR',
     bool permissionConfirmed = true,
     String permissionBasis = 'user_confirmed',
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<List<LensItem>> listLenses() async => lenses;
@@ -78,8 +78,7 @@ class _FakeApiClient implements DestiladorApiClient {
     required String title,
     required String description,
     required String prompt,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<JobStatus> startDistill({
@@ -89,8 +88,7 @@ class _FakeApiClient implements DestiladorApiClient {
     bool reuseTranscript = true,
     String? objective,
     String? idempotencyKey,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<JobStatus> getJob(String jobId) => throw UnimplementedError();
@@ -104,6 +102,42 @@ class _FakeApiClient implements DestiladorApiClient {
   @override
   Future<String> exchangePairingCode(String code, String deviceName) async =>
       'tok-new';
+
+  @override
+  Future<BatchPreflightResult> preflightBatch({
+    required List<Map<String, dynamic>> items,
+    String language = 'pt-BR',
+    bool permissionConfirmed = false,
+  }) => throw UnimplementedError();
+
+  @override
+  Future<BatchImportResult> uploadFilesBatch({
+    required List<String> filePaths,
+    List<String>? titles,
+    String language = 'pt-BR',
+    bool permissionConfirmed = true,
+    String permissionBasis = 'user_confirmed',
+  }) => throw UnimplementedError();
+
+  @override
+  Future<BatchImportResult> createUrlSourcesBatch({
+    required List<Map<String, dynamic>> items,
+    String language = 'pt-BR',
+    bool permissionConfirmed = true,
+    String permissionBasis = 'user_confirmed',
+    int maxEpisodes = 10,
+    bool expandRss = true,
+  }) => throw UnimplementedError();
+
+  @override
+  Future<BatchDistillResult> startDistillBatch({
+    required List<String> sourceIds,
+    List<String> lensIds = const <String>[],
+    String modelProfile = 'local_default',
+    bool reuseTranscript = true,
+    String? objective,
+    String? idempotencyKey,
+  }) => throw UnimplementedError();
 }
 
 class _FakeReadingApi implements DestiladorReadingApi {
@@ -113,10 +147,10 @@ class _FakeReadingApi implements DestiladorReadingApi {
     this.sessions = const <SessionRecord>[],
     String initialProviderProfile = 'mock',
   }) : settings = <String, dynamic>{
-          'provider_profile': initialProviderProfile,
-          'remote_enabled': false,
-          'integrations_enabled': false,
-        };
+         'provider_profile': initialProviderProfile,
+         'remote_enabled': false,
+         'integrations_enabled': false,
+       };
 
   SearchResponse? searchResponse;
   List<QaResponse> qaResponses;
@@ -142,8 +176,7 @@ class _FakeReadingApi implements DestiladorReadingApi {
     String sourceId, {
     String? lensId,
     String? kind,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<List<TranscriptInfo>> listTranscripts(String sourceId) async =>
@@ -155,28 +188,57 @@ class _FakeReadingApi implements DestiladorReadingApi {
     String? q,
     int? fromMs,
     int? toMs,
-  }) async =>
-      const <SegmentItem>[];
+  }) async => const <SegmentItem>[];
 
   @override
-  Future<List<NoteItem>> listNotes(String sourceId) async =>
-      const <NoteItem>[];
+  Future<List<NoteItem>> listNotes(String sourceId) async => const <NoteItem>[];
 
   @override
   Future<NoteItem> createNote(
     String sourceId, {
     required String note,
     String? insightId,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<void> deleteNote(String noteId) async {}
 
   @override
+  Future<List<HighlightItem>> listHighlights(String sourceId) async =>
+      const <HighlightItem>[];
+
+  @override
+  Future<HighlightItem> createHighlight(
+    String sourceId, {
+    required String segmentId,
+    String? note,
+    String? quote,
+  }) => throw UnimplementedError();
+
+  @override
+  Future<void> deleteHighlight(String highlightId) async {}
+
+  @override
+  Future<List<int>?> fetchSourceMediaBytes(String sourceId) async => null;
+
+  @override
+  Future<bool> hasSourceMedia(String sourceId) async => false;
+
+  @override
+  Future<File?> downloadSourceMediaToFile(
+    String sourceId,
+    File destination,
+  ) async => null;
+
+  @override
+  Future<List<BackupInfo>> listBackups() async => const <BackupInfo>[];
+
+  @override
   Future<SearchResponse> searchLibrary({
     required String query,
     List<String>? scopeSourceIds,
+    String? collectionId,
+    List<String>? tagIds,
     String? language,
     String? lensId,
     String? kind,
@@ -198,6 +260,8 @@ class _FakeReadingApi implements DestiladorReadingApi {
   Future<QaResponse> askQa({
     required String question,
     List<String>? scopeSourceIds,
+    String? collectionId,
+    List<String>? tagIds,
     String? sessionId,
   }) async {
     lastQaQuestion = question;
@@ -229,8 +293,7 @@ class _FakeReadingApi implements DestiladorReadingApi {
     String? markdownPreset,
     bool? includeFrontmatter,
     String? filenamePattern,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<List<int>> downloadExportBytes(String exportId) =>
@@ -270,12 +333,12 @@ class _FakeReadingApi implements DestiladorReadingApi {
 
   @override
   Future<BackupInfo> createBackup() async => const BackupInfo(
-        backupId: 'bkp-1',
-        filename: 'destilador-2026-12-25.sqlite3',
-        dbSha256: 'abc123def456',
-        bytes: 8192,
-        createdAt: '2026-12-25T06:30:00Z',
-      );
+    backupId: 'bkp-1',
+    filename: 'destilador-2026-12-25.sqlite3',
+    dbSha256: 'abc123def456',
+    bytes: 8192,
+    createdAt: '2026-12-25T06:30:00Z',
+  );
 
   @override
   Future<Map<String, dynamic>> restoreBackup(
@@ -297,10 +360,8 @@ class _FakeReadingApi implements DestiladorReadingApi {
   }
 
   @override
-  Future<PairingCodeInfo> createPairingCode() async => const PairingCodeInfo(
-        code: '482913',
-        expiresAt: '2026-12-25T06:35:00Z',
-      );
+  Future<PairingCodeInfo> createPairingCode() async =>
+      const PairingCodeInfo(code: '482913', expiresAt: '2026-12-25T06:35:00Z');
 }
 
 Widget _wrapScreen(
@@ -397,8 +458,9 @@ void main() {
       },
     );
 
-    testWidgets('estado vazio exibe botão Limpar filtros e limpa o campo',
-        (tester) async {
+    testWidgets('estado vazio exibe botão Limpar filtros e limpa o campo', (
+      tester,
+    ) async {
       final readingApi = _FakeReadingApi(
         searchResponse: const SearchResponse(
           hits: <SearchHit>[],
@@ -409,10 +471,7 @@ void main() {
 
       await tester.pumpWidget(
         _wrapScreen(
-          SearchScreen(
-            readingApi: readingApi,
-            onOpenHit: (_, _, _, _, _) {},
-          ),
+          SearchScreen(readingApi: readingApi, onOpenHit: (_, _, _, _, _) {}),
         ),
       );
 
@@ -485,21 +544,23 @@ void main() {
       },
     );
 
-    test('SearchHit.fromJson usa title como fallback quando text/body ausente',
-        () {
-      final hit = SearchHit.fromJson(const <String, dynamic>{
-        'entity_type': 'insight',
-        'entity_id': 'ins-1',
-        'source_id': 'src-1',
-        'source_title': 'Fonte',
-        'source_language': 'pt-BR',
-        'title': 'Título do Insight',
-        'snippet': 'Trecho resumido',
-        'score': 0.9,
-      });
-      expect(hit.text, 'Título do Insight');
-      expect(hit.snippet, 'Trecho resumido');
-    });
+    test(
+      'SearchHit.fromJson usa title como fallback quando text/body ausente',
+      () {
+        final hit = SearchHit.fromJson(const <String, dynamic>{
+          'entity_type': 'insight',
+          'entity_id': 'ins-1',
+          'source_id': 'src-1',
+          'source_title': 'Fonte',
+          'source_language': 'pt-BR',
+          'title': 'Título do Insight',
+          'snippet': 'Trecho resumido',
+          'score': 0.9,
+        });
+        expect(hit.text, 'Título do Insight');
+        expect(hit.snippet, 'Trecho resumido');
+      },
+    );
   });
 
   group('Tela 08 — Consulta Citada', () {
@@ -509,12 +570,12 @@ void main() {
         String? clipboardText;
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(SystemChannels.platform, (call) async {
-          if (call.method == 'Clipboard.setData') {
-            final args = call.arguments as Map<dynamic, dynamic>;
-            clipboardText = args['text']?.toString();
-          }
-          return null;
-        });
+              if (call.method == 'Clipboard.setData') {
+                final args = call.arguments as Map<dynamic, dynamic>;
+                clipboardText = args['text']?.toString();
+              }
+              return null;
+            });
         addTearDown(() {
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
               .setMockMethodCallHandler(SystemChannels.platform, null);
@@ -623,7 +684,10 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const Key('qa_copy_citations_button')));
         await tester.pumpAndSettle();
-        expect(clipboardText, contains('A validação ocorre antes da execução.'));
+        expect(
+          clipboardText,
+          contains('A validação ocorre antes da execução.'),
+        );
         expect(clipboardText, contains('[57:13–57:21] Aula Arquitetura'));
         expect(clipboardText, contains('Sempre valide antes de executar.'));
       },
@@ -663,14 +727,19 @@ void main() {
         await tester.pumpAndSettle();
 
         // Nunca exibe token completo
-        expect(find.textContaining('super-secret-token-never-shown'), findsNothing);
+        expect(
+          find.textContaining('super-secret-token-never-shown'),
+          findsNothing,
+        );
 
         // Testar conexão
         await tester.ensureVisible(
           find.byKey(const Key('settings_test_provider_button')),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const Key('settings_test_provider_button')));
+        await tester.tap(
+          find.byKey(const Key('settings_test_provider_button')),
+        );
         await tester.pumpAndSettle();
         expect(readingApi.lastTestedProfile, 'mock');
         expect(find.textContaining('mock — configured'), findsOneWidget);
@@ -680,7 +749,9 @@ void main() {
           find.byKey(const Key('settings_create_backup_button')),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const Key('settings_create_backup_button')));
+        await tester.tap(
+          find.byKey(const Key('settings_create_backup_button')),
+        );
         await tester.pumpAndSettle();
         expect(
           find.textContaining('destilador-2026-12-25.sqlite3'),
@@ -693,7 +764,9 @@ void main() {
           find.byKey(const Key('settings_restore_backup_button')),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const Key('settings_restore_backup_button')));
+        await tester.tap(
+          find.byKey(const Key('settings_restore_backup_button')),
+        );
         await tester.pumpAndSettle();
         await tester.tap(
           find.byKey(const Key('settings_restore_confirm_button')),
@@ -771,17 +844,18 @@ void main() {
         );
         expect(ollamaChip.selected, isTrue);
 
-        await tester.tap(find.byKey(const Key('settings_test_provider_button')));
+        await tester.tap(
+          find.byKey(const Key('settings_test_provider_button')),
+        );
         await tester.pumpAndSettle();
         expect(readingApi.lastTestedProfile, 'ollama');
 
         // Trocar para mock envia provider_profile (nunca default_provider)
         await tester.tap(find.byKey(const Key('settings_provider_mock')));
         await tester.pumpAndSettle();
-        expect(
-          readingApi.patchedSettings.last,
-          <String, dynamic>{'provider_profile': 'mock'},
-        );
+        expect(readingApi.patchedSettings.last, <String, dynamic>{
+          'provider_profile': 'mock',
+        });
 
         // Sessão revogada exibe badge Revogada e NÃO tem botão Revogar
         await tester.scrollUntilVisible(
@@ -874,9 +948,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(tester.takeException(), isNull);
-      final scopeBtn = tester.getSize(
-        find.byKey(const Key('qa_scope_button')),
-      );
+      final scopeBtn = tester.getSize(find.byKey(const Key('qa_scope_button')));
       final sendBtn = tester.getSize(find.byKey(const Key('qa_send_button')));
       expect(scopeBtn.height, greaterThanOrEqualTo(48));
       expect(sendBtn.height, greaterThanOrEqualTo(48));

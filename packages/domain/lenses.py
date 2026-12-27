@@ -112,9 +112,7 @@ class ExtractedInsightDraft(BaseModel):
             return None
         forbidden_key = _find_forbidden_action_key(value)
         if forbidden_key is not None:
-            raise ValueError(
-                f"action_json não pode conter chave temporal '{forbidden_key}'."
-            )
+            raise ValueError(f"action_json não pode conter chave temporal '{forbidden_key}'.")
         encoded = json.dumps(value, ensure_ascii=False).encode("utf-8")
         if len(encoded) > MAX_ACTION_JSON_BYTES:
             raise ValueError(
@@ -161,9 +159,7 @@ LENS_SPECS: dict[str, LensSpec] = {
             InsightKind.CONCEPT,
             InsightKind.TECHNIQUE,
         ),
-        special_rule=(
-            "Código literal apenas se presente; marcar incompleto quando necessário."
-        ),
+        special_rule=("Código literal apenas se presente; marcar incompleto quando necessário."),
         prompt=(
             "Extraia comandos, ferramentas, bibliotecas e conceitos técnicos com evidência literal."
             " Preserve código literal apenas se presente na fonte e marque itens incompletos."

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/api_client.dart';
@@ -21,29 +22,30 @@ class _ModelProfileOption {
   final bool isRemote;
 }
 
-const List<_ModelProfileOption> _modelProfiles = <_ModelProfileOption>[
-  _ModelProfileOption(
+List<_ModelProfileOption> get _modelProfiles => <_ModelProfileOption>[
+  const _ModelProfileOption(
     id: 'local_default',
-    label: 'local_default (Padrão local)',
+    label: 'Local no computador (Padrão)',
     description: 'Execução local sem envio de dados para fora do dispositivo.',
   ),
-  _ModelProfileOption(
+  const _ModelProfileOption(
     id: 'ollama',
-    label: 'ollama (LLM local)',
+    label: 'Ollama (Local)',
     description: 'Usa o servidor Ollama configurado localmente.',
   ),
-  _ModelProfileOption(
-    id: 'mock',
-    label: 'mock (Simulação offline)',
-    description: 'Gera resposta simulada para testes sem consumir modelo.',
-  ),
-  _ModelProfileOption(
+  if (!kReleaseMode)
+    const _ModelProfileOption(
+      id: 'mock',
+      label: 'Simulação offline (desenvolvimento)',
+      description: 'Gera resposta simulada para testes sem consumir modelo.',
+    ),
+  const _ModelProfileOption(
     id: 'remote_openai',
     label: 'remote_openai (Remoto)',
     description: 'Envia trechos da transcrição para provedor externo.',
     isRemote: true,
   ),
-  _ModelProfileOption(
+  const _ModelProfileOption(
     id: 'remote_gemini',
     label: 'remote_gemini (Remoto)',
     description: 'Envia trechos da transcrição para provedor externo.',
@@ -73,7 +75,9 @@ class LensesScreen extends StatefulWidget {
     required this.stateStore,
     required this.sourceId,
     this.sourceTitle,
+    this.batchSources,
     required this.onJobStarted,
+    this.onBatchJobsStarted,
     this.onBack,
   });
 
@@ -81,7 +85,9 @@ class LensesScreen extends StatefulWidget {
   final ClientStateStore stateStore;
   final String? sourceId;
   final String? sourceTitle;
+  final List<ImportedSourceRef>? batchSources;
   final void Function(String jobId) onJobStarted;
+  final void Function(List<String> jobIds)? onBatchJobsStarted;
   final VoidCallback? onBack;
 
   @override
@@ -101,16 +107,29 @@ class _LensesScreenState extends State<LensesScreen> {
   String? _pendingIdempotencyKey;
   String? _pendingAttemptSignature;
 
-  bool get _hasValidSource =>
-      widget.sourceId != null && widget.sourceId!.trim().isNotEmpty;
+  List<String> get _effectiveSourceIds {
+    final batch = widget.batchSources;
+    if (batch != null && batch.isNotEmpty) {
+      return batch
+          .map((s) => s.sourceId.trim())
+          .where((id) => id.isNotEmpty)
+          .toList(growable: false);
+    }
+    final single = widget.sourceId?.trim() ?? '';
+    return single.isEmpty ? const <String>[] : <String>[single];
+  }
+
+  bool get _isBatch => _effectiveSourceIds.length > 1;
+
+  bool get _hasValidSource => _effectiveSourceIds.isNotEmpty;
 
   bool get _canStart =>
       _hasValidSource && _selectedLensIds.isNotEmpty && !_starting;
 
   _ModelProfileOption get _activeProfile => _modelProfiles.firstWhere(
-        (p) => p.id == _modelProfile,
-        orElse: () => _modelProfiles.first,
-      );
+    (p) => p.id == _modelProfile,
+    orElse: () => _modelProfiles.first,
+  );
 
   @override
   void initState() {
@@ -134,8 +153,9 @@ class _LensesScreenState extends State<LensesScreen> {
       if (!mounted) return;
       setState(() {
         _lenses = items.where((l) => l.enabled).toList(growable: false);
-        _selectedLensIds
-            .removeWhere((id) => !_lenses.any((lens) => lens.id == id));
+        _selectedLensIds.removeWhere(
+          (id) => !_lenses.any((lens) => lens.id == id),
+        );
         _loading = false;
       });
     } on ApiException catch (e) {
@@ -187,23 +207,54 @@ class _LensesScreenState extends State<LensesScreen> {
       _actionError = null;
     });
     try {
-      final sourceId = widget.sourceId!.trim();
+      final sourceIds = _effectiveSourceIds;
       final objective = _objectiveController.text.trim();
-      final selectedKeys = _lenses
-          .where((l) => _selectedLensIds.contains(l.id))
-          .map((l) => l.key)
-          .toList()
-        ..sort();
+      final selectedKeys =
+          _lenses
+              .where((l) => _selectedLensIds.contains(l.id))
+              .map((l) => l.key)
+              .toList()
+            ..sort();
       final signature =
-          '$sourceId|${selectedKeys.join(",")}|$_modelProfile|$objective';
+          '${sourceIds.join(",")}|${selectedKeys.join(",")}|$_modelProfile|$objective';
       if (_pendingIdempotencyKey == null ||
           _pendingAttemptSignature != signature) {
         _pendingAttemptSignature = signature;
-        _pendingIdempotencyKey =
-            'distill-$sourceId-${selectedKeys.join(",")}-${DateTime.now().millisecondsSinceEpoch}';
+        _pendingIdempotencyKey = _isBatch
+            ? 'distill-batch-${sourceIds.length}-${selectedKeys.join(",")}-${DateTime.now().millisecondsSinceEpoch}'
+            : 'distill-${sourceIds.first}-${selectedKeys.join(",")}-${DateTime.now().millisecondsSinceEpoch}';
       }
+      if (_isBatch) {
+        final batchResult = await widget.api.startDistillBatch(
+          sourceIds: sourceIds,
+          lensIds: _selectedLensIds.toList(growable: false),
+          modelProfile: _modelProfile,
+          objective: objective.isEmpty ? null : objective,
+          idempotencyKey: _pendingIdempotencyKey,
+        );
+        _pendingIdempotencyKey = null;
+        _pendingAttemptSignature = null;
+        if (batchResult.jobIds.isEmpty) {
+          if (!mounted) return;
+          setState(() {
+            _actionError = 'Nenhum job pôde ser enfileirado para este lote.';
+            _starting = false;
+          });
+          return;
+        }
+        await widget.stateStore.saveActiveJobId(batchResult.jobIds.first);
+        if (!mounted) return;
+        setState(() => _starting = false);
+        if (widget.onBatchJobsStarted != null) {
+          widget.onBatchJobsStarted!(batchResult.jobIds);
+        } else {
+          widget.onJobStarted(batchResult.jobIds.first);
+        }
+        return;
+      }
+
       final job = await widget.api.startDistill(
-        sourceId: sourceId,
+        sourceId: sourceIds.first,
         lensIds: _selectedLensIds.toList(growable: false),
         modelProfile: _modelProfile,
         objective: objective.isEmpty ? null : objective,
@@ -281,9 +332,12 @@ class _LensesScreenState extends State<LensesScreen> {
                 ),
                 const SizedBox(height: DestiladorTokens.space1),
                 Text(
-                  _hasValidSource
+                  _isBatch
+                      ? 'Lote: ${_effectiveSourceIds.length} fontes selecionadas'
+                      : _hasValidSource
                       ? 'Fonte: ${widget.sourceTitle?.trim().isNotEmpty == true ? widget.sourceTitle!.trim() : widget.sourceId}'
                       : 'Nenhuma fonte selecionada.',
+                  key: const Key('lenses_source_summary'),
                   style: theme.textTheme.bodyMedium?.copyWith(
                     color: _hasValidSource
                         ? DestiladorColors.textSecondary
@@ -312,7 +366,9 @@ class _LensesScreenState extends State<LensesScreen> {
                 const SizedBox(height: DestiladorTokens.space3),
                 if (_loading)
                   const Padding(
-                    padding: EdgeInsets.symmetric(vertical: DestiladorTokens.space6),
+                    padding: EdgeInsets.symmetric(
+                      vertical: DestiladorTokens.space6,
+                    ),
                     child: Center(child: CircularProgressIndicator()),
                   )
                 else if (_loadError != null)
@@ -340,8 +396,9 @@ class _LensesScreenState extends State<LensesScreen> {
                     padding: const EdgeInsets.all(DestiladorTokens.space3),
                     decoration: BoxDecoration(
                       color: DestiladorColors.danger.withValues(alpha: 0.12),
-                      borderRadius:
-                          BorderRadius.circular(DestiladorTokens.radiusSm),
+                      borderRadius: BorderRadius.circular(
+                        DestiladorTokens.radiusSm,
+                      ),
                       border: Border.all(color: DestiladorColors.danger),
                     ),
                     child: Row(
@@ -368,7 +425,9 @@ class _LensesScreenState extends State<LensesScreen> {
                 const SizedBox(height: DestiladorTokens.space4),
                 if (!_canStart && !_starting)
                   Padding(
-                    padding: const EdgeInsets.only(bottom: DestiladorTokens.space2),
+                    padding: const EdgeInsets.only(
+                      bottom: DestiladorTokens.space2,
+                    ),
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
@@ -406,7 +465,11 @@ class _LensesScreenState extends State<LensesScreen> {
                           )
                         : const Icon(Icons.play_arrow_rounded),
                     label: Text(
-                      _starting ? 'Iniciando...' : 'Iniciar destilação',
+                      _starting
+                          ? 'Iniciando...'
+                          : _isBatch
+                          ? 'Iniciar destilação (${_effectiveSourceIds.length} fontes)'
+                          : 'Iniciar destilação',
                     ),
                   ),
                 ),
@@ -464,10 +527,7 @@ class _LensesScreenState extends State<LensesScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Text(
-            'Nenhuma lente disponível',
-            style: theme.textTheme.titleMedium,
-          ),
+          Text('Nenhuma lente disponível', style: theme.textTheme.titleMedium),
           const SizedBox(height: DestiladorTokens.space1),
           Text(
             'Crie uma lente personalizada para começar a destilação.',
@@ -489,9 +549,7 @@ class _LensesScreenState extends State<LensesScreen> {
         label: '${lens.title}. ${lens.description}',
         button: true,
         child: Material(
-          color: selected
-              ? const Color(0xFF1F3327)
-              : DestiladorColors.surface,
+          color: selected ? const Color(0xFF1F3327) : DestiladorColors.surface,
           borderRadius: BorderRadius.circular(DestiladorTokens.radiusMd),
           child: InkWell(
             key: Key('lens_item_${lens.id}'),
@@ -558,10 +616,7 @@ class _LensesScreenState extends State<LensesScreen> {
                           ),
                         ),
                         const SizedBox(height: DestiladorTokens.space1),
-                        Text(
-                          example,
-                          style: theme.textTheme.bodySmall,
-                        ),
+                        Text(example, style: theme.textTheme.bodySmall),
                       ],
                     ),
                   ),
@@ -579,26 +634,18 @@ class _LensesScreenState extends State<LensesScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Text(
-          'Perfil de modelo',
-          style: theme.textTheme.titleMedium,
-        ),
+        Text('Perfil de modelo', style: theme.textTheme.titleMedium),
         const SizedBox(height: DestiladorTokens.space2),
         DropdownButtonFormField<String>(
           key: const Key('model_profile_dropdown'),
           initialValue: _modelProfile,
           isExpanded: true,
-          decoration: const InputDecoration(
-            labelText: 'Motor de extração',
-          ),
+          decoration: const InputDecoration(labelText: 'Motor de extração'),
           items: _modelProfiles
               .map(
                 (profile) => DropdownMenuItem<String>(
                   value: profile.id,
-                  child: Text(
-                    profile.label,
-                    overflow: TextOverflow.ellipsis,
-                  ),
+                  child: Text(profile.label, overflow: TextOverflow.ellipsis),
                 ),
               )
               .toList(growable: false),
@@ -611,10 +658,7 @@ class _LensesScreenState extends State<LensesScreen> {
                 },
         ),
         const SizedBox(height: DestiladorTokens.space2),
-        Text(
-          active.description,
-          style: theme.textTheme.bodySmall,
-        ),
+        Text(active.description, style: theme.textTheme.bodySmall),
         if (active.isRemote) ...<Widget>[
           const SizedBox(height: DestiladorTokens.space2),
           Container(

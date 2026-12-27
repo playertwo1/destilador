@@ -1,0 +1,44 @@
+exclude: ^(fonte/|visual/|\.t3-swarm/|\.venv/|build/|dist/)
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: trailing-whitespace
+        exclude: \.md$
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-json
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        args: ["--maxkb=1024"]
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.9.6
+    hooks:
+      - id: ruff
+        args: ["--fix"]
+      - id: ruff-format
+
+  - repo: local
+    hooks:
+      - id: mypy
+        name: mypy (packages & services)
+        entry: mypy packages services
+        language: system
+        types: [python]
+        pass_filenames: false
+
+      - id: dart-format
+        name: dart format (apps/client)
+        entry: bash -c 'cd apps/client && dart format --output=none --set-exit-if-changed lib test'
+        language: system
+        files: ^apps/client/(lib|test)/.*\.dart$
+        pass_filenames: false
+
+      - id: check-versions
+        name: check cross-manifest versions
+        entry: python3 scripts/check_versions.py
+        language: system
+        files: ^(packages/domain/version\.py|pyproject\.toml|apps/client/pubspec\.yaml)$
+        pass_filenames: false

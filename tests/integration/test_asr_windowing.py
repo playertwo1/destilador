@@ -318,10 +318,7 @@ def test_asr_window_checkpoint_resume_and_reuse_existing(tmp_path: Path) -> None
 def test_chunk_segments_preserves_all_ids_overlap_and_oversized_segment(tmp_path: Path) -> None:
     """Chunking preserva 100% dos segment_ids, sobreposição e segmentos acima de max_tokens."""
     db, source_id = _make_db(tmp_path)
-    segments_data = [
-        {"id": f"seg-{i}", "text": " ".join(["palavra"] * 100)}
-        for i in range(15)
-    ]
+    segments_data = [{"id": f"seg-{i}", "text": " ".join(["palavra"] * 100)} for i in range(15)]
     # Segmento gigante > max_tokens (1200) que não deve ser truncado nem descartado.
     oversized_text = " ".join(["gigante"] * 1100)
     assert estimate_tokens(oversized_text) > 1200
@@ -373,9 +370,9 @@ def test_chunk_segments_preserves_all_ids_overlap_and_oversized_segment(tmp_path
     assert len(oversized_chunks) == 1
     assert oversized_chunks[0].segment_ids == ["seg-oversized"]
     assert oversized_chunks[0].text == oversized_text
-    assert oversized_chunks[0].text_hash == hashlib.sha256(
-        oversized_text.encode("utf-8")
-    ).hexdigest()
+    assert (
+        oversized_chunks[0].text_hash == hashlib.sha256(oversized_text.encode("utf-8")).hexdigest()
+    )
 
     persisted = persist_chunks(db, "tr-1", chunks)
     assert len(persisted) == len(chunks)

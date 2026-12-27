@@ -117,13 +117,9 @@ def parse_srt(text: str) -> list[SubtitleSegment]:
         end_token = parts[1].strip().split()[0] if parts[1].strip() else ""
         end_ms = _parse_srt_timestamp(end_token)
         if start_ms < 0 or end_ms <= start_ms:
-            raise _validation_error(
-                f"Intervalo de tempo SRT inválido: {start_ms} -> {end_ms}."
-            )
+            raise _validation_error(f"Intervalo de tempo SRT inválido: {start_ms} -> {end_ms}.")
         if prev_start_ms is not None and start_ms < prev_start_ms:
-            raise _validation_error(
-                f"Cues SRT fora de ordem: {start_ms} < {prev_start_ms}."
-            )
+            raise _validation_error(f"Cues SRT fora de ordem: {start_ms} < {prev_start_ms}.")
 
         cue_text = _clean_cue_text(lines[cursor + 1 :])
         if not cue_text:
@@ -167,11 +163,7 @@ def parse_vtt(text: str) -> list[SubtitleSegment]:
             continue
 
         # Ignora blocos de metadados válidos do padrão WebVTT.
-        if (
-            lines[0].startswith("NOTE")
-            or lines[0] == "STYLE"
-            or lines[0] == "REGION"
-        ):
+        if lines[0].startswith("NOTE") or lines[0] == "STYLE" or lines[0] == "REGION":
             continue
 
         cursor = 0
@@ -190,13 +182,9 @@ def parse_vtt(text: str) -> list[SubtitleSegment]:
         end_token = parts[1].strip().split()[0] if parts[1].strip() else ""
         end_ms = _parse_vtt_timestamp(end_token)
         if start_ms < 0 or end_ms <= start_ms:
-            raise _validation_error(
-                f"Intervalo de tempo VTT inválido: {start_ms} -> {end_ms}."
-            )
+            raise _validation_error(f"Intervalo de tempo VTT inválido: {start_ms} -> {end_ms}.")
         if prev_start_ms is not None and start_ms < prev_start_ms:
-            raise _validation_error(
-                f"Cues VTT fora de ordem: {start_ms} < {prev_start_ms}."
-            )
+            raise _validation_error(f"Cues VTT fora de ordem: {start_ms} < {prev_start_ms}.")
 
         cue_text = _clean_cue_text(lines[cursor + 1 :])
         if not cue_text:

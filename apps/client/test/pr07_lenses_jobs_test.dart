@@ -8,11 +8,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _FakeApiClient implements DestiladorApiClient {
-  _FakeApiClient({
-    List<LensItem>? initialLenses,
-    JobStatus? currentJob,
-  })  : lenses = List<LensItem>.from(initialLenses ?? _defaultLenses()),
-        _job = currentJob;
+  _FakeApiClient({List<LensItem>? initialLenses, JobStatus? currentJob})
+    : lenses = List<LensItem>.from(initialLenses ?? _defaultLenses()),
+      _job = currentJob;
 
   final List<LensItem> lenses;
   JobStatus? _job;
@@ -35,43 +33,43 @@ class _FakeApiClient implements DestiladorApiClient {
   }
 
   static List<LensItem> _defaultLenses() => const <LensItem>[
-        LensItem(
-          id: 'lens-tech',
-          key: 'technical',
-          title: 'Técnica',
-          description: 'Arquitetura, APIs e decisões de engenharia.',
-          prompt: 'Extraia técnicas verificáveis.',
-          exampleShort: 'Ex.: Validar schema antes da chamada.',
-        ),
-        LensItem(
-          id: 'lens-prac',
-          key: 'practical',
-          title: 'Prática',
-          description: 'Passos acionáveis e recomendações objetivas.',
-          prompt: 'Extraia ações práticas.',
-        ),
-        LensItem(
-          id: 'lens-know',
-          key: 'knowledge',
-          title: 'Conhecimento',
-          description: 'Conceitos centrais e definições.',
-          prompt: 'Extraia conceitos.',
-        ),
-        LensItem(
-          id: 'lens-crit',
-          key: 'critical',
-          title: 'Crítica',
-          description: 'Lacunas, vieses e premissas sem prova.',
-          prompt: 'Extraia críticas.',
-        ),
-        LensItem(
-          id: 'lens-opp',
-          key: 'opportunities',
-          title: 'Oportunidades',
-          description: 'Ideias aplicáveis a produto ou estudo.',
-          prompt: 'Extraia oportunidades.',
-        ),
-      ];
+    LensItem(
+      id: 'lens-tech',
+      key: 'technical',
+      title: 'Técnica',
+      description: 'Arquitetura, APIs e decisões de engenharia.',
+      prompt: 'Extraia técnicas verificáveis.',
+      exampleShort: 'Ex.: Validar schema antes da chamada.',
+    ),
+    LensItem(
+      id: 'lens-prac',
+      key: 'practical',
+      title: 'Prática',
+      description: 'Passos acionáveis e recomendações objetivas.',
+      prompt: 'Extraia ações práticas.',
+    ),
+    LensItem(
+      id: 'lens-know',
+      key: 'knowledge',
+      title: 'Conhecimento',
+      description: 'Conceitos centrais e definições.',
+      prompt: 'Extraia conceitos.',
+    ),
+    LensItem(
+      id: 'lens-crit',
+      key: 'critical',
+      title: 'Crítica',
+      description: 'Lacunas, vieses e premissas sem prova.',
+      prompt: 'Extraia críticas.',
+    ),
+    LensItem(
+      id: 'lens-opp',
+      key: 'opportunities',
+      title: 'Oportunidades',
+      description: 'Ideias aplicáveis a produto ou estudo.',
+      prompt: 'Extraia oportunidades.',
+    ),
+  ];
 
   @override
   Future<List<LensItem>> listLenses() async =>
@@ -170,8 +168,7 @@ class _FakeApiClient implements DestiladorApiClient {
     String language = 'pt-BR',
     bool permissionConfirmed = true,
     String permissionBasis = 'user_confirmed',
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<void> deleteSource(String sourceId) => throw UnimplementedError();
@@ -185,8 +182,9 @@ class _FakeApiClient implements DestiladorApiClient {
     String? language,
     String? status,
     String? lens,
-  }) =>
-      throw UnimplementedError();
+    String? collectionId,
+    String? tag,
+  }) => throw UnimplementedError();
 
   @override
   Future<PreflightResult> preflight({
@@ -196,8 +194,7 @@ class _FakeApiClient implements DestiladorApiClient {
     String language = 'pt-BR',
     bool permissionConfirmed = false,
     String? url,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<UploadResult> uploadFile({
@@ -208,12 +205,47 @@ class _FakeApiClient implements DestiladorApiClient {
     String permissionBasis = 'user_confirmed',
     List<int>? bytes,
     String? filename,
-  }) =>
-      throw UnimplementedError();
+  }) => throw UnimplementedError();
 
   @override
   Future<String> exchangePairingCode(String code, String deviceName) =>
       throw UnimplementedError();
+
+  @override
+  Future<BatchPreflightResult> preflightBatch({
+    required List<Map<String, dynamic>> items,
+    String language = 'pt-BR',
+    bool permissionConfirmed = false,
+  }) => throw UnimplementedError();
+
+  @override
+  Future<BatchImportResult> uploadFilesBatch({
+    required List<String> filePaths,
+    List<String>? titles,
+    String language = 'pt-BR',
+    bool permissionConfirmed = true,
+    String permissionBasis = 'user_confirmed',
+  }) => throw UnimplementedError();
+
+  @override
+  Future<BatchImportResult> createUrlSourcesBatch({
+    required List<Map<String, dynamic>> items,
+    String language = 'pt-BR',
+    bool permissionConfirmed = true,
+    String permissionBasis = 'user_confirmed',
+    int maxEpisodes = 10,
+    bool expandRss = true,
+  }) => throw UnimplementedError();
+
+  @override
+  Future<BatchDistillResult> startDistillBatch({
+    required List<String> sourceIds,
+    List<String> lensIds = const <String>[],
+    String modelProfile = 'local_default',
+    bool reuseTranscript = true,
+    String? objective,
+    String? idempotencyKey,
+  }) => throw UnimplementedError();
 }
 
 Widget _wrap(
@@ -293,7 +325,10 @@ void main() {
 
         expect(api.startDistillCalls, 1);
         expect(api.lastDistillSourceId, 'src-1');
-        expect(api.lastLensIds, containsAll(<String>['lens-tech', 'lens-prac']));
+        expect(
+          api.lastLensIds,
+          containsAll(<String>['lens-tech', 'lens-prac']),
+        );
         expect(api.lastModelProfile, 'local_default');
         expect(api.lastObjective, 'Focar em trade-offs');
         expect(await store.loadActiveJobId(), 'job-123');
@@ -301,8 +336,9 @@ void main() {
       },
     );
 
-    testWidgets('bloqueia iniciar sem sourceId válido com explicação',
-        (tester) async {
+    testWidgets('bloqueia iniciar sem sourceId válido com explicação', (
+      tester,
+    ) async {
       tester.view.physicalSize = const Size(1000, 1200);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -336,8 +372,9 @@ void main() {
       );
     });
 
-    testWidgets('exibe aviso explícito ao selecionar perfil remoto',
-        (tester) async {
+    testWidgets('exibe aviso explícito ao selecionar perfil remoto', (
+      tester,
+    ) async {
       tester.view.physicalSize = const Size(1000, 1200);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -360,7 +397,9 @@ void main() {
 
       expect(find.byKey(const Key('remote_profile_warning')), findsNothing);
 
-      await tester.ensureVisible(find.byKey(const Key('model_profile_dropdown')));
+      await tester.ensureVisible(
+        find.byKey(const Key('model_profile_dropdown')),
+      );
       await tester.tap(find.byKey(const Key('model_profile_dropdown')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('remote_openai (Remoto)').last);
@@ -677,8 +716,9 @@ void main() {
   });
 
   group('Acessibilidade e responsividade (360x800, 200%)', () {
-    testWidgets('LensesScreen sem overflow e alvos >= 48 dp em 360x800 200%',
-        (tester) async {
+    testWidgets('LensesScreen sem overflow e alvos >= 48 dp em 360x800 200%', (
+      tester,
+    ) async {
       tester.view.physicalSize = const Size(360, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -757,7 +797,9 @@ void main() {
         await tester.pump(const Duration(milliseconds: 50));
 
         expect(tester.takeException(), isNull);
-        final transcriptFinder = find.byKey(const Key('open_transcript_button'));
+        final transcriptFinder = find.byKey(
+          const Key('open_transcript_button'),
+        );
         await tester.scrollUntilVisible(
           transcriptFinder,
           250,

@@ -312,7 +312,7 @@ def test_redact_text_masks_json_and_x_api_key() -> None:
         ('{"secret": "my super secret"}', "my super secret"),
         ('{"password": "abc\'123zz"}', "123zz"),
         ('{"password": "abc\'123zz"}', "abc'123zz"),
-        (r'{\"token\": \"abc123\"}', "abc123"),
+        (r"{\"token\": \"abc123\"}", "abc123"),
         (r"""{\"password\": \"abc'123zz\"}""", "123zz"),
         ('{"secret": "a\\"b\'c"}', "a\\\"b'c"),
         ("x-api-key: hdr-api-key-999", "hdr-api-key-999"),
@@ -358,8 +358,7 @@ def test_logs_do_not_record_search_query_m16(tmp_path: Path, caplog) -> None:
     assert resp.status_code == 200
 
     logged_text = "\n".join(
-        f"{record.getMessage()} {getattr(record, 'path', '')}"
-        for record in caplog.records
+        f"{record.getMessage()} {getattr(record, 'path', '')}" for record in caplog.records
     )
     assert "segredo_busca" not in logged_text
     assert "?q=" not in logged_text

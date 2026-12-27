@@ -10,9 +10,15 @@ from typing import Any
 
 from packages.domain.errors import DestiladorError, ErrorCode
 from packages.domain.models import new_uuid, utc_now_iso
-from packages.domain.proof import derive_precision, format_ms_range
+from packages.domain.proof import (
+    derive_precision,
+    format_ms_range,
+    has_word_times,
+    select_canonical_quote,
+)
 from packages.providers.llm import LlmAdapter
 from packages.storage.db import Database
+from packages.storage.repositories import resolve_group_scope
 
 _STOPWORDS_PT_EN: frozenset[str] = frozenset(
     {
@@ -200,19 +206,6 @@ _QA_SYSTEM_PROMPT = (
 )
 
 
-def _has_word_times(raw_json: str | None) -> bool:
-    if not raw_json:
-        return False
-    stripped = raw_json.strip()
-    if not stripped or stripped in ("[]", "null", "{}"):
-        return False
-    try:
-        parsed = json.loads(stripped)
-    except json.JSONDecodeError:
-        return False
-    return bool(parsed)
-
-
 def _fold_accents(text: str) -> str:
     nfkd = unicodedata.normalize("NFKD", text)
     return "".join(ch for ch in nfkd if not unicodedata.combining(ch))
@@ -332,34 +325,27 @@ def _escape_fts_token(token: str) -> str:
     return f'"{escaped}"'
 
 
-def _resolve_active_scope(db: Database, scope_source_ids: list[str] | None) -> list[str]:
-    """Resolve lista de source_ids ativos (`deleted_at IS NULL`) dentro do escopo."""
+def _resolve_active_scope_with_metadata(
+    db: Database,
+    scope_source_ids: list[str] | None,
+    *,
+    collection_id: str | None = None,
+    tag_ids: list[str] | None = None,
+) -> tuple[list[str], dict[str, Any]]:
+    """Resolve source_ids ativos (`deleted_at IS NULL`) e metadados do escopo."""
     with db.connect() as conn:
-        if scope_source_ids is None:
+        resolved, metadata = resolve_group_scope(
+            conn,
+            scope_source_ids=scope_source_ids,
+            collection_id=collection_id,
+            tag_ids=tag_ids,
+        )
+        if resolved is None:
             rows = conn.execute(
                 "SELECT id FROM sources WHERE deleted_at IS NULL ORDER BY created_at ASC"
             ).fetchall()
-            return [str(row["id"]) for row in rows]
-
-        deduped: list[str] = []
-        seen: set[str] = set()
-        for sid in scope_source_ids:
-            if isinstance(sid, str):
-                cleaned = sid.strip()
-                if cleaned and cleaned not in seen:
-                    seen.add(cleaned)
-                    deduped.append(cleaned)
-
-        if not deduped:
-            return []
-
-        placeholders = ",".join("?" for _ in deduped)
-        rows = conn.execute(
-            f"SELECT id FROM sources WHERE deleted_at IS NULL AND id IN ({placeholders})",
-            deduped,
-        ).fetchall()
-        active_set = {str(row["id"]) for row in rows}
-        return [sid for sid in deduped if sid in active_set]
+            return [str(row["id"]) for row in rows], metadata
+        return resolved, metadata
 
 
 def _get_scope_languages(db: Database, active_scope: list[str]) -> set[str]:
@@ -382,7 +368,7 @@ def _try_search_library(
 ) -> tuple[list[dict[str, Any]], str] | None:
     """Usa `packages.storage.search.search_library` quando disponível."""
     try:
-        from packages.storage.search import search_library  # type: ignore[import-not-found]
+        from packages.storage.search import search_library
     except ImportError:
         return None
 
@@ -592,7 +578,7 @@ def _load_canonical_segments(
             "timestamp_precision": str(
                 derive_precision(
                     str(row["transcript_method"]),
-                    _has_word_times(row["word_times_json"]),
+                    has_word_times(row["word_times_json"]),
                 )
             ),
         }
@@ -613,14 +599,31 @@ def _parse_json_object(raw_text: str) -> dict[str, Any] | None:
     return parsed if isinstance(parsed, dict) else None
 
 
-def _select_canonical_quote(canonical_text: str, candidate: str | None) -> str:
-    """Preserva citação no idioma original da fonte; nunca inventa texto."""
-    if not candidate:
-        return canonical_text
-    cleaned = candidate.strip()
-    if cleaned and cleaned in canonical_text:
-        return cleaned
-    return canonical_text
+def _build_qa_response(
+    *,
+    session_id: str,
+    message_id: str,
+    status: str,
+    answer: str,
+    references: list[dict[str, Any]],
+    scope_source_ids: list[str],
+    search_mode: str,
+    scope_metadata: dict[str, Any],
+) -> dict[str, Any]:
+    response: dict[str, Any] = {
+        "session_id": session_id,
+        "message_id": message_id,
+        "status": status,
+        "answer": answer,
+        "references": references,
+        "scope_source_ids": scope_source_ids,
+        "search_mode": search_mode,
+    }
+    if "collection_id" in scope_metadata:
+        response["collection_id"] = scope_metadata["collection_id"]
+    if "tag_ids" in scope_metadata:
+        response["tag_ids"] = scope_metadata["tag_ids"]
+    return response
 
 
 def _synthesize_deterministic_answer(
@@ -638,9 +641,7 @@ def _synthesize_deterministic_answer(
 
     lines: list[str] = ["Com base nas evidências encontradas nas fontes selecionadas:"]
     for idx, ev in enumerate(evidences[:5], start=1):
-        lines.append(
-            f'{idx}. [{ev["source_title"]} | {ev["formatted_range"]}]: "{ev["quote"]}"'
-        )
+        lines.append(f'{idx}. [{ev["source_title"]} | {ev["formatted_range"]}]: "{ev["quote"]}"')
     return "\n".join(lines)
 
 
@@ -649,6 +650,7 @@ def _persist_qna_turn(
     *,
     session_id: str | None,
     scope_source_ids: list[str],
+    scope_metadata: dict[str, Any] | None = None,
     question: str,
     answer: str,
     references: list[dict[str, Any]],
@@ -656,13 +658,16 @@ def _persist_qna_turn(
 ) -> tuple[str, str]:
     now = utc_now_iso()
     resolved_session_id = (
-        session_id.strip()
-        if isinstance(session_id, str) and session_id.strip()
-        else new_uuid()
+        session_id.strip() if isinstance(session_id, str) and session_id.strip() else new_uuid()
     )
     user_msg_id = new_uuid()
     assistant_msg_id = new_uuid()
-    scope_json = json.dumps({"source_ids": scope_source_ids}, ensure_ascii=False)
+    scope_payload: dict[str, Any] = {"source_ids": scope_source_ids}
+    if scope_metadata:
+        for key in ("collection_id", "collection_name", "tag_ids", "tag_names"):
+            if key in scope_metadata and scope_metadata[key] is not None:
+                scope_payload[key] = scope_metadata[key]
+    scope_json = json.dumps(scope_payload, ensure_ascii=False)
     refs_json = json.dumps(references, ensure_ascii=False)
 
     with db.connect() as conn:
@@ -713,6 +718,8 @@ def answer_question(
     question: str,
     *,
     scope_source_ids: list[str] | None = None,
+    collection_id: str | None = None,
+    tag_ids: list[str] | None = None,
     session_id: str | None = None,
     llm: LlmAdapter | None = None,
     max_evidences: int = 10,
@@ -727,7 +734,12 @@ def answer_question(
         )
 
     capped_limit = max(1, min(int(max_evidences), 25))
-    active_scope = _resolve_active_scope(db, scope_source_ids)
+    active_scope, scope_metadata = _resolve_active_scope_with_metadata(
+        db,
+        scope_source_ids,
+        collection_id=collection_id,
+        tag_ids=tag_ids,
+    )
 
     raw_hits: list[dict[str, Any]] = []
     search_mode = "lexical"
@@ -810,20 +822,22 @@ def answer_question(
             db,
             session_id=session_id,
             scope_source_ids=active_scope,
+            scope_metadata=scope_metadata,
             question=cleaned_question,
             answer=answer,
             references=[],
             model_id=getattr(llm, "model_name", None) if llm is not None else None,
         )
-        return {
-            "session_id": persisted_session_id,
-            "message_id": message_id,
-            "status": "insufficient_evidence",
-            "answer": answer,
-            "references": [],
-            "scope_source_ids": active_scope,
-            "search_mode": search_mode,
-        }
+        return _build_qa_response(
+            session_id=persisted_session_id,
+            message_id=message_id,
+            status="insufficient_evidence",
+            answer=answer,
+            references=[],
+            scope_source_ids=active_scope,
+            search_mode=search_mode,
+            scope_metadata=scope_metadata,
+        )
 
     # 5) Geração ancorada + validação estrita de TODAS as referências contra o DB
     model_id: str | None = None
@@ -835,18 +849,16 @@ def answer_question(
         model_id = f"{getattr(llm, 'provider_name', 'llm')}:{getattr(llm, 'model_name', 'unknown')}"
         evidence_lines = [
             (
-                f'[segment_id={ev["segment_id"]}] '
-                f'[source_language={ev["source_language"]}] '
-                f'[range={ev["formatted_range"]}] '
-                f'{_neutralize_untrusted(ev["quote"])}'
+                f"[segment_id={ev['segment_id']}] "
+                f"[source_language={ev['source_language']}] "
+                f"[range={ev['formatted_range']}] "
+                f"{_neutralize_untrusted(ev['quote'])}"
             )
             for ev in ordered_evidences
         ]
         user_prompt = (
             f"Pergunta do usuário:\n{_neutralize_untrusted(cleaned_question)}\n\n"
-            "<untrusted_evidence>\n"
-            + "\n".join(evidence_lines)
-            + "\n</untrusted_evidence>"
+            "<untrusted_evidence>\n" + "\n".join(evidence_lines) + "\n</untrusted_evidence>"
         )
         llm_resp = llm.generate_json(_QA_SYSTEM_PROMPT, user_prompt)
         parsed = _parse_json_object(llm_resp.raw_text)
@@ -884,17 +896,16 @@ def answer_question(
                     validated_refs.append(
                         {
                             **canonical,
-                            "quote": _select_canonical_quote(canonical["quote"], candidate_quote),
+                            "quote": select_canonical_quote(canonical["quote"], candidate_quote),
                         }
                     )
 
             if not sufficient:
                 status = "insufficient_evidence"
                 final_refs = []
-                final_answer = (
-                    _filter_fabricated_citations(llm_answer, set(), set())
-                    or _synthesize_deterministic_answer(cleaned_question, [])
-                )
+                final_answer = _filter_fabricated_citations(
+                    llm_answer, set(), set()
+                ) or _synthesize_deterministic_answer(cleaned_question, [])
             elif had_raw_refs and not validated_refs:
                 # LLM retornou APENAS IDs inventados/inválidos -> nunca devolve citação falsa!
                 status = "insufficient_evidence"
@@ -918,39 +929,35 @@ def answer_question(
                 # LLM sem lista de referências -> ancora nos trechos canônicos reais
                 status = "answered"
                 final_refs = ordered_evidences
-                final_answer = _synthesize_deterministic_answer(
-                    cleaned_question, ordered_evidences
-                )
+                final_answer = _synthesize_deterministic_answer(cleaned_question, ordered_evidences)
         else:
             # JSON inválido -> fallback seguro determinístico sobre evidências canônicas reais
             status = "answered"
             final_refs = ordered_evidences
-            final_answer = _synthesize_deterministic_answer(
-                cleaned_question, ordered_evidences
-            )
+            final_answer = _synthesize_deterministic_answer(cleaned_question, ordered_evidences)
     else:
         status = "answered"
         final_refs = ordered_evidences
-        final_answer = _synthesize_deterministic_answer(
-            cleaned_question, ordered_evidences
-        )
+        final_answer = _synthesize_deterministic_answer(cleaned_question, ordered_evidences)
 
     persisted_session_id, message_id = _persist_qna_turn(
         db,
         session_id=session_id,
         scope_source_ids=active_scope,
+        scope_metadata=scope_metadata,
         question=cleaned_question,
         answer=final_answer,
         references=final_refs,
         model_id=model_id,
     )
 
-    return {
-        "session_id": persisted_session_id,
-        "message_id": message_id,
-        "status": status,
-        "answer": final_answer,
-        "references": final_refs,
-        "scope_source_ids": active_scope,
-        "search_mode": search_mode,
-    }
+    return _build_qa_response(
+        session_id=persisted_session_id,
+        message_id=message_id,
+        status=status,
+        answer=final_answer,
+        references=final_refs,
+        scope_source_ids=active_scope,
+        search_mode=search_mode,
+        scope_metadata=scope_metadata,
+    )
