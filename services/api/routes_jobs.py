@@ -108,6 +108,7 @@ def _public_job(job: dict[str, Any]) -> dict[str, Any]:
     return {
         "job_id": job["id"],
         "source_id": job["source_id"],
+        "source_title": job.get("source_title"),
         "kind": job["kind"],
         "state": job["state"],
         "stage": job["stage"],
@@ -138,6 +139,15 @@ def create_jobs_router(db: Database, auth_dep: Any) -> APIRouter:
         dependencies=[Depends(auth_dep)],
     )
     repo = JobRepository(db)
+
+    @router.get("/jobs")
+    def list_jobs_endpoint(
+        active_only: bool = Query(default=False),
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> dict[str, Any]:
+        jobs = repo.list_jobs(active_only=active_only, limit=limit)
+        items = [_public_job(j) for j in jobs]
+        return {"items": items, "total": len(items)}
 
     @router.post("/sources/distill/batch", status_code=202)
     def distill_sources_batch(

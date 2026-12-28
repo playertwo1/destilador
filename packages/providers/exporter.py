@@ -14,7 +14,7 @@ from typing import Any
 from packages.domain.errors import DestiladorError, ErrorCode
 from packages.domain.models import new_uuid, utc_now_iso
 from packages.domain.proof import derive_precision, format_ms_range, has_word_times
-from packages.storage.db import Database
+from packages.storage.db import Database, chunked
 
 SUPPORTED_EXPORT_FORMATS: tuple[str, ...] = ("md", "txt", "json", "srt")
 SUPPORTED_MARKDOWN_PRESETS: tuple[str, ...] = ("default", "obsidian", "logseq", "minimal")
@@ -302,17 +302,20 @@ def _load_export_bundle(
                     "Escopo de exportação vazio.",
                     status_code=422,
                 )
-            placeholders = ",".join("?" for _ in deduped)
-            src_rows = conn.execute(
-                f"""
-                SELECT id, kind, canonical_url, external_id, title,
-                       duration_ms, language, permission_basis, created_at
-                FROM sources
-                WHERE id IN ({placeholders}) AND deleted_at IS NULL
-                ORDER BY created_at ASC
-                """,
-                deduped,
-            ).fetchall()
+            src_rows = []
+            for sid_chunk in chunked(deduped):
+                placeholders = ",".join("?" for _ in sid_chunk)
+                chunk_rows = conn.execute(
+                    f"""
+                    SELECT id, kind, canonical_url, external_id, title,
+                           duration_ms, language, permission_basis, created_at
+                    FROM sources
+                    WHERE id IN ({placeholders}) AND deleted_at IS NULL
+                    """,
+                    sid_chunk,
+                ).fetchall()
+                src_rows.extend(chunk_rows)
+            src_rows.sort(key=lambda r: str(r["created_at"]))
             if len(src_rows) != len(deduped):
                 raise DestiladorError(
                     ErrorCode.NOT_FOUND,
@@ -336,20 +339,250 @@ def _load_export_bundle(
                     status_code=404,
                 )
 
+        source_ids = [str(src["id"]) for src in src_rows]
+
+        # 1) Batch latest transcript per source
+        transcript_by_source: dict[str, Any] = {}
+        for sid_chunk in chunked(source_ids):
+            placeholders = ",".join("?" for _ in sid_chunk)
+            t_rows = conn.execute(
+                f"""
+                SELECT id, source_id, method, model_name, model_version, language,
+                       content_hash, duration_ms, created_at
+                FROM (
+                    SELECT
+                        id, source_id, method, model_name, model_version, language,
+                        content_hash, duration_ms, created_at,
+                        ROW_NUMBER() OVER (
+                            PARTITION BY source_id
+                            ORDER BY created_at DESC
+                        ) AS rn
+                    FROM transcripts
+                    WHERE source_id IN ({placeholders})
+                )
+                WHERE rn = 1
+                """,
+                sid_chunk,
+            ).fetchall()
+            for t_row in t_rows:
+                transcript_by_source[str(t_row["source_id"])] = t_row
+
+        # 2) Batch segments for selected transcripts
+        segments_by_transcript: dict[str, list[dict[str, Any]]] = {}
+        if include_transcript or require_transcript:
+            transcript_ids = [str(t_row["id"]) for t_row in transcript_by_source.values()]
+            method_by_transcript = {
+                str(t_row["id"]): str(t_row["method"]) for t_row in transcript_by_source.values()
+            }
+            for tid_chunk in chunked(transcript_ids):
+                placeholders = ",".join("?" for _ in tid_chunk)
+                seg_rows = conn.execute(
+                    f"""
+                    SELECT transcript_id, id, ordinal, start_ms, end_ms,
+                           text, speaker, word_times_json
+                    FROM segments
+                    WHERE transcript_id IN ({placeholders})
+                    ORDER BY ordinal ASC, start_ms ASC
+                    """,
+                    tid_chunk,
+                ).fetchall()
+                for seg in seg_rows:
+                    tid = str(seg["transcript_id"])
+                    start_ms = int(seg["start_ms"])
+                    end_ms = int(seg["end_ms"])
+                    segments_by_transcript.setdefault(tid, []).append(
+                        {
+                            "segment_id": str(seg["id"]),
+                            "ordinal": int(seg["ordinal"]),
+                            "start_ms": start_ms,
+                            "end_ms": end_ms,
+                            "formatted_range": format_ms_range(start_ms, end_ms),
+                            "text": str(seg["text"]).strip(),
+                            "speaker": seg["speaker"],
+                            "timestamp_precision": str(
+                                derive_precision(
+                                    method_by_transcript[tid],
+                                    has_word_times(seg["word_times_json"]),
+                                )
+                            ),
+                        }
+                    )
+
+        # 3) Batch insights and insight evidence
+        insights_by_source: dict[str, list[dict[str, Any]]] = {}
+        if include_insights:
+            raw_ins_by_source: dict[str, list[Any]] = {}
+            all_insight_ids: list[str] = []
+            for sid_chunk in chunked(source_ids):
+                placeholders = ",".join("?" for _ in sid_chunk)
+                ins_rows = conn.execute(
+                    f"""
+                    SELECT
+                        r.source_id,
+                        i.id,
+                        i.title,
+                        i.claim,
+                        i.kind,
+                        i.support_kind,
+                        i.relevance,
+                        i.created_at,
+                        l.key AS lens_key,
+                        l.title AS lens_title
+                    FROM insights i
+                    JOIN runs r ON r.id = i.run_id
+                    JOIN lenses l ON l.id = r.lens_id
+                    WHERE r.source_id IN ({placeholders}) AND i.status = 'valid'
+                    ORDER BY i.relevance DESC, i.created_at ASC
+                    """,
+                    sid_chunk,
+                ).fetchall()
+                for ins in ins_rows:
+                    ins_sid = str(ins["source_id"])
+                    raw_ins_by_source.setdefault(ins_sid, []).append(ins)
+                    all_insight_ids.append(str(ins["id"]))
+
+            evidences_by_insight: dict[str, list[dict[str, Any]]] = {}
+            for ins_chunk in chunked(all_insight_ids):
+                placeholders = ",".join("?" for _ in ins_chunk)
+                ev_rows = conn.execute(
+                    f"""
+                    SELECT
+                        e.insight_id,
+                        e.segment_id,
+                        e.quote,
+                        e.position,
+                        s.start_ms,
+                        s.end_ms,
+                        s.text AS segment_text,
+                        s.word_times_json,
+                        t.source_id,
+                        t.method AS transcript_method
+                    FROM evidence e
+                    JOIN segments s ON s.id = e.segment_id
+                    JOIN transcripts t ON t.id = s.transcript_id
+                    WHERE e.insight_id IN ({placeholders})
+                    ORDER BY e.position ASC, s.start_ms ASC
+                    """,
+                    ins_chunk,
+                ).fetchall()
+                for ev in ev_rows:
+                    start_ms = int(ev["start_ms"])
+                    end_ms = int(ev["end_ms"])
+                    evidences_by_insight.setdefault(str(ev["insight_id"]), []).append(
+                        {
+                            "source_id": str(ev["source_id"]),
+                            "segment_id": str(ev["segment_id"]),
+                            "start_ms": start_ms,
+                            "end_ms": end_ms,
+                            "formatted_range": format_ms_range(start_ms, end_ms),
+                            "quote": str(ev["quote"] or ev["segment_text"]).strip(),
+                            "timestamp_precision": str(
+                                derive_precision(
+                                    str(ev["transcript_method"]),
+                                    has_word_times(ev["word_times_json"]),
+                                )
+                            ),
+                        }
+                    )
+
+            for ins_sid, ins_list in raw_ins_by_source.items():
+                insights_by_source[ins_sid] = [
+                    {
+                        "id": str(ins["id"]),
+                        "title": str(ins["title"]),
+                        "claim": str(ins["claim"]),
+                        "kind": str(ins["kind"]),
+                        "support_kind": str(ins["support_kind"]),
+                        "relevance": int(ins["relevance"]),
+                        "lens_key": str(ins["lens_key"]),
+                        "lens_title": str(ins["lens_title"]),
+                        "references": evidences_by_insight.get(str(ins["id"]), []),
+                    }
+                    for ins in ins_list
+                ]
+
+        # 4) Batch highlights
+        highlights_by_source: dict[str, list[dict[str, Any]]] = {}
+        if include_highlights:
+            for sid_chunk in chunked(source_ids):
+                placeholders = ",".join("?" for _ in sid_chunk)
+                hl_rows = conn.execute(
+                    f"""
+                    SELECT
+                        id,
+                        source_id,
+                        transcript_id,
+                        segment_id,
+                        start_ms,
+                        end_ms,
+                        quote,
+                        note,
+                        created_at
+                    FROM transcript_highlights
+                    WHERE source_id IN ({placeholders})
+                    ORDER BY start_ms ASC, created_at ASC
+                    """,
+                    sid_chunk,
+                ).fetchall()
+                for hl in hl_rows:
+                    hl_start = int(hl["start_ms"])
+                    hl_end = int(hl["end_ms"])
+                    raw_hl_note = hl["note"]
+                    hl_note = (
+                        str(raw_hl_note).strip()
+                        if raw_hl_note is not None and str(raw_hl_note).strip()
+                        else None
+                    )
+                    hl_sid = str(hl["source_id"])
+                    highlights_by_source.setdefault(hl_sid, []).append(
+                        {
+                            "id": str(hl["id"]),
+                            "source_id": hl_sid,
+                            "transcript_id": str(hl["transcript_id"]),
+                            "segment_id": str(hl["segment_id"]),
+                            "start_ms": hl_start,
+                            "end_ms": hl_end,
+                            "formatted_range": format_ms_range(hl_start, hl_end),
+                            "quote": str(hl["quote"]).strip(),
+                            "note": hl_note,
+                            "created_at": str(hl["created_at"]),
+                        }
+                    )
+
+        # 5) Batch user notes
+        notes_by_source: dict[str, list[dict[str, Any]]] = {}
+        if include_notes:
+            for sid_chunk in chunked(source_ids):
+                placeholders = ",".join("?" for _ in sid_chunk)
+                note_rows = conn.execute(
+                    f"""
+                    SELECT id, source_id, insight_id, note, created_at
+                    FROM user_notes
+                    WHERE source_id IN ({placeholders})
+                    ORDER BY created_at ASC
+                    """,
+                    sid_chunk,
+                ).fetchall()
+                for n_row in note_rows:
+                    n_sid = str(n_row["source_id"])
+                    notes_by_source.setdefault(n_sid, []).append(
+                        {
+                            "id": str(n_row["id"]),
+                            "source_id": n_sid,
+                            "insight_id": (
+                                str(n_row["insight_id"])
+                                if n_row["insight_id"] is not None
+                                else None
+                            ),
+                            "note": str(n_row["note"]).strip(),
+                            "created_at": str(n_row["created_at"]),
+                        }
+                    )
+
         bundle: list[dict[str, Any]] = []
         for src in src_rows:
             sid = str(src["id"])
-            t_row = conn.execute(
-                """
-                SELECT id, method, model_name, model_version, language,
-                       content_hash, duration_ms, created_at
-                FROM transcripts
-                WHERE source_id = ?
-                ORDER BY created_at DESC
-                LIMIT 1
-                """,
-                (sid,),
-            ).fetchone()
+            t_row = transcript_by_source.get(sid)
 
             transcript_info: dict[str, Any] | None = None
             segments: list[dict[str, Any]] = []
@@ -367,183 +600,7 @@ def _load_export_bundle(
                     "duration_ms": t_row["duration_ms"],
                 }
                 if include_transcript or require_transcript:
-                    seg_rows = conn.execute(
-                        """
-                        SELECT id, ordinal, start_ms, end_ms, text, speaker, word_times_json
-                        FROM segments
-                        WHERE transcript_id = ?
-                        ORDER BY ordinal ASC, start_ms ASC
-                        """,
-                        (t_row["id"],),
-                    ).fetchall()
-                    for seg in seg_rows:
-                        start_ms = int(seg["start_ms"])
-                        end_ms = int(seg["end_ms"])
-                        segments.append(
-                            {
-                                "segment_id": str(seg["id"]),
-                                "ordinal": int(seg["ordinal"]),
-                                "start_ms": start_ms,
-                                "end_ms": end_ms,
-                                "formatted_range": format_ms_range(start_ms, end_ms),
-                                "text": str(seg["text"]).strip(),
-                                "speaker": seg["speaker"],
-                                "timestamp_precision": str(
-                                    derive_precision(
-                                        str(t_row["method"]),
-                                        has_word_times(seg["word_times_json"]),
-                                    )
-                                ),
-                            }
-                        )
-
-            insights: list[dict[str, Any]] = []
-            if include_insights:
-                ins_rows = conn.execute(
-                    """
-                    SELECT
-                        i.id,
-                        i.title,
-                        i.claim,
-                        i.kind,
-                        i.support_kind,
-                        i.relevance,
-                        i.created_at,
-                        l.key AS lens_key,
-                        l.title AS lens_title
-                    FROM insights i
-                    JOIN runs r ON r.id = i.run_id
-                    JOIN lenses l ON l.id = r.lens_id
-                    WHERE r.source_id = ? AND i.status = 'valid'
-                    ORDER BY i.relevance DESC, i.created_at ASC
-                    """,
-                    (sid,),
-                ).fetchall()
-
-                for ins in ins_rows:
-                    ev_rows = conn.execute(
-                        """
-                        SELECT
-                            e.segment_id,
-                            e.quote,
-                            e.position,
-                            s.start_ms,
-                            s.end_ms,
-                            s.text AS segment_text,
-                            s.word_times_json,
-                            t.source_id,
-                            t.method AS transcript_method
-                        FROM evidence e
-                        JOIN segments s ON s.id = e.segment_id
-                        JOIN transcripts t ON t.id = s.transcript_id
-                        WHERE e.insight_id = ?
-                        ORDER BY e.position ASC, s.start_ms ASC
-                        """,
-                        (ins["id"],),
-                    ).fetchall()
-                    evidences = []
-                    for ev in ev_rows:
-                        start_ms = int(ev["start_ms"])
-                        end_ms = int(ev["end_ms"])
-                        evidences.append(
-                            {
-                                "source_id": str(ev["source_id"]),
-                                "segment_id": str(ev["segment_id"]),
-                                "start_ms": start_ms,
-                                "end_ms": end_ms,
-                                "formatted_range": format_ms_range(start_ms, end_ms),
-                                "quote": str(ev["quote"] or ev["segment_text"]).strip(),
-                                "timestamp_precision": str(
-                                    derive_precision(
-                                        str(ev["transcript_method"]),
-                                        has_word_times(ev["word_times_json"]),
-                                    )
-                                ),
-                            }
-                        )
-                    insights.append(
-                        {
-                            "id": str(ins["id"]),
-                            "title": str(ins["title"]),
-                            "claim": str(ins["claim"]),
-                            "kind": str(ins["kind"]),
-                            "support_kind": str(ins["support_kind"]),
-                            "relevance": int(ins["relevance"]),
-                            "lens_key": str(ins["lens_key"]),
-                            "lens_title": str(ins["lens_title"]),
-                            "references": evidences,
-                        }
-                    )
-
-            highlights: list[dict[str, Any]] = []
-            if include_highlights:
-                hl_rows = conn.execute(
-                    """
-                    SELECT
-                        id,
-                        source_id,
-                        transcript_id,
-                        segment_id,
-                        start_ms,
-                        end_ms,
-                        quote,
-                        note,
-                        created_at
-                    FROM transcript_highlights
-                    WHERE source_id = ?
-                    ORDER BY start_ms ASC, created_at ASC
-                    """,
-                    (sid,),
-                ).fetchall()
-                for hl in hl_rows:
-                    hl_start = int(hl["start_ms"])
-                    hl_end = int(hl["end_ms"])
-                    raw_hl_note = hl["note"]
-                    hl_note = (
-                        str(raw_hl_note).strip()
-                        if raw_hl_note is not None and str(raw_hl_note).strip()
-                        else None
-                    )
-                    highlights.append(
-                        {
-                            "id": str(hl["id"]),
-                            "source_id": str(hl["source_id"]),
-                            "transcript_id": str(hl["transcript_id"]),
-                            "segment_id": str(hl["segment_id"]),
-                            "start_ms": hl_start,
-                            "end_ms": hl_end,
-                            "formatted_range": format_ms_range(hl_start, hl_end),
-                            "quote": str(hl["quote"]).strip(),
-                            "note": hl_note,
-                            "created_at": str(hl["created_at"]),
-                        }
-                    )
-
-            notes: list[dict[str, Any]] = []
-            if include_notes:
-                note_rows = conn.execute(
-                    """
-                    SELECT id, source_id, insight_id, note, created_at
-                    FROM user_notes
-                    WHERE source_id = ?
-                    ORDER BY created_at ASC
-                    """,
-                    (sid,),
-                ).fetchall()
-                for n_row in note_rows:
-                    notes.append(
-                        {
-                            "id": str(n_row["id"]),
-                            "source_id": str(n_row["source_id"]),
-                            "insight_id": (
-                                str(n_row["insight_id"])
-                                if n_row["insight_id"] is not None
-                                else None
-                            ),
-                            "note": str(n_row["note"]).strip(),
-                            "created_at": str(n_row["created_at"]),
-                        }
-                    )
+                    segments = segments_by_transcript.get(str(t_row["id"]), [])
 
             bundle.append(
                 {
@@ -560,9 +617,9 @@ def _load_export_bundle(
                     "transcript": transcript_info,
                     "subtitle_origin": subtitle_origin,
                     "segments": segments if (include_transcript or require_transcript) else [],
-                    "insights": insights,
-                    "highlights": highlights,
-                    "notes": notes,
+                    "insights": insights_by_source.get(sid, []),
+                    "highlights": highlights_by_source.get(sid, []),
+                    "notes": notes_by_source.get(sid, []),
                 }
             )
 

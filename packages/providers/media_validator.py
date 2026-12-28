@@ -342,9 +342,14 @@ def preflight_check_with_canonical(
         alternatives.append("confirm_permission")
 
     normalized_kind = kind.strip().lower()
-    if normalized_kind in ("url", "rss") or url is not None:
+    if normalized_kind in ("url", "rss", "article") or url is not None:
         adapter = SupportedUrlAdapter(allowed_hosts=allowed_hosts, resolver=resolver)
-        adapter_kind = "rss" if normalized_kind == "rss" else "url"
+        if normalized_kind == "rss":
+            adapter_kind = "rss"
+        elif normalized_kind == "article":
+            adapter_kind = "article"
+        else:
+            adapter_kind = "url"
         try:
             canonical_url = adapter.classify_and_validate((url or "").strip(), kind=adapter_kind)
         except DestiladorError as exc:
@@ -354,7 +359,12 @@ def preflight_check_with_canonical(
         else:
             path_ext = Path(urlsplit(canonical_url).path).suffix.lower()
             ext = path_ext or None
-            if adapter_kind == "url" and path_ext in SUBTITLE_EXTENSIONS:
+            if adapter_kind == "article":
+                requires_asr = False
+                warnings.append(
+                    "Artigo web: texto extraído localmente, etapa de ASR será ignorada."
+                )
+            elif adapter_kind == "url" and path_ext in SUBTITLE_EXTENSIONS:
                 requires_asr = False
                 warnings.append("Legenda fornecida diretamente: etapa de ASR será ignorada.")
             else:

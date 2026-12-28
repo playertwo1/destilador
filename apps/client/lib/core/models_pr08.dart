@@ -342,10 +342,16 @@ class HighlightItem {
     required this.quote,
     required this.createdAt,
     this.note,
+    this.sourceTitle,
+    this.reviewStatus = 'active',
+    this.reviewCount = 0,
+    this.lastReviewedAt,
+    this.nextReviewAt,
   });
 
   final String id;
   final String sourceId;
+  final String? sourceTitle;
   final String transcriptId;
   final String segmentId;
   final int startMs;
@@ -353,6 +359,10 @@ class HighlightItem {
   final String formattedRange;
   final String quote;
   final String? note;
+  final String reviewStatus;
+  final int reviewCount;
+  final String? lastReviewedAt;
+  final String? nextReviewAt;
   final String createdAt;
 
   factory HighlightItem.fromJson(Map<String, dynamic> json) {
@@ -361,9 +371,13 @@ class HighlightItem {
     final formatted = (json['formatted_range'] ?? json['formattedRange'])
         ?.toString();
     final rawNote = json['note']?.toString();
+    final rawTitle = (json['source_title'] ?? json['sourceTitle'])
+        ?.toString()
+        .trim();
     return HighlightItem(
       id: (json['id'] ?? '').toString(),
       sourceId: (json['source_id'] ?? json['sourceId'] ?? '').toString(),
+      sourceTitle: (rawTitle != null && rawTitle.isNotEmpty) ? rawTitle : null,
       transcriptId: (json['transcript_id'] ?? json['transcriptId'] ?? '')
           .toString(),
       segmentId: (json['segment_id'] ?? json['segmentId'] ?? '').toString(),
@@ -374,7 +388,45 @@ class HighlightItem {
           : formatMsRange(startMs, endMs),
       quote: (json['quote'] ?? '').toString(),
       note: (rawNote != null && rawNote.trim().isNotEmpty) ? rawNote : null,
+      reviewStatus: (json['review_status'] ?? json['reviewStatus'] ?? 'active')
+          .toString(),
+      reviewCount: _asInt(json['review_count'] ?? json['reviewCount']) ?? 0,
+      lastReviewedAt: (json['last_reviewed_at'] ?? json['lastReviewedAt'])
+          ?.toString(),
+      nextReviewAt: (json['next_review_at'] ?? json['nextReviewAt'])
+          ?.toString(),
       createdAt: (json['created_at'] ?? json['createdAt'] ?? '').toString(),
+    );
+  }
+}
+
+/// Página de destaques da biblioteca global (`GET /v1/highlights`).
+class HighlightListPage {
+  const HighlightListPage({
+    required this.items,
+    required this.total,
+    required this.limit,
+    required this.offset,
+  });
+
+  final List<HighlightItem> items;
+  final int total;
+  final int limit;
+  final int offset;
+
+  factory HighlightListPage.fromJson(Map<String, dynamic> json) {
+    final rawItems = json['items'];
+    final items = rawItems is List
+        ? rawItems
+              .whereType<Map<String, dynamic>>()
+              .map(HighlightItem.fromJson)
+              .toList(growable: false)
+        : const <HighlightItem>[];
+    return HighlightListPage(
+      items: items,
+      total: _asInt(json['total']) ?? items.length,
+      limit: _asInt(json['limit']) ?? 50,
+      offset: _asInt(json['offset']) ?? 0,
     );
   }
 }
@@ -638,27 +690,31 @@ class QaSessionMessage {
     required this.content,
     required this.citations,
     required this.createdAt,
+    this.status,
   });
 
   final String id;
   final String role;
   final String content;
   final List<QaReference> citations;
+  final String? status;
   final String createdAt;
 
   factory QaSessionMessage.fromJson(Map<String, dynamic> json) {
-    final rawCitations = json['citations'];
+    final rawCitations = json['references'] ?? json['citations'];
     final citations = rawCitations is List
         ? rawCitations
               .whereType<Map<String, dynamic>>()
               .map(QaReference.fromJson)
               .toList(growable: false)
         : const <QaReference>[];
+    final rawStatus = json['status']?.toString().trim();
     return QaSessionMessage(
       id: (json['id'] ?? '').toString(),
       role: (json['role'] ?? '').toString(),
-      content: (json['content'] ?? '').toString(),
+      content: (json['body'] ?? json['content'] ?? '').toString(),
       citations: citations,
+      status: (rawStatus != null && rawStatus.isNotEmpty) ? rawStatus : null,
       createdAt: (json['created_at'] ?? json['createdAt'] ?? '').toString(),
     );
   }

@@ -10,9 +10,10 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
+from typing import TypeVar
 
 from packages.domain.errors import DestiladorError, ErrorCode
 from packages.domain.models import new_uuid, utc_now_iso
@@ -378,6 +379,19 @@ def _restore_via_backup_api(staged_db: Path, target_db: Path) -> None:
         src_conn.close()
 
 
+SQLITE_IN_CHUNK_SIZE = 500
+_T = TypeVar("_T")
+
+
+def chunked(items: Sequence[_T], size: int = SQLITE_IN_CHUNK_SIZE) -> Iterator[list[_T]]:
+    """Divide uma sequência em blocos de até `size` elementos para cláusulas SQLite `IN`."""
+    if size <= 0:
+        raise ValueError("size must be positive")
+    items_list = list(items)
+    for idx in range(0, len(items_list), size):
+        yield items_list[idx : idx + size]
+
+
 class Database:
     """Gerencia o banco SQLite local com WAL, foreign keys, migrações e backup seguro."""
 
@@ -402,6 +416,28 @@ class Database:
             conn.commit()
         except Exception:
             conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    @contextmanager
+    def write_transaction(self) -> Iterator[sqlite3.Connection]:
+        """Abre transação de escrita serializada com `BEGIN IMMEDIATE`."""
+        conn = sqlite3.connect(str(self.db_path), timeout=5.0, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        try:
+            if not self._wal_configured:
+                conn.execute("PRAGMA journal_mode=WAL")
+                self._wal_configured = True
+            conn.execute("PRAGMA foreign_keys=ON")
+            conn.execute("PRAGMA busy_timeout=5000")
+            conn.execute("BEGIN IMMEDIATE")
+            yield conn
+            if conn.in_transaction:
+                conn.execute("COMMIT")
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
             raise
         finally:
             conn.close()

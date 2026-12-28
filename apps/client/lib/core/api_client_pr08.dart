@@ -44,6 +44,32 @@ abstract class DestiladorReadingApi {
 
   Future<void> deleteHighlight(String highlightId);
 
+  Future<HighlightListPage> listAllHighlights({
+    String? sourceId,
+    String? collectionId,
+    List<String>? tagIds,
+    int limit = 50,
+    int offset = 0,
+  }) async => HighlightListPage(
+    items: const <HighlightItem>[],
+    total: 0,
+    limit: limit,
+    offset: offset,
+  );
+
+  Future<List<HighlightItem>> listHighlightReviewQueue({
+    int limit = 5,
+    String? collectionId,
+    List<String>? tagIds,
+  }) async => const <HighlightItem>[];
+
+  Future<HighlightItem> reviewHighlight(
+    String highlightId,
+    String action,
+  ) async {
+    throw const ApiException(501, 'NOT_IMPLEMENTED', 'Revisão indisponível.');
+  }
+
   Future<List<int>?> fetchSourceMediaBytes(String sourceId);
 
   Future<bool> hasSourceMedia(String sourceId) async => false;
@@ -106,6 +132,7 @@ abstract class DestiladorReadingApi {
     required String profile,
     String? baseUrl,
     String? model,
+    String? apiKey,
   });
 
   Future<List<BackupInfo>> listBackups() async => const <BackupInfo>[];
@@ -330,6 +357,85 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
   }
 
   @override
+  Future<HighlightListPage> listAllHighlights({
+    String? sourceId,
+    String? collectionId,
+    List<String>? tagIds,
+    int limit = 50,
+    int offset = 0,
+  }) async {
+    final res = await _sendJson(
+      'GET',
+      '/v1/highlights',
+      query: <String, String?>{
+        if (sourceId != null && sourceId.trim().isNotEmpty)
+          'source_id': sourceId.trim(),
+        if (collectionId != null && collectionId.trim().isNotEmpty)
+          'collection_id': collectionId.trim(),
+        if (tagIds != null && tagIds.isNotEmpty) 'tag_ids': tagIds.first,
+        'limit': limit.toString(),
+        'offset': offset.toString(),
+      },
+    );
+    if (res is Map<String, dynamic>) {
+      return HighlightListPage.fromJson(res);
+    }
+    return HighlightListPage(
+      items: const <HighlightItem>[],
+      total: 0,
+      limit: limit,
+      offset: offset,
+    );
+  }
+
+  @override
+  Future<List<HighlightItem>> listHighlightReviewQueue({
+    int limit = 5,
+    String? collectionId,
+    List<String>? tagIds,
+  }) async {
+    final res = await _sendJson(
+      'GET',
+      '/v1/highlights/review',
+      query: <String, String?>{
+        'limit': limit.toString(),
+        if (collectionId != null && collectionId.trim().isNotEmpty)
+          'collection_id': collectionId.trim(),
+        if (tagIds != null && tagIds.isNotEmpty) 'tag_ids': tagIds.first,
+      },
+    );
+    if (res is List) {
+      return res
+          .whereType<Map<String, dynamic>>()
+          .map(HighlightItem.fromJson)
+          .toList(growable: false);
+    }
+    if (res is Map<String, dynamic> && res['items'] is List) {
+      return (res['items'] as List)
+          .whereType<Map<String, dynamic>>()
+          .map(HighlightItem.fromJson)
+          .toList(growable: false);
+    }
+    return const <HighlightItem>[];
+  }
+
+  @override
+  Future<HighlightItem> reviewHighlight(
+    String highlightId,
+    String action,
+  ) async {
+    final res = await _sendJson(
+      'POST',
+      '/v1/highlights/$highlightId/review',
+      body: <String, dynamic>{'action': action.trim().toLowerCase()},
+    );
+    if (res is Map<String, dynamic>) {
+      return HighlightItem.fromJson(res);
+    }
+    throw const ApiException(500, 'INVALID_RESPONSE', 'Resposta inválida.');
+  }
+
+  @override
   Future<List<int>?> fetchSourceMediaBytes(String sourceId) async {
     try {
       return await _sendBytes('GET', '/v1/sources/$sourceId/media');
@@ -529,6 +635,7 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
     required String profile,
     String? baseUrl,
     String? model,
+    String? apiKey,
   }) async {
     final res = await _sendJson(
       'POST',
@@ -538,6 +645,8 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
         if (baseUrl != null && baseUrl.trim().isNotEmpty)
           'base_url': baseUrl.trim(),
         if (model != null && model.trim().isNotEmpty) 'model': model.trim(),
+        if (apiKey != null && apiKey.trim().isNotEmpty)
+          'api_key': apiKey.trim(),
       },
     );
     if (res is Map<String, dynamic>) {

@@ -16,7 +16,7 @@ from packages.domain.errors import DestiladorError, ErrorCode
 from packages.domain.models import new_uuid, utc_now_iso
 from packages.domain.proof import format_ms_range
 from packages.storage.blobs import BlobStore
-from packages.storage.db import Database
+from packages.storage.db import SQLITE_IN_CHUNK_SIZE, Database, chunked
 from packages.storage.repositories import resolve_group_scope
 
 TOP_K_PER_CHANNEL = 30
@@ -891,16 +891,39 @@ def search_library(
                 "warnings": warnings,
             }
 
-        lexical_hits = _retrieve_lexical_candidates(
-            conn,
-            clean_query,
-            scope_source_ids=effective_scope_ids,
-            lens_id=lens_id,
-            language=language,
-            kind=kind,
-            entity_type=entity_type,
-            limit=TOP_K_PER_CHANNEL,
-        )
+        if effective_scope_ids is not None and len(effective_scope_ids) > SQLITE_IN_CHUNK_SIZE:
+            merged_lex: dict[tuple[str, str], dict[str, Any]] = {}
+            for scope_chunk in chunked(effective_scope_ids, SQLITE_IN_CHUNK_SIZE):
+                chunk_hits = _retrieve_lexical_candidates(
+                    conn,
+                    clean_query,
+                    scope_source_ids=scope_chunk,
+                    lens_id=lens_id,
+                    language=language,
+                    kind=kind,
+                    entity_type=entity_type,
+                    limit=TOP_K_PER_CHANNEL,
+                )
+                for h in chunk_hits:
+                    key = (str(h["entity_type"]), str(h["entity_id"]))
+                    prev = merged_lex.get(key)
+                    if prev is None or float(h["score"]) > float(prev["score"]):
+                        merged_lex[key] = h
+            lexical_hits = sorted(
+                merged_lex.values(),
+                key=lambda item: (-float(item["score"]), str(item["entity_id"])),
+            )[:TOP_K_PER_CHANNEL]
+        else:
+            lexical_hits = _retrieve_lexical_candidates(
+                conn,
+                clean_query,
+                scope_source_ids=effective_scope_ids,
+                lens_id=lens_id,
+                language=language,
+                kind=kind,
+                entity_type=entity_type,
+                limit=TOP_K_PER_CHANNEL,
+            )
 
         if not vector_enabled:
             final_hits = lexical_hits[:limit]
@@ -928,18 +951,43 @@ def search_library(
             }
 
         validated_query_vec = _validate_vector(query_vector, field_name="query_vector")
-        vector_hits = _retrieve_vector_candidates(
-            conn,
-            clean_query,
-            embedding_model_id=clean_model_id,
-            query_vector=validated_query_vec,
-            scope_source_ids=effective_scope_ids,
-            lens_id=lens_id,
-            language=language,
-            kind=kind,
-            entity_type=entity_type,
-            limit=TOP_K_PER_CHANNEL,
-        )
+        if effective_scope_ids is not None and len(effective_scope_ids) > SQLITE_IN_CHUNK_SIZE:
+            merged_vec: dict[tuple[str, str], dict[str, Any]] = {}
+            for scope_chunk in chunked(effective_scope_ids, SQLITE_IN_CHUNK_SIZE):
+                chunk_hits = _retrieve_vector_candidates(
+                    conn,
+                    clean_query,
+                    embedding_model_id=clean_model_id,
+                    query_vector=validated_query_vec,
+                    scope_source_ids=scope_chunk,
+                    lens_id=lens_id,
+                    language=language,
+                    kind=kind,
+                    entity_type=entity_type,
+                    limit=TOP_K_PER_CHANNEL,
+                )
+                for h in chunk_hits:
+                    key = (str(h["entity_type"]), str(h["entity_id"]))
+                    prev = merged_vec.get(key)
+                    if prev is None or float(h["score"]) > float(prev["score"]):
+                        merged_vec[key] = h
+            vector_hits = sorted(
+                merged_vec.values(),
+                key=lambda item: (-float(item["score"]), str(item["entity_id"])),
+            )[:TOP_K_PER_CHANNEL]
+        else:
+            vector_hits = _retrieve_vector_candidates(
+                conn,
+                clean_query,
+                embedding_model_id=clean_model_id,
+                query_vector=validated_query_vec,
+                scope_source_ids=effective_scope_ids,
+                lens_id=lens_id,
+                language=language,
+                kind=kind,
+                entity_type=entity_type,
+                limit=TOP_K_PER_CHANNEL,
+            )
 
     if not vector_hits:
         warnings.append(
@@ -1039,13 +1087,14 @@ def purge_deleted_source(
         fts_removed = max(0, cur_fts.rowcount)
 
         if highlight_ids:
-            placeholders = ",".join("?" for _ in highlight_ids)
-            cur_emb_hl = conn.execute(
-                "DELETE FROM embeddings "
-                f"WHERE entity_type = 'highlight' AND entity_id IN ({placeholders})",
-                highlight_ids,
-            )
-            embeddings_removed += max(0, cur_emb_hl.rowcount)
+            for id_chunk in chunked(highlight_ids):
+                placeholders = ",".join("?" for _ in id_chunk)
+                cur_emb_hl = conn.execute(
+                    "DELETE FROM embeddings "
+                    f"WHERE entity_type = 'highlight' AND entity_id IN ({placeholders})",
+                    id_chunk,
+                )
+                embeddings_removed += max(0, cur_emb_hl.rowcount)
 
         cur_hl = conn.execute(
             "DELETE FROM transcript_highlights WHERE source_id = ?",
@@ -1065,12 +1114,13 @@ def purge_deleted_source(
         export_ids = [str(row["id"]) for row in export_rows]
         export_safe_paths = [str(row["safe_path"]) for row in export_rows if row["safe_path"]]
         if export_ids:
-            placeholders = ",".join("?" for _ in export_ids)
-            cur_exp = conn.execute(
-                f"DELETE FROM exports WHERE id IN ({placeholders})",
-                export_ids,
-            )
-            exports_removed = max(0, cur_exp.rowcount)
+            for id_chunk in chunked(export_ids):
+                placeholders = ",".join("?" for _ in id_chunk)
+                cur_exp = conn.execute(
+                    f"DELETE FROM exports WHERE id IN ({placeholders})",
+                    id_chunk,
+                )
+                exports_removed += max(0, cur_exp.rowcount)
 
         conn.execute(
             "DELETE FROM collection_sources WHERE source_id = ?",
@@ -1088,22 +1138,24 @@ def purge_deleted_source(
         embeddings_removed += max(0, cur_emb_src.rowcount)
 
         if segment_ids:
-            placeholders = ",".join("?" for _ in segment_ids)
-            cur_emb_seg = conn.execute(
-                "DELETE FROM embeddings "
-                f"WHERE entity_type = 'segment' AND entity_id IN ({placeholders})",
-                segment_ids,
-            )
-            embeddings_removed += max(0, cur_emb_seg.rowcount)
+            for id_chunk in chunked(segment_ids):
+                placeholders = ",".join("?" for _ in id_chunk)
+                cur_emb_seg = conn.execute(
+                    "DELETE FROM embeddings "
+                    f"WHERE entity_type = 'segment' AND entity_id IN ({placeholders})",
+                    id_chunk,
+                )
+                embeddings_removed += max(0, cur_emb_seg.rowcount)
 
         if insight_ids:
-            placeholders = ",".join("?" for _ in insight_ids)
-            cur_emb_ins = conn.execute(
-                "DELETE FROM embeddings "
-                f"WHERE entity_type = 'insight' AND entity_id IN ({placeholders})",
-                insight_ids,
-            )
-            embeddings_removed += max(0, cur_emb_ins.rowcount)
+            for id_chunk in chunked(insight_ids):
+                placeholders = ",".join("?" for _ in id_chunk)
+                cur_emb_ins = conn.execute(
+                    "DELETE FROM embeddings "
+                    f"WHERE entity_type = 'insight' AND entity_id IN ({placeholders})",
+                    id_chunk,
+                )
+                embeddings_removed += max(0, cur_emb_ins.rowcount)
 
         media_rows = conn.execute(
             """

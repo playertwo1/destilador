@@ -561,6 +561,7 @@ class _FakeReadingApi extends DestiladorReadingApi {
     required String profile,
     String? baseUrl,
     String? model,
+    String? apiKey,
   }) => throw UnimplementedError();
 
   @override

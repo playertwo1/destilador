@@ -112,29 +112,6 @@ def _finalize_staged_upload_sync(
             data = b""
             mime = validate_magic_bytes(head, ext)
 
-        with db.connect() as conn:
-            dup_row = conn.execute(
-                """
-                SELECT ma.source_id
-                FROM media_assets ma
-                JOIN sources s ON s.id = ma.source_id
-                WHERE ma.sha256 = ? AND s.deleted_at IS NULL
-                LIMIT 1
-                """,
-                (sha256,),
-            ).fetchone()
-        if dup_row is not None:
-            return (
-                "duplicate",
-                {
-                    "existing_source_id": str(dup_row["source_id"]),
-                    "sha256": sha256,
-                    "bytes": byte_size,
-                    "mime": mime,
-                    "message": "Arquivo duplicado já cadastrado para outra fonte ativa.",
-                },
-            )
-
         if is_subtitle:
             try:
                 text = data.decode("utf-8")
@@ -162,7 +139,29 @@ def _finalize_staged_upload_sync(
     kind = "subtitle" if is_subtitle else ("document" if is_document else "media")
     duration_ms = max(s.end_ms for s in parsed_segments) if parsed_segments else None
 
-    with db.connect() as conn:
+    with db.write_transaction() as conn:
+        dup_row = conn.execute(
+            """
+            SELECT ma.source_id
+            FROM media_assets ma
+            JOIN sources s ON s.id = ma.source_id
+            WHERE ma.sha256 = ? AND s.deleted_at IS NULL
+            LIMIT 1
+            """,
+            (stored_sha,),
+        ).fetchone()
+        if dup_row is not None:
+            return (
+                "duplicate",
+                {
+                    "existing_source_id": str(dup_row["source_id"]),
+                    "sha256": stored_sha,
+                    "bytes": byte_size,
+                    "mime": mime,
+                    "message": "Arquivo duplicado já cadastrado para outra fonte ativa.",
+                },
+            )
+
         conn.execute(
             """
             INSERT INTO sources (

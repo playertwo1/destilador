@@ -191,39 +191,122 @@ class JobRepository:
             row = conn.execute(
                 """
                 SELECT
-                    id,
-                    source_id,
-                    kind,
-                    state,
-                    stage,
-                    work_done,
-                    work_total,
-                    attempts,
-                    lease_until,
-                    heartbeat_at,
-                    error_code,
-                    idempotency_key,
-                    created_at,
-                    updated_at,
-                    json_extract(params_json, '$._meta.parent_job_id') AS parent_job_id,
-                    json_extract(params_json, '$._meta.lease_owner') AS lease_owner,
-                    json_extract(params_json, '$._meta.worker_id') AS worker_id
-                FROM jobs
-                WHERE id = ?
+                    j.id,
+                    j.source_id,
+                    s.title AS source_title,
+                    j.kind,
+                    j.state,
+                    j.stage,
+                    j.work_done,
+                    j.work_total,
+                    j.attempts,
+                    j.lease_until,
+                    j.heartbeat_at,
+                    j.error_code,
+                    j.idempotency_key,
+                    j.created_at,
+                    j.updated_at,
+                    json_extract(j.params_json, '$._meta.parent_job_id') AS parent_job_id,
+                    json_extract(j.params_json, '$._meta.lease_owner') AS lease_owner,
+                    json_extract(j.params_json, '$._meta.worker_id') AS worker_id
+                FROM jobs j
+                LEFT JOIN sources s ON s.id = j.source_id
+                WHERE j.id = ?
                 """,
                 (job_id,),
             ).fetchone()
             if row is None:
                 return None
-            data = dict(row)
-            attempts = int(data.get("attempts") or 0)
-            data["lease_owner"] = data.get("lease_owner") or data.get("worker_id")
-            data["can_retry"] = (
-                data["state"] in RETRYABLE_STATES
-                and attempts < max_attempts
-                and data.get("error_code") != "MAX_ATTEMPTS_EXCEEDED"
-            )
-            return data
+            return self._status_row_to_dict(row, max_attempts=max_attempts)
+
+    @staticmethod
+    def _status_row_to_dict(
+        row: Any,
+        *,
+        max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+    ) -> dict[str, Any]:
+        data = dict(row)
+        attempts = int(data.get("attempts") or 0)
+        data["lease_owner"] = data.get("lease_owner") or data.get("worker_id")
+        data["can_retry"] = (
+            data["state"] in RETRYABLE_STATES
+            and attempts < max_attempts
+            and data.get("error_code") != "MAX_ATTEMPTS_EXCEEDED"
+        )
+        return data
+
+    def list_jobs(
+        self,
+        *,
+        active_only: bool = False,
+        limit: int = 50,
+        max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+    ) -> list[dict[str, Any]]:
+        """Lista jobs ativos ou recentes ordenados por criação, incluindo `source_title`."""
+        capped_limit = max(1, min(int(limit), 200))
+        with self.db.connect() as conn:
+            if active_only:
+                active_states = ("queued", *PIPELINE_STAGES)
+                placeholders = ",".join("?" for _ in active_states)
+                rows = conn.execute(
+                    f"""
+                    SELECT
+                        j.id,
+                        j.source_id,
+                        s.title AS source_title,
+                        j.kind,
+                        j.state,
+                        j.stage,
+                        j.work_done,
+                        j.work_total,
+                        j.attempts,
+                        j.lease_until,
+                        j.heartbeat_at,
+                        j.error_code,
+                        j.idempotency_key,
+                        j.created_at,
+                        j.updated_at,
+                        json_extract(j.params_json, '$._meta.parent_job_id') AS parent_job_id,
+                        json_extract(j.params_json, '$._meta.lease_owner') AS lease_owner,
+                        json_extract(j.params_json, '$._meta.worker_id') AS worker_id
+                    FROM jobs j
+                    LEFT JOIN sources s ON s.id = j.source_id
+                    WHERE j.state IN ({placeholders})
+                    ORDER BY j.created_at ASC, j.rowid ASC
+                    LIMIT ?
+                    """,
+                    [*active_states, capped_limit],
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT
+                        j.id,
+                        j.source_id,
+                        s.title AS source_title,
+                        j.kind,
+                        j.state,
+                        j.stage,
+                        j.work_done,
+                        j.work_total,
+                        j.attempts,
+                        j.lease_until,
+                        j.heartbeat_at,
+                        j.error_code,
+                        j.idempotency_key,
+                        j.created_at,
+                        j.updated_at,
+                        json_extract(j.params_json, '$._meta.parent_job_id') AS parent_job_id,
+                        json_extract(j.params_json, '$._meta.lease_owner') AS lease_owner,
+                        json_extract(j.params_json, '$._meta.worker_id') AS worker_id
+                    FROM jobs j
+                    LEFT JOIN sources s ON s.id = j.source_id
+                    ORDER BY j.created_at DESC, j.rowid DESC
+                    LIMIT ?
+                    """,
+                    (capped_limit,),
+                ).fetchall()
+            return [self._status_row_to_dict(row, max_attempts=max_attempts) for row in rows]
 
     def save_asr_window(
         self,

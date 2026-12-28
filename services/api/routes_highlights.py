@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from fastapi.responses import FileResponse, Response
 
 from packages.domain.errors import DestiladorError, ErrorCode
-from packages.domain.models import HighlightCreate, HighlightDeleteOut, HighlightOut
+from packages.domain.models import (
+    HighlightCreate,
+    HighlightDeleteOut,
+    HighlightListOut,
+    HighlightOut,
+    HighlightReviewIn,
+)
 from packages.storage.blobs import BlobStore
 from packages.storage.db import Database
 from packages.storage.repositories import HighlightRepository, SourceRepository
@@ -24,6 +30,53 @@ def create_highlights_router(
     router = APIRouter(dependencies=[Depends(auth_dep)])
     highlights_repo = HighlightRepository(db)
     sources_repo = SourceRepository(db)
+
+    @router.get(
+        "/v1/highlights",
+        response_model=HighlightListOut,
+    )
+    def list_all_highlights(
+        source_id: Annotated[str | None, Query()] = None,
+        collection_id: Annotated[str | None, Query()] = None,
+        tag_ids: Annotated[list[str] | None, Query()] = None,
+        limit: Annotated[int, Query(ge=1, le=200)] = 50,
+        offset: Annotated[int, Query(ge=0)] = 0,
+    ) -> dict[str, Any]:
+        return highlights_repo.list_all_highlights(
+            source_id=source_id,
+            collection_id=collection_id,
+            tag_ids=tag_ids,
+            limit=limit,
+            offset=offset,
+        )
+
+    @router.get(
+        "/v1/highlights/review",
+        response_model=list[HighlightOut],
+    )
+    def list_highlight_review_queue(
+        limit: Annotated[int, Query(ge=1, le=50)] = 5,
+        collection_id: Annotated[str | None, Query()] = None,
+        tag_ids: Annotated[list[str] | None, Query()] = None,
+    ) -> list[dict[str, Any]]:
+        return highlights_repo.list_review_queue(
+            limit=limit,
+            collection_id=collection_id,
+            tag_ids=tag_ids,
+        )
+
+    @router.post(
+        "/v1/highlights/{highlight_id}/review",
+        response_model=HighlightOut,
+    )
+    def review_highlight(
+        highlight_id: str,
+        payload: HighlightReviewIn,
+    ) -> dict[str, Any]:
+        return highlights_repo.record_highlight_review(
+            highlight_id=highlight_id,
+            action=payload.action,
+        )
 
     @router.get(
         "/v1/sources/{source_id}/highlights",

@@ -1,4 +1,4 @@
--- 0010_document_extract_method.sql: estende transcripts.method para permitir 'document_extract'.
+-- 0011_document_extract_method.sql: estende transcripts.method para permitir 'document_extract'.
 
 PRAGMA foreign_keys = OFF;
 

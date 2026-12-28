@@ -221,11 +221,11 @@ function Run-PreflightChecks {
         $failures++
     }
 
-    $gradlew = Join-Path $AndroidDir "gradlew.bat"
-    if (Test-Path $gradlew) {
-        Write-CheckLine -Name "Gradle Wrapper" -Status "OK" -Detail $gradlew
+    $gradleWrapperProps = Join-Path $AndroidDir "gradle\wrapper\gradle-wrapper.properties"
+    if (Test-Path $gradleWrapperProps) {
+        Write-CheckLine -Name "Gradle Wrapper Properties" -Status "OK" -Detail $gradleWrapperProps
     } else {
-        Write-CheckLine -Name "Gradle Wrapper" -Status "FAIL" -Detail "Ausente em $gradlew"
+        Write-CheckLine -Name "Gradle Wrapper Properties" -Status "FAIL" -Detail "Ausente em $gradleWrapperProps"
         $failures++
     }
 
@@ -263,11 +263,16 @@ if ($Mode -eq "release") {
 
 $checkFailures = Run-PreflightChecks
 
-if ($CheckOnly) {
-    if ($checkFailures -gt 0) {
+if ($checkFailures -gt 0) {
+    if ($CheckOnly) {
         Write-Host "[package_android] CheckOnly concluido com $checkFailures pendencia(s)."
-        exit 1
+    } else {
+        Write-Host "[package_android] ERRO: preflight falhou com $checkFailures pendencia(s). Corrija antes de empacotar."
     }
+    exit 1
+}
+
+if ($CheckOnly) {
     Write-Host "[package_android] CheckOnly concluido: pre-requisitos OK."
     exit 0
 }

@@ -2,9 +2,11 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/api_client.dart';
+import '../../core/api_client_pr08.dart';
 import '../../core/models.dart';
 import '../../core/session_store.dart';
 import '../../core/theme.dart';
+import '../../core/ui_labels.dart';
 import '../../shared/actionable_empty_state.dart';
 import 'custom_lens_dialog.dart';
 
@@ -40,15 +42,15 @@ List<_ModelProfileOption> get _modelProfiles => <_ModelProfileOption>[
       label: 'Simulação offline (desenvolvimento)',
       description: 'Gera resposta simulada para testes sem consumir modelo.',
     ),
-  const _ModelProfileOption(
+  _ModelProfileOption(
     id: 'remote_openai',
-    label: 'remote_openai (Remoto)',
+    label: formatProviderProfileLabel('remote_openai'),
     description: 'Envia trechos da transcrição para provedor externo.',
     isRemote: true,
   ),
-  const _ModelProfileOption(
+  _ModelProfileOption(
     id: 'remote_gemini',
-    label: 'remote_gemini (Remoto)',
+    label: formatProviderProfileLabel('remote_gemini'),
     description: 'Envia trechos da transcrição para provedor externo.',
     isRemote: true,
   ),
@@ -73,22 +75,26 @@ class LensesScreen extends StatefulWidget {
   const LensesScreen({
     super.key,
     required this.api,
+    this.readingApi,
     required this.stateStore,
     required this.sourceId,
     this.sourceTitle,
     this.batchSources,
     required this.onJobStarted,
     this.onBatchJobsStarted,
+    this.onOpenSettings,
     this.onBack,
   });
 
   final DestiladorApiClient api;
+  final DestiladorReadingApi? readingApi;
   final ClientStateStore stateStore;
   final String? sourceId;
   final String? sourceTitle;
   final List<ImportedSourceRef>? batchSources;
   final void Function(String jobId) onJobStarted;
   final void Function(List<String> jobIds)? onBatchJobsStarted;
+  final VoidCallback? onOpenSettings;
   final VoidCallback? onBack;
 
   @override
@@ -103,6 +109,9 @@ class _LensesScreenState extends State<LensesScreen> {
   String _modelProfile = 'local_default';
   bool _loading = true;
   bool _starting = false;
+  bool _remoteEnabled = false;
+  bool _remoteConsentLoaded = false;
+  bool _enablingRemote = false;
   String? _loadError;
   String? _actionError;
   String? _pendingIdempotencyKey;
@@ -124,8 +133,17 @@ class _LensesScreenState extends State<LensesScreen> {
 
   bool get _hasValidSource => _effectiveSourceIds.isNotEmpty;
 
+  bool get _needsRemoteConsent =>
+      widget.readingApi != null &&
+      _remoteConsentLoaded &&
+      _activeProfile.isRemote &&
+      !_remoteEnabled;
+
   bool get _canStart =>
-      _hasValidSource && _selectedLensIds.isNotEmpty && !_starting;
+      _hasValidSource &&
+      _selectedLensIds.isNotEmpty &&
+      !_starting &&
+      !_needsRemoteConsent;
 
   _ModelProfileOption get _activeProfile => _modelProfiles.firstWhere(
     (p) => p.id == _modelProfile,
@@ -136,6 +154,52 @@ class _LensesScreenState extends State<LensesScreen> {
   void initState() {
     super.initState();
     _loadLenses();
+    _loadRemoteConsent();
+  }
+
+  Future<void> _loadRemoteConsent() async {
+    final readingApi = widget.readingApi;
+    if (readingApi == null) return;
+    try {
+      final settings = await readingApi.getSettings();
+      if (!mounted) return;
+      setState(() {
+        _remoteEnabled = settings['remote_enabled'] == true;
+        _remoteConsentLoaded = true;
+      });
+    } catch (_) {
+      // Se /v1/settings não estiver disponível, não bloqueia o fluxo local.
+    }
+  }
+
+  Future<void> _enableRemoteConsentInline() async {
+    final readingApi = widget.readingApi;
+    if (readingApi == null || _enablingRemote) return;
+    setState(() {
+      _enablingRemote = true;
+      _actionError = null;
+    });
+    try {
+      await readingApi.patchSettings(<String, dynamic>{'remote_enabled': true});
+      if (!mounted) return;
+      setState(() {
+        _remoteEnabled = true;
+        _remoteConsentLoaded = true;
+        _enablingRemote = false;
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _actionError = e.message;
+        _enablingRemote = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _actionError = 'Não foi possível ativar provedores remotos: $e';
+        _enablingRemote = false;
+      });
+    }
   }
 
   @override
@@ -288,6 +352,9 @@ class _LensesScreenState extends State<LensesScreen> {
     }
     if (_selectedLensIds.isEmpty) {
       return 'Selecione pelo menos uma lente para iniciar a destilação.';
+    }
+    if (_needsRemoteConsent) {
+      return 'Ative o consentimento para provedores remotos antes de iniciar a destilação.';
     }
     return '';
   }
@@ -671,13 +738,49 @@ class _LensesScreenState extends State<LensesScreen> {
                 ),
                 const SizedBox(width: DestiladorTokens.space2),
                 Expanded(
-                  child: Text(
-                    'Aviso de privacidade: este perfil é remoto e envia trechos '
-                    'da transcrição para fora do dispositivo. Exige consentimento '
-                    'explícito.',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: DestiladorColors.text,
-                    ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        'Aviso de privacidade: este perfil é remoto e envia trechos '
+                        'da transcrição para fora do dispositivo. Exige consentimento '
+                        'explícito.',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: DestiladorColors.text,
+                        ),
+                      ),
+                      if (_needsRemoteConsent) ...<Widget>[
+                        const SizedBox(height: DestiladorTokens.space2),
+                        Wrap(
+                          key: const Key('lenses_remote_consent_card'),
+                          spacing: DestiladorTokens.space2,
+                          runSpacing: DestiladorTokens.space2,
+                          children: <Widget>[
+                            FilledButton.icon(
+                              key: const Key('lenses_enable_remote_button'),
+                              onPressed: _enablingRemote
+                                  ? null
+                                  : _enableRemoteConsentInline,
+                              icon: const Icon(
+                                Icons.check_circle_outline,
+                                size: 18,
+                              ),
+                              label: Text(
+                                _enablingRemote
+                                    ? 'Ativando…'
+                                    : 'Permitir provedores remotos',
+                              ),
+                            ),
+                            if (widget.onOpenSettings != null)
+                              OutlinedButton(
+                                key: const Key('lenses_open_settings_button'),
+                                onPressed: widget.onOpenSettings,
+                                child: const Text('Abrir Ajustes'),
+                              ),
+                          ],
+                        ),
+                      ],
+                    ],
                   ),
                 ),
               ],

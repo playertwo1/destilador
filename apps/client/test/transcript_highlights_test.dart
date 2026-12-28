@@ -216,6 +216,30 @@ class _HighlightFakeApi implements DestiladorReadingApi {
   }
 
   @override
+  Future<HighlightListPage> listAllHighlights({
+    String? sourceId,
+    String? collectionId,
+    List<String>? tagIds,
+    int limit = 50,
+    int offset = 0,
+  }) async => HighlightListPage(
+    items: const <HighlightItem>[],
+    total: 0,
+    limit: limit,
+    offset: offset,
+  );
+
+  @override
+  Future<List<HighlightItem>> listHighlightReviewQueue({
+    int limit = 5,
+    String? collectionId,
+    List<String>? tagIds,
+  }) async => const <HighlightItem>[];
+
+  @override
+  Future<HighlightItem> reviewHighlight(String highlightId, String action) =>
+      throw UnimplementedError();
+  @override
   Future<List<int>?> fetchSourceMediaBytes(String sourceId) async => mediaBytes;
 
   @override
@@ -284,6 +308,7 @@ class _HighlightFakeApi implements DestiladorReadingApi {
     required String profile,
     String? baseUrl,
     String? model,
+    String? apiKey,
   }) => throw UnimplementedError();
 
   @override

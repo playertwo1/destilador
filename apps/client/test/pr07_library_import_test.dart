@@ -162,6 +162,11 @@ class FakeDestiladorApiClient implements DestiladorApiClient {
   }) => throw UnimplementedError();
 
   @override
+  Future<List<JobStatus>> listJobs({
+    bool activeOnly = false,
+    int limit = 50,
+  }) async => const <JobStatus>[];
+  @override
   Future<JobStatus> getJob(String jobId) => throw UnimplementedError();
 
   @override

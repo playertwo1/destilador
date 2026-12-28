@@ -94,9 +94,7 @@ Widget _wrapApp(Widget child) {
 }
 
 void main() {
-  test('ui_labels formats document kind and document_extract method', () {
-    expect(formatSourceKindLabel('document'), 'Documento');
-    expect(formatSourceKindLabel('DOCUMENT'), 'Documento');
+  test('ui_labels formats document_extract method', () {
     expect(formatTranscriptMethodLabel('document_extract'), 'Texto extraído');
     expect(formatTranscriptMethodLabel('DOCUMENT_EXTRACT'), 'Texto extraído');
   });

@@ -44,11 +44,11 @@ def _auto_title_from_url(url: str) -> str:
 
 
 class SourceUrlCreateRequest(BaseModel):
-    """Payload de criação de fonte via URL direta ou feed RSS autorizado."""
+    """Payload de criação de fonte via URL direta, artigo web ou feed RSS autorizado."""
 
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal["url", "rss"]
+    kind: Literal["url", "rss", "article"]
     url: str = Field(min_length=1, max_length=2048)
     title: str = Field(min_length=1, max_length=500)
     language: str = Field(default="pt", min_length=2, max_length=16)
@@ -58,11 +58,11 @@ class SourceUrlCreateRequest(BaseModel):
 
 
 class SourceUrlBatchItemRequest(BaseModel):
-    """Entrada individual de criação em lote via URL direta ou feed RSS."""
+    """Entrada individual de criação em lote via URL direta, artigo web ou feed RSS."""
 
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal["url", "rss"]
+    kind: Literal["url", "rss", "article"]
     url: str = Field(min_length=1, max_length=2048)
     title: str | None = Field(default=None, max_length=500)
     language: str | None = Field(default=None, min_length=2, max_length=16)

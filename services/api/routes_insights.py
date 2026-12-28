@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Query
 
 from packages.domain.errors import DestiladorError, ErrorCode
 from packages.domain.proof import derive_precision, format_ms_range, has_word_times
-from packages.storage.db import Database
+from packages.storage.db import Database, chunked
 
 RELEVANCE_WINDOW_MS = 60_000
 
@@ -161,30 +161,33 @@ def create_insights_router(db: Database, auth_dep: Any) -> APIRouter:
             }
 
             if insight_ids:
-                placeholders = ",".join("?" for _ in insight_ids)
-                ev_rows = conn.execute(
-                    f"""
-                    SELECT
-                        e.insight_id,
-                        e.segment_id,
-                        e.quote,
-                        e.position,
-                        s.start_ms,
-                        s.end_ms,
-                        s.text AS segment_text,
-                        s.word_times_json,
-                        t.source_id,
-                        t.method AS transcript_method
-                    FROM evidence e
-                    JOIN segments s ON s.id = e.segment_id
-                    JOIN transcripts t ON t.id = s.transcript_id
-                    WHERE e.insight_id IN ({placeholders})
-                    ORDER BY e.position ASC, s.start_ms ASC
-                    """,
-                    insight_ids,
-                ).fetchall()
-                for ev_row in ev_rows:
-                    evidence_by_insight[ev_row["insight_id"]].append(_build_evidence_item(ev_row))
+                for id_chunk in chunked(insight_ids):
+                    placeholders = ",".join("?" for _ in id_chunk)
+                    ev_rows = conn.execute(
+                        f"""
+                        SELECT
+                            e.insight_id,
+                            e.segment_id,
+                            e.quote,
+                            e.position,
+                            s.start_ms,
+                            s.end_ms,
+                            s.text AS segment_text,
+                            s.word_times_json,
+                            t.source_id,
+                            t.method AS transcript_method
+                        FROM evidence e
+                        JOIN segments s ON s.id = e.segment_id
+                        JOIN transcripts t ON t.id = s.transcript_id
+                        WHERE e.insight_id IN ({placeholders})
+                        ORDER BY e.position ASC, s.start_ms ASC
+                        """,
+                        id_chunk,
+                    ).fetchall()
+                    for ev_row in ev_rows:
+                        evidence_by_insight[ev_row["insight_id"]].append(
+                            _build_evidence_item(ev_row)
+                        )
 
         items: list[dict[str, Any]] = []
         for row in insight_rows:
