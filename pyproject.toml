@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "destilador"
-version = "0.1.0a1"
-description = "Backend local, worker e contratos de domínio do Destilador (F0 / PR-01)."
+version = "0.1.0a2"
+description = "Backend local, worker e contratos de domÃ­nio do Destilador (F0 / PR-01)."
 requires-python = ">=3.11,<3.14"
 dependencies = [
     "fastapi>=0.115.0",
