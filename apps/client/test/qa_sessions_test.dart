@@ -218,6 +218,7 @@ class _FakeQaSessionsReadingApi extends DestiladorReadingApi {
     required String profile,
     String? baseUrl,
     String? model,
+    String? apiKey,
   }) => throw UnimplementedError();
   @override
   Future<BackupInfo> createBackup() => throw UnimplementedError();

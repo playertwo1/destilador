@@ -47,6 +47,8 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   final TextEditingController _baseUrlController = TextEditingController();
+  final TextEditingController _providerApiKeyController =
+      TextEditingController();
 
   String _selectedProvider = 'local_ollama';
   bool _remoteEnabled = false;
@@ -80,6 +82,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void dispose() {
     _baseUrlController.dispose();
+    _providerApiKeyController.clear();
+    _providerApiKeyController.dispose();
     super.dispose();
   }
 
@@ -227,8 +231,59 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _selectProvider(String providerId) async {
+    if (providerId == _selectedProvider) return;
     final previous = _selectedProvider;
-    setState(() => _selectedProvider = providerId);
+    final previousRemote = _remoteEnabled;
+
+    if (isRemoteProviderProfile(providerId) && !_remoteEnabled) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          key: const Key('settings_remote_consent_dialog'),
+          title: const Text('Permitir provedor remoto?'),
+          content: Text(
+            'Selecionar ${formatProviderProfileLabel(providerId)} ativa o envio '
+            'de trechos de transcrição para fora do seu computador. Deseja '
+            'ativar provedores remotos e definir este perfil como padrão?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              key: const Key('settings_remote_consent_confirm_button'),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Permitir e selecionar'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+      _providerApiKeyController.clear();
+      setState(() {
+        _remoteEnabled = true;
+        _selectedProvider = providerId;
+        _providerTestResult = null;
+      });
+      final ok = await _patchSettings(<String, dynamic>{
+        'remote_enabled': true,
+        'provider_profile': providerId,
+      });
+      if (!ok && mounted) {
+        setState(() {
+          _remoteEnabled = previousRemote;
+          _selectedProvider = previous;
+        });
+      }
+      return;
+    }
+
+    _providerApiKeyController.clear();
+    setState(() {
+      _selectedProvider = providerId;
+      _providerTestResult = null;
+    });
     final ok = await _patchSettings(<String, dynamic>{
       'provider_profile': providerId,
     });
@@ -238,11 +293,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _toggleRemote(bool value) async {
-    final previous = _remoteEnabled;
-    setState(() => _remoteEnabled = value);
+    final previousRemote = _remoteEnabled;
+    final previousProvider = _selectedProvider;
+    setState(() {
+      _remoteEnabled = value;
+      if (!value && isRemoteProviderProfile(_selectedProvider)) {
+        _selectedProvider = 'local_ollama';
+        _providerApiKeyController.clear();
+        _providerTestResult = null;
+      }
+    });
     final ok = await _patchSettings(<String, dynamic>{'remote_enabled': value});
     if (!ok && mounted) {
-      setState(() => _remoteEnabled = previous);
+      setState(() {
+        _remoteEnabled = previousRemote;
+        _selectedProvider = previousProvider;
+      });
     }
   }
 
@@ -267,7 +333,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final testProfile = _selectedProvider == 'local_ollama'
           ? 'ollama'
           : _selectedProvider;
-      final res = await widget.readingApi.testProvider(profile: testProfile);
+      final transientKey = _providerApiKeyController.text.trim();
+      final res = await widget.readingApi.testProvider(
+        profile: testProfile,
+        apiKey:
+            isRemoteProviderProfile(_selectedProvider) &&
+                transientKey.isNotEmpty
+            ? transientKey
+            : null,
+      );
       if (!mounted) return;
       setState(() {
         _providerTestResult = res;
@@ -632,6 +706,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   })
                   .toList(growable: false),
             ),
+            if (isRemoteProviderProfile(_selectedProvider)) ...[
+              const SizedBox(height: DestiladorTokens.space3),
+              TextField(
+                key: const Key('settings_provider_api_key_field'),
+                controller: _providerApiKeyController,
+                obscureText: true,
+                enableSuggestions: false,
+                autocorrect: false,
+                decoration: const InputDecoration(
+                  labelText: 'Chave de API para teste (opcional)',
+                  hintText: 'Usada apenas neste teste; nunca salva em disco',
+                  helperText: 'Deixe em branco para testar a chave já configurada no motor.',
+                ),
+              ),
+            ],
             const SizedBox(height: DestiladorTokens.space3),
             FilledButton.icon(
               key: const Key('settings_test_provider_button'),

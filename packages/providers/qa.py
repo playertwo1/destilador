@@ -17,7 +17,7 @@ from packages.domain.proof import (
     select_canonical_quote,
 )
 from packages.providers.llm import LlmAdapter
-from packages.storage.db import Database
+from packages.storage.db import Database, chunked
 from packages.storage.repositories import resolve_group_scope
 
 _STOPWORDS_PT_EN: frozenset[str] = frozenset(
@@ -331,8 +331,12 @@ def _resolve_active_scope_with_metadata(
     *,
     collection_id: str | None = None,
     tag_ids: list[str] | None = None,
-) -> tuple[list[str], dict[str, Any]]:
-    """Resolve source_ids ativos (`deleted_at IS NULL`) e metadados do escopo."""
+) -> tuple[list[str] | None, dict[str, Any]]:
+    """Resolve source_ids ativos (`deleted_at IS NULL`) e metadados do escopo.
+
+    Retorna `None` como primeiro elemento quando o escopo é a biblioteca inteira,
+    evitando materializar todos os IDs em memória ou em cláusulas `IN`.
+    """
     with db.connect() as conn:
         resolved, metadata = resolve_group_scope(
             conn,
@@ -340,30 +344,34 @@ def _resolve_active_scope_with_metadata(
             collection_id=collection_id,
             tag_ids=tag_ids,
         )
-        if resolved is None:
-            rows = conn.execute(
-                "SELECT id FROM sources WHERE deleted_at IS NULL ORDER BY created_at ASC"
-            ).fetchall()
-            return [str(row["id"]) for row in rows], metadata
         return resolved, metadata
 
 
-def _get_scope_languages(db: Database, active_scope: list[str]) -> set[str]:
-    if not active_scope:
+def _get_scope_languages(db: Database, active_scope: list[str] | None) -> set[str]:
+    if active_scope is not None and not active_scope:
         return set()
-    placeholders = ",".join("?" for _ in active_scope)
+    langs: set[str] = set()
     with db.connect() as conn:
-        rows = conn.execute(
-            f"SELECT DISTINCT language FROM sources WHERE id IN ({placeholders})",
-            active_scope,
-        ).fetchall()
-    return {str(row["language"]).lower() for row in rows if row["language"]}
+        if active_scope is None:
+            rows = conn.execute(
+                "SELECT DISTINCT language FROM sources WHERE deleted_at IS NULL"
+            ).fetchall()
+            langs.update(str(row["language"]).lower() for row in rows if row["language"])
+        else:
+            for scope_chunk in chunked(active_scope):
+                placeholders = ",".join("?" for _ in scope_chunk)
+                rows = conn.execute(
+                    f"SELECT DISTINCT language FROM sources WHERE id IN ({placeholders})",
+                    scope_chunk,
+                ).fetchall()
+                langs.update(str(row["language"]).lower() for row in rows if row["language"])
+    return langs
 
 
 def _try_search_library(
     db: Database,
     query: str,
-    active_scope: list[str],
+    active_scope: list[str] | None,
     limit: int,
 ) -> tuple[list[dict[str, Any]], str] | None:
     """Usa `packages.storage.search.search_library` quando disponível."""
@@ -391,14 +399,16 @@ def _try_search_library(
 def _lexical_fallback_search(
     db: Database,
     terms: list[str],
-    active_scope: list[str],
+    active_scope: list[str] | None,
     limit: int,
 ) -> tuple[list[dict[str, Any]], str]:
     """Busca lexical SQLite FTS5 / LIKE com escopo aplicado ANTES da recuperação."""
-    if not active_scope or not terms:
+    if (active_scope is not None and not active_scope) or not terms:
         return [], "lexical_fallback"
 
-    placeholders = ",".join("?" for _ in active_scope)
+    scope_chunks: list[list[str] | None] = (
+        [None] if active_scope is None else list(chunked(active_scope))
+    )
     hits: list[dict[str, Any]] = []
 
     with db.connect() as conn:
@@ -408,25 +418,82 @@ def _lexical_fallback_search(
         if not has_symbol_terms:
             fts_query = " OR ".join(_escape_fts_token(t) for t in terms[:12])
             try:
-                fts_rows = conn.execute(
-                    f"""
-                    SELECT
-                        f.entity_type,
-                        f.entity_id,
-                        f.source_id,
-                        f.title,
-                        f.body,
-                        bm25(search_fts) AS rank_score
-                    FROM search_fts f
-                    JOIN sources src ON src.id = f.source_id
-                    WHERE search_fts MATCH ?
-                      AND src.deleted_at IS NULL
-                      AND f.source_id IN ({placeholders})
-                    ORDER BY rank_score ASC
-                    LIMIT ?
-                    """,
-                    [fts_query, *active_scope, limit],
-                ).fetchall()
+                fts_rows: list[Any] = []
+                for scope_chunk in scope_chunks:
+                    if scope_chunk is None:
+                        chunk_rows = conn.execute(
+                            """
+                            SELECT
+                                f.entity_type,
+                                f.entity_id,
+                                f.source_id,
+                                f.title,
+                                f.body,
+                                bm25(search_fts) AS rank_score
+                            FROM search_fts f
+                            JOIN sources src ON src.id = f.source_id
+                            WHERE search_fts MATCH ?
+                              AND src.deleted_at IS NULL
+                            ORDER BY rank_score ASC
+                            LIMIT ?
+                            """,
+                            [fts_query, limit],
+                        ).fetchall()
+                    else:
+                        placeholders = ",".join("?" for _ in scope_chunk)
+                        chunk_rows = conn.execute(
+                            f"""
+                            SELECT
+                                f.entity_type,
+                                f.entity_id,
+                                f.source_id,
+                                f.title,
+                                f.body,
+                                bm25(search_fts) AS rank_score
+                            FROM search_fts f
+                            JOIN sources src ON src.id = f.source_id
+                            WHERE search_fts MATCH ?
+                              AND src.deleted_at IS NULL
+                              AND f.source_id IN ({placeholders})
+                            ORDER BY rank_score ASC
+                            LIMIT ?
+                            """,
+                            [fts_query, *scope_chunk, limit],
+                        ).fetchall()
+                    fts_rows.extend(chunk_rows)
+
+                fts_rows.sort(
+                    key=lambda r: (
+                        float(r["rank_score"]) if r["rank_score"] is not None else 0.0,
+                        str(r["entity_id"]),
+                    )
+                )
+                fts_rows = fts_rows[:limit]
+
+                insight_ids = list(
+                    dict.fromkeys(
+                        str(row["entity_id"])
+                        for row in fts_rows
+                        if str(row["entity_type"]) == "insight"
+                    )
+                )
+                first_segment_by_insight: dict[str, str] = {}
+                for ins_chunk in chunked(insight_ids):
+                    ins_placeholders = ",".join("?" for _ in ins_chunk)
+                    ev_rows = conn.execute(
+                        f"""
+                        SELECT insight_id, segment_id
+                        FROM evidence
+                        WHERE insight_id IN ({ins_placeholders})
+                        ORDER BY position ASC
+                        """,
+                        ins_chunk,
+                    ).fetchall()
+                    for ev_row in ev_rows:
+                        ins_id = str(ev_row["insight_id"])
+                        if ins_id not in first_segment_by_insight:
+                            first_segment_by_insight[ins_id] = str(ev_row["segment_id"])
+
                 for row in fts_rows:
                     entity_type = str(row["entity_type"])
                     entity_id = str(row["entity_id"])
@@ -434,13 +501,7 @@ def _lexical_fallback_search(
                     if entity_type == "segment":
                         segment_id = entity_id
                     elif entity_type == "insight":
-                        ev_row = conn.execute(
-                            "SELECT segment_id FROM evidence WHERE insight_id = ? "
-                            "ORDER BY position ASC LIMIT 1",
-                            (entity_id,),
-                        ).fetchone()
-                        if ev_row:
-                            segment_id = str(ev_row["segment_id"])
+                        segment_id = first_segment_by_insight.get(entity_id)
                     if segment_id:
                         hits.append(
                             {
@@ -470,27 +531,54 @@ def _lexical_fallback_search(
             return [], "lexical_fallback"
 
         where_likes = " OR ".join(like_clauses)
-        seg_rows = conn.execute(
-            f"""
-            SELECT
-                s.id AS segment_id,
-                s.text,
-                s.start_ms,
-                s.end_ms,
-                t.source_id,
-                src.title AS source_title,
-                src.language AS source_language
-            FROM segments s
-            JOIN transcripts t ON t.id = s.transcript_id
-            JOIN sources src ON src.id = t.source_id
-            WHERE src.deleted_at IS NULL
-              AND t.source_id IN ({placeholders})
-              AND ({where_likes})
-            ORDER BY s.start_ms ASC
-            LIMIT ?
-            """,
-            [*active_scope, *like_params, max(limit * 3, 20)],
-        ).fetchall()
+        row_limit = max(limit * 3, 20)
+        seg_rows: list[Any] = []
+        for scope_chunk in scope_chunks:
+            if scope_chunk is None:
+                chunk_rows = conn.execute(
+                    f"""
+                    SELECT
+                        s.id AS segment_id,
+                        s.text,
+                        s.start_ms,
+                        s.end_ms,
+                        t.source_id,
+                        src.title AS source_title,
+                        src.language AS source_language
+                    FROM segments s
+                    JOIN transcripts t ON t.id = s.transcript_id
+                    JOIN sources src ON src.id = t.source_id
+                    WHERE src.deleted_at IS NULL
+                      AND ({where_likes})
+                    ORDER BY s.start_ms ASC
+                    LIMIT ?
+                    """,
+                    [*like_params, row_limit],
+                ).fetchall()
+            else:
+                placeholders = ",".join("?" for _ in scope_chunk)
+                chunk_rows = conn.execute(
+                    f"""
+                    SELECT
+                        s.id AS segment_id,
+                        s.text,
+                        s.start_ms,
+                        s.end_ms,
+                        t.source_id,
+                        src.title AS source_title,
+                        src.language AS source_language
+                    FROM segments s
+                    JOIN transcripts t ON t.id = s.transcript_id
+                    JOIN sources src ON src.id = t.source_id
+                    WHERE src.deleted_at IS NULL
+                      AND t.source_id IN ({placeholders})
+                      AND ({where_likes})
+                    ORDER BY s.start_ms ASC
+                    LIMIT ?
+                    """,
+                    [*scope_chunk, *like_params, row_limit],
+                ).fetchall()
+            seg_rows.extend(chunk_rows)
 
         term_lowers = [t.lower() for t in terms]
         scored: list[tuple[int, dict[str, Any]]] = []
@@ -524,42 +612,46 @@ def _lexical_fallback_search(
 def _load_canonical_segments(
     db: Database,
     segment_ids: list[str],
-    active_scope: list[str],
+    active_scope: list[str] | None,
 ) -> dict[str, dict[str, Any]]:
     """Carrega e valida metadados canônicos de segmentos ativos no escopo."""
-    if not segment_ids or not active_scope:
+    if not segment_ids or (active_scope is not None and not active_scope):
         return {}
 
     unique_ids = list(dict.fromkeys(segment_ids))
-    seg_placeholders = ",".join("?" for _ in unique_ids)
-    scope_placeholders = ",".join("?" for _ in active_scope)
+    active_scope_set = set(active_scope) if active_scope is not None else None
+    rows: list[Any] = []
 
     with db.connect() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT
-                s.id AS segment_id,
-                s.start_ms,
-                s.end_ms,
-                s.text,
-                s.word_times_json,
-                t.source_id,
-                t.method AS transcript_method,
-                t.language AS transcript_language,
-                src.title AS source_title,
-                src.language AS source_language
-            FROM segments s
-            JOIN transcripts t ON t.id = s.transcript_id
-            JOIN sources src ON src.id = t.source_id
-            WHERE s.id IN ({seg_placeholders})
-              AND src.deleted_at IS NULL
-              AND src.id IN ({scope_placeholders})
-            """,
-            [*unique_ids, *active_scope],
-        ).fetchall()
+        for seg_chunk in chunked(unique_ids):
+            seg_placeholders = ",".join("?" for _ in seg_chunk)
+            chunk_rows = conn.execute(
+                f"""
+                SELECT
+                    s.id AS segment_id,
+                    s.start_ms,
+                    s.end_ms,
+                    s.text,
+                    s.word_times_json,
+                    t.source_id,
+                    t.method AS transcript_method,
+                    t.language AS transcript_language,
+                    src.title AS source_title,
+                    src.language AS source_language
+                FROM segments s
+                JOIN transcripts t ON t.id = s.transcript_id
+                JOIN sources src ON src.id = t.source_id
+                WHERE s.id IN ({seg_placeholders})
+                  AND src.deleted_at IS NULL
+                """,
+                seg_chunk,
+            ).fetchall()
+            rows.extend(chunk_rows)
 
     result: dict[str, dict[str, Any]] = {}
     for row in rows:
+        if active_scope_set is not None and str(row["source_id"]) not in active_scope_set:
+            continue
         start_ms = int(row["start_ms"])
         end_ms = int(row["end_ms"])
         if start_ms < 0 or end_ms <= start_ms:
@@ -606,7 +698,7 @@ def _build_qa_response(
     status: str,
     answer: str,
     references: list[dict[str, Any]],
-    scope_source_ids: list[str],
+    scope_source_ids: list[str] | None,
     search_mode: str,
     scope_metadata: dict[str, Any],
 ) -> dict[str, Any]:
@@ -616,7 +708,7 @@ def _build_qa_response(
         "status": status,
         "answer": answer,
         "references": references,
-        "scope_source_ids": scope_source_ids,
+        "scope_source_ids": list(scope_source_ids) if scope_source_ids is not None else [],
         "search_mode": search_mode,
     }
     if "collection_id" in scope_metadata:
@@ -649,7 +741,7 @@ def _persist_qna_turn(
     db: Database,
     *,
     session_id: str | None,
-    scope_source_ids: list[str],
+    scope_source_ids: list[str] | None,
     scope_metadata: dict[str, Any] | None = None,
     question: str,
     answer: str,
@@ -662,7 +754,10 @@ def _persist_qna_turn(
     )
     user_msg_id = new_uuid()
     assistant_msg_id = new_uuid()
-    scope_payload: dict[str, Any] = {"source_ids": scope_source_ids}
+    if scope_source_ids is None:
+        scope_payload: dict[str, Any] = {"scope": "all"}
+    else:
+        scope_payload = {"source_ids": scope_source_ids}
     if scope_metadata:
         for key in ("collection_id", "collection_name", "tag_ids", "tag_names"):
             if key in scope_metadata and scope_metadata[key] is not None:
@@ -745,7 +840,7 @@ def answer_question(
     search_mode = "lexical"
     direct_terms = _extract_query_terms(cleaned_question)
 
-    if active_scope and direct_terms:
+    if (active_scope is None or len(active_scope) > 0) and direct_terms:
         # 1) Busca lexical direta (usa search_library se disponível)
         lib_result = _try_search_library(db, cleaned_question, active_scope, capped_limit)
         if lib_result is not None:

@@ -42,6 +42,7 @@ def test_migrations_from_scratch_and_idempotency(tmp_path: Path) -> None:
         "0007_embeddings_binary_index.sql",
         "0008_job_asr_windows.sql",
         "0009_export_sources.sql",
+        "0010_highlight_review_state.sql",
     ]
     assert db.integrity_check() is True
 
@@ -59,6 +60,7 @@ def test_migrations_from_scratch_and_idempotency(tmp_path: Path) -> None:
         "0007_embeddings_binary_index.sql",
         "0008_job_asr_windows.sql",
         "0009_export_sources.sql",
+        "0010_highlight_review_state.sql",
     ]
 
     expected_tables = {
@@ -341,6 +343,7 @@ def test_concurrent_migrate_threads_and_processes(tmp_path: Path) -> None:
         "0007_embeddings_binary_index.sql",
         "0008_job_asr_windows.sql",
         "0009_export_sources.sql",
+        "0010_highlight_review_state.sql",
     ]
     tdb = Database(thread_db_path)
     assert tdb.integrity_check() is True
@@ -379,6 +382,7 @@ def test_concurrent_migrate_threads_and_processes(tmp_path: Path) -> None:
         "0007_embeddings_binary_index.sql",
         "0008_job_asr_windows.sql",
         "0009_export_sources.sql",
+        "0010_highlight_review_state.sql",
     ]
 
 

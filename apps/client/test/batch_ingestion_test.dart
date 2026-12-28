@@ -255,6 +255,11 @@ class _BatchFakeApiClient implements DestiladorApiClient {
   }
 
   @override
+  Future<List<JobStatus>> listJobs({
+    bool activeOnly = false,
+    int limit = 50,
+  }) async => const <JobStatus>[];
+  @override
   Future<JobStatus> getJob(String jobId) async {
     polledJobIds.add(jobId);
     final status = _jobsById[jobId];
