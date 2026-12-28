@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'http_transport.dart';
@@ -106,6 +107,15 @@ abstract class DestiladorApiClient {
   Future<String> exchangePairingCode(String code, String deviceName);
 }
 
+/// Contrato opcional de streaming SSE de eventos de job (`GET /v1/jobs/{id}/events`).
+abstract class DestiladorJobEventsApi {
+  Stream<JobStatus> watchJobEvents(
+    String jobId, {
+    String? lastEventId,
+    bool follow = true,
+  });
+}
+
 /// Contrato opcional de coleções salvas e tags leves.
 abstract class DestiladorCollectionsApi {
   Future<List<CollectionItem>> listCollections();
@@ -151,7 +161,10 @@ abstract class DestiladorCollectionsApi {
 /// Autenticação sempre no header `Authorization: Bearer <token>` (nunca em
 /// query string).
 class HttpDestiladorApiClient
-    implements DestiladorApiClient, DestiladorCollectionsApi {
+    implements
+        DestiladorApiClient,
+        DestiladorCollectionsApi,
+        DestiladorJobEventsApi {
   HttpDestiladorApiClient({
     this._baseUrl = 'http://127.0.0.1:8765',
     this._token,
@@ -804,6 +817,29 @@ class HttpDestiladorApiClient
       '/v1/tags/$tagId/sources/detach',
       body: <String, dynamic>{'source_ids': sourceIds},
     );
+  }
+
+  @override
+  Stream<JobStatus> watchJobEvents(
+    String jobId, {
+    String? lastEventId,
+    bool follow = true,
+  }) async* {
+    await for (final event in _transport.openSse(
+      '/v1/jobs/$jobId/events',
+      query: <String, String?>{'follow': follow ? 'true' : 'false'},
+      lastEventId: lastEventId,
+    )) {
+      final decoded = _transport.tryDecode(event.data);
+      if (decoded is Map<String, dynamic>) {
+        yield JobStatus.fromJson(decoded);
+      } else {
+        final parsed = jsonDecode(event.data);
+        if (parsed is Map<String, dynamic>) {
+          yield JobStatus.fromJson(parsed);
+        }
+      }
+    }
   }
 
   void close() {
