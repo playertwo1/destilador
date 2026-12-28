@@ -5,6 +5,7 @@ import '../../core/api_client_pr08.dart';
 import '../../core/models.dart';
 import '../../core/models_pr08.dart';
 import '../../core/theme.dart';
+import '../../shared/inline_error_banner.dart';
 
 /// Opções de filtro de lente na Tela 07 — Busca (fallback quando `apiClient` não é fornecido).
 const List<({String value, String label})> _defaultSearchLensOptions =
@@ -58,6 +59,7 @@ class _SearchScreenState extends State<SearchScreen> {
   bool _loading = false;
   bool _hasSearched = false;
   String? _error;
+  String? _groupsError;
   SearchResponse? _response;
 
   @override
@@ -81,6 +83,9 @@ class _SearchScreenState extends State<SearchScreen> {
     final client = widget.apiClient;
     if (client is! DestiladorCollectionsApi) return;
     final groupsApi = client as DestiladorCollectionsApi;
+    if (mounted && _groupsError != null) {
+      setState(() => _groupsError = null);
+    }
     try {
       final results = await Future.wait<Object>(<Future<Object>>[
         groupsApi.listCollections(),
@@ -90,9 +95,16 @@ class _SearchScreenState extends State<SearchScreen> {
       setState(() {
         _collections = results[0] as List<CollectionItem>;
         _tags = results[1] as List<TagItem>;
+        _groupsError = null;
       });
-    } catch (_) {
-      // Coleções e tags são opcionais na busca.
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _groupsError = e.message);
+    } catch (e) {
+      if (!mounted) return;
+      setState(
+        () => _groupsError = 'Não foi possível carregar coleções e tags: $e',
+      );
     }
   }
 
@@ -380,6 +392,15 @@ class _SearchScreenState extends State<SearchScreen> {
               ),
           ],
         ),
+        if (_groupsError != null) ...[
+          const SizedBox(height: DestiladorTokens.space3),
+          InlineErrorBanner(
+            key: const Key('search_groups_error_banner'),
+            message: _groupsError!,
+            onRetry: _loadGroups,
+            retryButtonKey: const Key('search_groups_retry_button'),
+          ),
+        ],
         if (_response != null && searchMode != null) ...[
           const SizedBox(height: DestiladorTokens.space3),
           _SearchModeBanner(

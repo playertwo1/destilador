@@ -98,6 +98,11 @@ abstract class DestiladorApiClient {
     String? idempotencyKey,
   });
 
+  Future<List<JobStatus>> listJobs({
+    bool activeOnly = false,
+    int limit = 50,
+  }) async => const <JobStatus>[];
+
   Future<JobStatus> getJob(String jobId);
 
   Future<JobStatus> cancelJob(String jobId);
@@ -616,6 +621,34 @@ class HttpDestiladorApiClient
       return BatchDistillResult.fromJson(res);
     }
     throw const ApiException(500, 'INVALID_RESPONSE', 'Resposta inválida.');
+  }
+
+  @override
+  Future<List<JobStatus>> listJobs({
+    bool activeOnly = false,
+    int limit = 50,
+  }) async {
+    final res = await _sendJson(
+      'GET',
+      '/v1/jobs',
+      query: <String, String?>{
+        if (activeOnly) 'active_only': 'true',
+        'limit': limit.toString(),
+      },
+    );
+    if (res is Map<String, dynamic> && res['items'] is List) {
+      return (res['items'] as List)
+          .whereType<Map<String, dynamic>>()
+          .map(JobStatus.fromJson)
+          .toList(growable: false);
+    }
+    if (res is List) {
+      return res
+          .whereType<Map<String, dynamic>>()
+          .map(JobStatus.fromJson)
+          .toList(growable: false);
+    }
+    return const <JobStatus>[];
   }
 
   @override

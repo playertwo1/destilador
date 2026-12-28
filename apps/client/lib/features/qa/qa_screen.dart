@@ -155,19 +155,9 @@ class _QaScreenState extends State<QaScreen> {
         .where((id) => validSourceIds.isEmpty || validSourceIds.contains(id))
         .toSet();
 
-    if (restoredCollection != null) {
-      _selectedCollectionId = restoredCollection;
-      _selectedTagIds = <String>{};
-      _selectedSourceIds = <String>{};
-    } else if (restoredTags.isNotEmpty) {
-      _selectedCollectionId = null;
-      _selectedTagIds = restoredTags;
-      _selectedSourceIds = <String>{};
-    } else {
-      _selectedCollectionId = null;
-      _selectedTagIds = <String>{};
-      _selectedSourceIds = restoredSources;
-    }
+    _selectedCollectionId = restoredCollection;
+    _selectedTagIds = restoredTags;
+    _selectedSourceIds = restoredSources;
   }
 
   List<_QaTurn> _hydrateTurns(QaSessionDetail detail) {
@@ -180,9 +170,9 @@ class _QaScreenState extends State<QaScreen> {
       } else if (role == 'assistant') {
         final question = pendingUserQuestion ?? '';
         pendingUserQuestion = null;
-        final status = msg.citations.isEmpty
-            ? 'insufficient_evidence'
-            : 'answered';
+        final status = (msg.status != null && msg.status!.isNotEmpty)
+            ? msg.status!
+            : (msg.citations.isEmpty ? 'insufficient_evidence' : 'answered');
         turns.add(
           _QaTurn(
             question: question,
@@ -425,35 +415,63 @@ class _QaScreenState extends State<QaScreen> {
     }
   }
 
-  String get _scopeLabel {
-    if (_selectedCollectionId != null && _selectedCollectionId!.isNotEmpty) {
+  String _describeScope({
+    required String? collectionId,
+    required Set<String> tagIds,
+    required Set<String> sourceIds,
+  }) {
+    final parts = <String>[];
+    if (collectionId != null && collectionId.isNotEmpty) {
+      String colLabel = 'Coleção selecionada';
       for (final c in _collections) {
-        if (c.id == _selectedCollectionId) return 'Coleção: ${c.name}';
-      }
-      return 'Coleção selecionada';
-    }
-    if (_selectedTagIds.isNotEmpty) {
-      if (_selectedTagIds.length == 1) {
-        final id = _selectedTagIds.first;
-        for (final t in _tags) {
-          if (t.id == id) return 'Tag: #${t.name}';
+        if (c.id == collectionId) {
+          colLabel = 'Coleção: ${c.name}';
+          break;
         }
-        return '1 tag selecionada';
       }
-      return '${_selectedTagIds.length} tags selecionadas';
+      parts.add(colLabel);
     }
-    if (_selectedSourceIds.isEmpty) {
+    if (tagIds.isNotEmpty) {
+      if (tagIds.length == 1) {
+        final id = tagIds.first;
+        String tagLabel = '1 tag selecionada';
+        for (final t in _tags) {
+          if (t.id == id) {
+            tagLabel = 'Tag: #${t.name}';
+            break;
+          }
+        }
+        parts.add(tagLabel);
+      } else {
+        parts.add('${tagIds.length} tags');
+      }
+    }
+    if (sourceIds.isNotEmpty) {
+      if (sourceIds.length == 1) {
+        final id = sourceIds.first;
+        String srcLabel = '1 fonte selecionada';
+        for (final s in _sources) {
+          if (s.id == id) {
+            srcLabel = s.title;
+            break;
+          }
+        }
+        parts.add(srcLabel);
+      } else {
+        parts.add('${sourceIds.length} fontes');
+      }
+    }
+    if (parts.isEmpty) {
       return 'Toda a biblioteca';
     }
-    if (_selectedSourceIds.length == 1) {
-      final id = _selectedSourceIds.first;
-      for (final s in _sources) {
-        if (s.id == id) return s.title;
-      }
-      return '1 fonte selecionada';
-    }
-    return '${_selectedSourceIds.length} fontes selecionadas';
+    return parts.join(' · ');
   }
+
+  String get _scopeLabel => _describeScope(
+    collectionId: _selectedCollectionId,
+    tagIds: _selectedTagIds,
+    sourceIds: _selectedSourceIds,
+  );
 
   Future<void> _openScopeSelector() async {
     final tempSources = Set<String>.from(_selectedSourceIds);
@@ -468,21 +486,46 @@ class _QaScreenState extends State<QaScreen> {
               tempCollectionId == null &&
               tempTags.isEmpty &&
               tempSources.isEmpty;
+          final liveSummary = _describeScope(
+            collectionId: tempCollectionId,
+            tagIds: tempTags,
+            sourceIds: tempSources,
+          );
           return AlertDialog(
             title: const Text('Selecionar escopo da consulta'),
             content: SizedBox(
-              width: 360,
+              width: 380,
               child: SingleChildScrollView(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    Container(
+                      key: const Key('qa_scope_live_summary'),
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(DestiladorTokens.space2),
+                      margin: const EdgeInsets.only(
+                        bottom: DestiladorTokens.space2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: DestiladorColors.surface,
+                        borderRadius: BorderRadius.circular(
+                          DestiladorTokens.radiusSm,
+                        ),
+                        border: Border.all(color: DestiladorColors.border),
+                      ),
+                      child: Text(
+                        'Escopo ativo: $liveSummary',
+                        style: Theme.of(context).textTheme.bodySmall
+                            ?.copyWith(color: DestiladorColors.action),
+                      ),
+                    ),
                     CheckboxListTile(
                       key: const Key('qa_scope_all_option'),
                       value: isAll,
                       title: const Text('Toda a biblioteca'),
                       subtitle: const Text(
-                        'Busca evidências em todas as fontes disponíveis.',
+                        'Limpa filtros combinados e busca em todas as fontes.',
                       ),
                       onChanged: (checked) {
                         if (checked == true) {
@@ -515,13 +558,9 @@ class _QaScreenState extends State<QaScreen> {
                           subtitle: Text('${col.sourceCount} fontes'),
                           onChanged: (checked) {
                             setDialogState(() {
-                              if (checked == true) {
-                                tempCollectionId = col.id;
-                                tempTags.clear();
-                                tempSources.clear();
-                              } else {
-                                tempCollectionId = null;
-                              }
+                              tempCollectionId = checked == true
+                                  ? col.id
+                                  : null;
                             });
                           },
                         );
@@ -548,8 +587,6 @@ class _QaScreenState extends State<QaScreen> {
                           subtitle: Text('${tag.sourceCount} fontes'),
                           onChanged: (checked) {
                             setDialogState(() {
-                              tempCollectionId = null;
-                              tempSources.clear();
                               if (checked == true) {
                                 tempTags.add(tag.id);
                               } else {
@@ -609,8 +646,6 @@ class _QaScreenState extends State<QaScreen> {
                           subtitle: Text(source.language.toUpperCase()),
                           onChanged: (checked) {
                             setDialogState(() {
-                              tempCollectionId = null;
-                              tempTags.clear();
                               if (checked == true) {
                                 tempSources.add(source.id);
                               } else {

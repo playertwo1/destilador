@@ -115,21 +115,27 @@ def resolve_model_profile(
         if _has_saved_provider_profile(db):
             saved_raw = settings.get("provider_profile")
             saved_norm = normalize_model_profile(str(saved_raw) if saved_raw is not None else None)
-            if saved_norm != "local_default":
+            if saved_norm != "local_default" and saved_norm not in REMOTE_MODEL_PROFILES:
                 normalized = saved_norm
             else:
                 env_provider = str(environ.get("DESTILADOR_LLM_PROVIDER", "")).strip()
-                normalized = normalize_model_profile(env_provider or "ollama")
+                env_norm = normalize_model_profile(env_provider or "ollama")
+                normalized = "ollama" if env_norm in REMOTE_MODEL_PROFILES else env_norm
         else:
             env_provider = str(environ.get("DESTILADOR_LLM_PROVIDER", "")).strip()
             if env_provider:
-                normalized = normalize_model_profile(env_provider)
+                env_norm = normalize_model_profile(env_provider)
+                normalized = "ollama" if env_norm in REMOTE_MODEL_PROFILES else env_norm
             else:
                 saved_raw = settings.get("provider_profile")
                 saved_norm = normalize_model_profile(
                     str(saved_raw) if saved_raw is not None else None
                 )
-                normalized = "ollama" if saved_norm == "local_default" else saved_norm
+                normalized = (
+                    "ollama"
+                    if saved_norm == "local_default" or saved_norm in REMOTE_MODEL_PROFILES
+                    else saved_norm
+                )
 
     if normalized == "local_default":
         normalized = "ollama"
@@ -138,7 +144,10 @@ def resolve_model_profile(
     if is_remote and require_remote_consent and not remote_enabled:
         raise DestiladorError(
             ErrorCode.FORBIDDEN,
-            "Provedores remotos estão desativados nas configurações (remote_enabled=false).",
+            (
+                "O uso de provedores remotos está desativado. "
+                "Ative 'Permitir provedores remotos' em Ajustes ou escolha um modelo local."
+            ),
             status_code=403,
             retryable=False,
         )

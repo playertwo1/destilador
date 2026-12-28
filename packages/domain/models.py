@@ -83,6 +83,7 @@ class SourceOut(BaseModel):
     created_at: str
     deleted_at: str | None = None
     status: str = "ready"
+    active_job_id: str | None = None
     insights_count: int = 0
     progress: float | None = None
     collections: list[CollectionSummaryOut] = Field(default_factory=list)
@@ -134,6 +135,7 @@ class HighlightOut(BaseModel):
 
     id: str
     source_id: str
+    source_title: str | None = None
     transcript_id: str
     segment_id: str
     start_ms: int
@@ -141,7 +143,29 @@ class HighlightOut(BaseModel):
     formatted_range: str
     quote: str
     note: str | None = None
+    review_status: str = "active"
+    review_count: int = 0
+    last_reviewed_at: str | None = None
+    next_review_at: str | None = None
     created_at: str
+
+
+class HighlightReviewIn(BaseModel):
+    """Ação de revisão diária de um destaque."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["keep", "mastered", "archive"]
+
+
+class HighlightListOut(BaseModel):
+    """Lista paginada de destaques globais."""
+
+    items: list[HighlightOut]
+    total: int
+    limit: int
+    offset: int
+    has_more: bool
 
 
 class HighlightDeleteOut(BaseModel):

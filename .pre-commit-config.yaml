@@ -38,7 +38,20 @@ repos:
 
       - id: check-versions
         name: check cross-manifest versions
-        entry: python3 scripts/check_versions.py
+        entry: python scripts/check_versions.py
         language: system
         files: ^(packages/domain/version\.py|pyproject\.toml|apps/client/pubspec\.yaml)$
+        pass_filenames: false
+
+      - id: openapi-contract
+        name: verify OpenAPI contract parity
+        entry: python scripts/check_openapi.py
+        language: system
+        files: ^(services/api/|packages/|docs/api/openapi\.json$)
+        pass_filenames: false
+
+      - id: secret-scan
+        name: scan tracked files for secrets and keystores
+        entry: python scripts/check_secrets.py
+        language: system
         pass_filenames: false

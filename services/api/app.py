@@ -812,6 +812,33 @@ def create_app(
                     status_code=422,
                 )
         runtime = get_runtime()
+        current_settings = runtime.settings.get_settings()
+        effective_remote_enabled = bool(
+            updates.get("remote_enabled", current_settings.get("remote_enabled", False))
+        )
+        from packages.providers.provider_resolver import (
+            REMOTE_MODEL_PROFILES,
+            normalize_model_profile,
+        )
+
+        if "provider_profile" in updates:
+            target_profile = normalize_model_profile(str(updates["provider_profile"]))
+            if target_profile in REMOTE_MODEL_PROFILES and not effective_remote_enabled:
+                raise DestiladorError(
+                    ErrorCode.VALIDATION_ERROR,
+                    (
+                        "Para definir um provedor remoto como padrão, ative primeiro "
+                        "'Permitir provedores remotos'."
+                    ),
+                    status_code=422,
+                )
+        elif updates.get("remote_enabled") is False:
+            current_profile = normalize_model_profile(
+                str(current_settings.get("provider_profile", "local_ollama"))
+            )
+            if current_profile in REMOTE_MODEL_PROFILES:
+                updates["provider_profile"] = "local_ollama"
+
         updated = runtime.settings.patch_settings(updates)
         return _as_dict(updated)
 

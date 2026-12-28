@@ -1,80 +1,6 @@
 /// Rótulos em português claro para substituir jargão técnico na interface.
 library;
 
-String formatSourceStatusLabel(String status) {
-  switch (status.trim().toLowerCase()) {
-    case 'ready':
-    case 'succeeded':
-    case 'done':
-      return 'Pronto';
-    case 'partial':
-      return 'Parcial';
-    case 'queued':
-      return 'Na fila';
-    case 'running':
-    case 'ingesting':
-    case 'transcribing':
-    case 'segmenting':
-    case 'extracting':
-    case 'indexing':
-    case 'processing':
-      return 'Processando';
-    case 'failed':
-    case 'error':
-      return 'Com erro';
-    case 'canceled':
-    case 'cancelled':
-      return 'Cancelado';
-    default:
-      return 'Novo';
-  }
-}
-
-String formatSourceKindLabel(String kind) {
-  switch (kind.trim().toLowerCase()) {
-    case 'media':
-    case 'upload':
-    case 'file':
-      return 'Arquivo';
-    case 'subtitle':
-      return 'Legenda';
-    case 'url':
-      return 'Link';
-    case 'rss':
-      return 'Podcast (RSS)';
-    default:
-      return 'Conteúdo';
-  }
-}
-
-String formatJobStateLabel(String state) {
-  switch (state.trim().toLowerCase()) {
-    case 'queued':
-      return 'Na fila';
-    case 'ingesting':
-      return 'Preparando conteúdo';
-    case 'transcribing':
-      return 'Transcrevendo áudio';
-    case 'segmenting':
-      return 'Organizando trechos';
-    case 'extracting':
-      return 'Extraindo insights';
-    case 'indexing':
-      return 'Indexando na biblioteca';
-    case 'succeeded':
-      return 'Concluído';
-    case 'partial':
-      return 'Concluído parcialmente';
-    case 'failed':
-      return 'Falhou';
-    case 'canceled':
-    case 'cancelled':
-      return 'Cancelado';
-    default:
-      return 'Em andamento';
-  }
-}
-
 String formatLensKeyLabel(String key) {
   switch (key.trim().toLowerCase()) {
     case 'technical':
@@ -96,46 +22,6 @@ String formatLensKeyLabel(String key) {
   }
 }
 
-String formatInsightKindLabel(String kind) {
-  switch (kind.trim().toLowerCase()) {
-    case 'concept':
-      return 'Conceito';
-    case 'technique':
-      return 'Técnica';
-    case 'step':
-    case 'action':
-      return 'Passo prático';
-    case 'claim':
-      return 'Afirmação';
-    case 'risk':
-    case 'gap':
-      return 'Ponto de atenção';
-    case 'opportunity':
-      return 'Oportunidade';
-    case 'tool':
-      return 'Ferramenta';
-    case 'metric':
-      return 'Métrica';
-    case 'quote':
-      return 'Citação';
-    default:
-      return 'Insight';
-  }
-}
-
-String formatSupportKindLabel(String supportKind) {
-  switch (supportKind.trim().toLowerCase()) {
-    case 'direct':
-      return 'Citação direta';
-    case 'synthesis':
-      return 'Síntese';
-    case 'inference':
-      return 'Inferência';
-    default:
-      return 'Com evidência';
-  }
-}
-
 String formatTranscriptMethodLabel(String method) {
   switch (method.trim().toLowerCase()) {
     case 'human_caption':
@@ -151,31 +37,35 @@ String formatTranscriptMethodLabel(String method) {
   }
 }
 
-String formatSearchModeLabel(String mode) {
-  switch (mode.trim().toLowerCase()) {
-    case 'hybrid':
-    case 'hybrid_rrf':
-      return 'Busca inteligente';
-    case 'lexical_fallback':
-      return 'Busca por palavras';
-    case 'lexical':
+bool isRemoteProviderProfile(String profile) {
+  switch (profile.trim().toLowerCase()) {
+    case 'remote_openai':
+    case 'remote_gemini':
+    case 'remote_opt_in':
+    case 'remote':
+      return true;
     default:
-      return 'Busca por palavras';
+      return false;
   }
 }
 
-String formatModelProfileLabel(String profile) {
+String formatProviderProfileLabel(String profile) {
   switch (profile.trim().toLowerCase()) {
     case 'local_default':
+    case 'local_ollama':
     case 'ollama':
-      return 'Local no computador';
+      return 'Local neste computador (padrão)';
+    case 'remote_openai':
+      return 'OpenAI na nuvem (requer permissão)';
+    case 'remote_gemini':
+      return 'Gemini na nuvem (requer permissão)';
     case 'remote_opt_in':
     case 'remote':
-      return 'Provedor remoto (opcional)';
+      return 'Provedor na nuvem (requer permissão)';
     case 'mock':
-      return 'Simulação (desenvolvimento)';
+      return 'Modo demonstração (local)';
     default:
-      return 'Local no computador';
+      return 'Local neste computador';
   }
 }
 

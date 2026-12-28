@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -104,6 +105,46 @@ class IntegrationPayloadIn(BaseModel):
     consent: bool = False
 
 
+class QaSessionReferenceOut(BaseModel):
+    """Referência/citação de segmento retornada em mensagens de sessão de Q&A."""
+
+    model_config = ConfigDict(extra="allow")
+
+    source_id: str
+    source_title: str | None = None
+    segment_id: str | None = None
+    start_ms: int | None = None
+    end_ms: int | None = None
+    quote: str = ""
+    locator: str | None = None
+    kind: str | None = None
+
+
+class QaSessionMessageOut(BaseModel):
+    """Mensagem individual (usuário ou assistente) de uma sessão de Q&A."""
+
+    id: str
+    role: str
+    body: str
+    references: list[QaSessionReferenceOut] = Field(default_factory=list)
+    status: str | None = None
+    model_id: str | None = None
+    created_at: str
+
+
+class QaSessionDetailOut(BaseModel):
+    """Detalhe tipado de uma sessão de Q&A (`GET /v1/qa/sessions/{session_id}`)."""
+
+    id: str
+    title: str
+    scope: dict[str, Any] = Field(default_factory=dict)
+    message_count: int
+    turn_count: int
+    created_at: str
+    updated_at: str
+    messages: list[QaSessionMessageOut] = Field(default_factory=list)
+
+
 def _validate_loopback_url(base_url: str) -> str:
     normalized = base_url.rstrip("/")
     if any(ord(ch) < 32 or ord(ch) == 127 for ch in normalized):
@@ -175,7 +216,7 @@ def create_qa_export_router(
     ) -> dict[str, Any]:
         return list_qa_sessions(db, limit=limit, offset=offset)
 
-    @router.get("/v1/qa/sessions/{session_id}")
+    @router.get("/v1/qa/sessions/{session_id}", response_model=QaSessionDetailOut)
     def get_qa_session_endpoint(session_id: str) -> dict[str, Any]:
         return get_qa_session(db, session_id)
 
@@ -265,7 +306,20 @@ def create_qa_export_router(
         # Perfis remotos (remote_openai / remote_gemini): nunca ecoam nem persistem segredos
         settings = SettingsRepository(db).get_settings()
         remote_enabled = bool(settings.get("remote_enabled", False))
-        has_credential = bool(payload.api_key and payload.api_key.strip())
+        env_key = ""
+        if profile == "remote_openai":
+            env_key = (
+                os.environ.get("DESTILADOR_OPENAI_API_KEY")
+                or os.environ.get("OPENAI_API_KEY")
+                or ""
+            ).strip()
+        elif profile == "remote_gemini":
+            env_key = (
+                os.environ.get("DESTILADOR_GEMINI_API_KEY")
+                or os.environ.get("GEMINI_API_KEY")
+                or ""
+            ).strip()
+        has_credential = bool((payload.api_key and payload.api_key.strip()) or env_key)
 
         if not remote_enabled:
             return {

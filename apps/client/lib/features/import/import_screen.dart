@@ -22,6 +22,7 @@ class ImportScreen extends StatefulWidget {
     this.onOpenExistingSource,
     this.onBack,
     this.fileService,
+    this.initialUrl,
   });
 
   final DestiladorApiClient apiClient;
@@ -30,6 +31,7 @@ class ImportScreen extends StatefulWidget {
   final ValueChanged<String>? onOpenExistingSource;
   final VoidCallback? onBack;
   final PlatformFileService? fileService;
+  final String? initialUrl;
 
   @override
   State<ImportScreen> createState() => _ImportScreenState();
@@ -71,6 +73,34 @@ class _ImportScreenState extends State<ImportScreen> {
   BatchImportResult? _batchResult;
   String? _errorMessage;
   List<String> _rejectedAlternatives = const <String>[];
+
+  @override
+  void initState() {
+    super.initState();
+    final initial = widget.initialUrl?.trim();
+    if (initial != null && initial.isNotEmpty) {
+      _mode = ImportInputMode.url;
+      _urlController.text = initial;
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant ImportScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final nextUrl = widget.initialUrl?.trim();
+    if (nextUrl != null &&
+        nextUrl.isNotEmpty &&
+        nextUrl != oldWidget.initialUrl?.trim()) {
+      setState(() {
+        _mode = ImportInputMode.url;
+        _urlController.text = nextUrl;
+        _preflight = null;
+        _batchPreflight = null;
+        _batchResult = null;
+        _errorMessage = null;
+      });
+    }
+  }
 
   @override
   void dispose() {
@@ -211,6 +241,26 @@ class _ImportScreenState extends State<ImportScreen> {
         lower.contains('rss') ||
         lower.contains('feed')) {
       return 'rss';
+    }
+    final path = Uri.tryParse(lower)?.path ?? lower;
+    const mediaExts = <String>[
+      '.mp3',
+      '.mp4',
+      '.m4a',
+      '.wav',
+      '.ogg',
+      '.flac',
+      '.webm',
+      '.mkv',
+      '.mov',
+      '.srt',
+      '.vtt',
+    ];
+    if (mediaExts.any(path.endsWith)) {
+      return 'url';
+    }
+    if (lower.startsWith('https://') || lower.startsWith('http://')) {
+      return 'article';
     }
     return 'url';
   }
