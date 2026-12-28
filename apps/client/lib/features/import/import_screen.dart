@@ -49,6 +49,11 @@ class _ImportScreenState extends State<ImportScreen> {
     'mov',
     'srt',
     'vtt',
+    'pdf',
+    'epub',
+    'docx',
+    'md',
+    'txt',
   ];
 
   final TextEditingController _titleController = TextEditingController();
@@ -204,6 +209,13 @@ class _ImportScreenState extends State<ImportScreen> {
     if (_mode == ImportInputMode.file) {
       if (lower.endsWith('.srt') || lower.endsWith('.vtt')) {
         return 'subtitle';
+      }
+      if (lower.endsWith('.pdf') ||
+          lower.endsWith('.epub') ||
+          lower.endsWith('.docx') ||
+          lower.endsWith('.md') ||
+          lower.endsWith('.txt')) {
+        return 'document';
       }
       return 'media';
     }

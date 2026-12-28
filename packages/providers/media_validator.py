@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import os
 import re
 import tempfile
-from pathlib import Path
+import zipfile
+from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -18,9 +20,14 @@ from packages.providers.url_rss import ResolverFn, SupportedUrlAdapter
 DEFAULT_MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB
 DEFAULT_MAX_DURATION_MS = 10_800_000  # 3 horas
 
+MAX_ZIP_ENTRIES = 1000
+MAX_ZIP_UNCOMPRESSED_BYTES = 100 * 1024 * 1024  # 100 MiB
+MAX_ZIP_ENTRY_BYTES = 20 * 1024 * 1024  # 20 MiB
+
 MEDIA_EXTENSIONS: frozenset[str] = frozenset({".mp3", ".mp4", ".m4a", ".wav", ".ogg", ".webm"})
 SUBTITLE_EXTENSIONS: frozenset[str] = frozenset({".srt", ".vtt"})
-ALLOWED_EXTENSIONS: frozenset[str] = MEDIA_EXTENSIONS | SUBTITLE_EXTENSIONS
+DOCUMENT_EXTENSIONS: frozenset[str] = frozenset({".pdf", ".epub", ".docx", ".md", ".txt"})
+ALLOWED_EXTENSIONS: frozenset[str] = MEDIA_EXTENSIONS | SUBTITLE_EXTENSIONS | DOCUMENT_EXTENSIONS
 
 _MIME_BY_EXT: dict[str, str] = {
     ".mp3": "audio/mpeg",
@@ -31,6 +38,11 @@ _MIME_BY_EXT: dict[str, str] = {
     ".webm": "video/webm",
     ".srt": "application/x-subrip",
     ".vtt": "text/vtt",
+    ".pdf": "application/pdf",
+    ".epub": "application/epub+zip",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".md": "text/markdown",
+    ".txt": "text/plain",
 }
 
 _DISGUISED_SCRIPT_RE = re.compile(
@@ -40,10 +52,14 @@ _DISGUISED_SCRIPT_RE = re.compile(
 _BINARY_MAGIC_PREFIXES: tuple[bytes, ...] = (
     b"MZ",  # PE / Windows executable
     b"\x7fELF",  # ELF executable
-    b"PK\x03\x04",  # ZIP / JAR / Office
     b"\x1f\x8b",  # GZIP
-    b"%PDF-",  # PDF
 )
+_ZIP_MAGIC = b"PK\x03\x04"
+_PDF_MAGIC = b"%PDF-"
+_ZIP_DOCUMENT_REQUIRED_ENTRY: dict[str, str] = {
+    ".docx": "word/document.xml",
+    ".epub": "META-INF/container.xml",
+}
 
 
 def validate_filename_and_extension(filename: str | None) -> tuple[str, str]:
@@ -104,6 +120,48 @@ def _is_webm_magic(data: bytes) -> bool:
     return len(data) >= 4 and data[:4] == b"\x1a\x45\xdf\xa3"
 
 
+def _validate_zip_document_structure(data: bytes, required_entry: str) -> bool:
+    """Valida estrutura interna e limites de segurança de contêiner ZIP (DOCX/EPUB)."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(data), "r") as zf:
+            infos = zf.infolist()
+            if len(infos) > MAX_ZIP_ENTRIES:
+                raise DestiladorError(
+                    ErrorCode.VALIDATION_ERROR,
+                    f"Arquivo compactado excede o limite de {MAX_ZIP_ENTRIES} entradas internas.",
+                    status_code=422,
+                )
+            total_uncompressed = 0
+            names: set[str] = set()
+            for info in infos:
+                name = info.filename
+                if name.startswith(("/", "\\")) or ".." in PurePosixPath(name).parts:
+                    raise DestiladorError(
+                        ErrorCode.VALIDATION_ERROR,
+                        "Contêiner ZIP contém caminho interno inválido.",
+                        status_code=422,
+                    )
+                if info.file_size > MAX_ZIP_ENTRY_BYTES:
+                    raise DestiladorError(
+                        ErrorCode.VALIDATION_ERROR,
+                        "Entrada interna do documento excede o limite máximo descompactado.",
+                        status_code=422,
+                    )
+                total_uncompressed += info.file_size
+                if total_uncompressed > MAX_ZIP_UNCOMPRESSED_BYTES:
+                    raise DestiladorError(
+                        ErrorCode.VALIDATION_ERROR,
+                        "Tamanho descompactado do documento excede o limite de segurança.",
+                        status_code=422,
+                    )
+                names.add(name)
+            return required_entry in names
+    except DestiladorError:
+        raise
+    except (zipfile.BadZipFile, OSError, ValueError, RuntimeError):
+        return False
+
+
 def validate_magic_bytes(data: bytes, ext: str) -> str:
     """Valida magic bytes reais do arquivo contra a extensão declarada.
 
@@ -127,7 +185,19 @@ def validate_magic_bytes(data: bytes, ext: str) -> str:
     if any(head.startswith(prefix) for prefix in _BINARY_MAGIC_PREFIXES):
         raise DestiladorError(
             ErrorCode.VALIDATION_ERROR,
-            "Assinatura binária proibida ou incompatível com mídia/legenda.",
+            "Assinatura binária proibida ou incompatível com o formato permitido.",
+            status_code=422,
+        )
+    if head.startswith(_PDF_MAGIC) and normalized_ext != ".pdf":
+        raise DestiladorError(
+            ErrorCode.VALIDATION_ERROR,
+            "Assinatura PDF permitida apenas para arquivos .pdf.",
+            status_code=422,
+        )
+    if head.startswith(_ZIP_MAGIC) and normalized_ext not in _ZIP_DOCUMENT_REQUIRED_ENTRY:
+        raise DestiladorError(
+            ErrorCode.VALIDATION_ERROR,
+            "Assinatura ZIP permitida apenas para documentos .docx e .epub válidos.",
             status_code=422,
         )
     if _DISGUISED_SCRIPT_RE.match(head):
@@ -147,7 +217,14 @@ def validate_magic_bytes(data: bytes, ext: str) -> str:
         valid = _is_ogg_magic(head)
     elif normalized_ext == ".webm":
         valid = _is_webm_magic(head)
-    elif normalized_ext in SUBTITLE_EXTENSIONS:
+    elif normalized_ext == ".pdf":
+        valid = head.startswith(_PDF_MAGIC)
+    elif normalized_ext in _ZIP_DOCUMENT_REQUIRED_ENTRY:
+        required_entry = _ZIP_DOCUMENT_REQUIRED_ENTRY[normalized_ext]
+        valid = head.startswith(_ZIP_MAGIC) and _validate_zip_document_structure(
+            data, required_entry
+        )
+    elif normalized_ext in SUBTITLE_EXTENSIONS or normalized_ext in {".md", ".txt"}:
         if b"\x00" in data:
             valid = False
         else:
@@ -308,6 +385,10 @@ def preflight_check_with_canonical(
         requires_asr = ext in MEDIA_EXTENSIONS
         if ext in SUBTITLE_EXTENSIONS:
             warnings.append("Legenda fornecida diretamente: etapa de ASR será ignorada.")
+        elif ext in DOCUMENT_EXTENSIONS:
+            warnings.append(
+                "Documento fornecido diretamente: extração de texto será feita sem ASR."
+            )
 
     if size_bytes is not None:
         if size_bytes < 0:

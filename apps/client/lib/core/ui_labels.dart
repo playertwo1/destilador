@@ -38,6 +38,8 @@ String formatSourceKindLabel(String kind) {
       return 'Arquivo';
     case 'subtitle':
       return 'Legenda';
+    case 'document':
+      return 'Documento';
     case 'url':
       return 'Link';
     case 'rss':
@@ -146,6 +148,8 @@ String formatTranscriptMethodLabel(String method) {
     case 'whisper':
     case 'faster_whisper':
       return 'Transcrição automática';
+    case 'document_extract':
+      return 'Texto extraído';
     default:
       return 'Transcrição';
   }

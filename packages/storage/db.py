@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import sys
@@ -198,6 +199,26 @@ def _has_executable_sql(statement: str) -> bool:
         if stripped and not stripped.startswith("--"):
             return True
     return False
+
+
+def _non_comment_sql_lines(statement: str) -> list[str]:
+    return [
+        line.strip()
+        for line in statement.splitlines()
+        if line.strip() and not line.strip().startswith("--")
+    ]
+
+
+def _is_pragma_foreign_keys_off(statement: str) -> bool:
+    lines = _non_comment_sql_lines(statement)
+    return len(lines) == 1 and bool(
+        re.match(r"(?i)^PRAGMA\s+foreign_keys\s*=\s*(?:OFF|0)\s*;?$", lines[0])
+    )
+
+
+def _is_pragma_foreign_keys(statement: str) -> bool:
+    lines = _non_comment_sql_lines(statement)
+    return len(lines) == 1 and bool(re.match(r"(?i)^PRAGMA\s+foreign_keys\s*=", lines[0]))
 
 
 def _read_manifest_sha256(manifest_path: Path, expected_filename: str | None = None) -> str | None:
@@ -460,38 +481,56 @@ class Database:
                 for sql_file, version, checksum in pending_files:
                     script = sql_file.read_text(encoding="utf-8")
                     statements = _split_sql_statements(script)
-                    conn.execute("BEGIN IMMEDIATE")
+                    disable_fk = any(_is_pragma_foreign_keys_off(stmt) for stmt in statements)
+                    if disable_fk:
+                        conn.execute("PRAGMA foreign_keys=OFF")
                     try:
-                        already = conn.execute(
-                            "SELECT checksum FROM schema_migrations WHERE version = ?",
-                            (version,),
-                        ).fetchone()
-                        if already is not None:
-                            if already["checksum"] != checksum:
-                                raise DestiladorError(
-                                    ErrorCode.CONFLICT,
-                                    f"Checksum divergente para a migração já aplicada: {version}.",
-                                    status_code=409,
-                                )
-                            conn.execute("ROLLBACK")
-                            continue
+                        conn.execute("BEGIN IMMEDIATE")
+                        try:
+                            already = conn.execute(
+                                "SELECT checksum FROM schema_migrations WHERE version = ?",
+                                (version,),
+                            ).fetchone()
+                            if already is not None:
+                                if already["checksum"] != checksum:
+                                    raise DestiladorError(
+                                        ErrorCode.CONFLICT,
+                                        f"Checksum divergente para a migração: {version}.",
+                                        status_code=409,
+                                    )
+                                conn.execute("ROLLBACK")
+                                continue
 
-                        for stmt in statements:
-                            conn.execute(stmt)
-                        conn.execute("PRAGMA foreign_keys=ON")
-                        conn.execute(
-                            """
-                            INSERT INTO schema_migrations (version, checksum, applied_at)
-                            VALUES (?, ?, ?)
-                            """,
-                            (version, checksum, utc_now_iso()),
-                        )
-                        conn.execute("COMMIT")
-                        applied_now.append(version)
-                    except Exception:
-                        if conn.in_transaction:
-                            conn.execute("ROLLBACK")
-                        raise
+                            for stmt in statements:
+                                if disable_fk and _is_pragma_foreign_keys(stmt):
+                                    continue
+                                conn.execute(stmt)
+                            if disable_fk:
+                                fk_violations = conn.execute("PRAGMA foreign_key_check").fetchall()
+                                if fk_violations:
+                                    raise DestiladorError(
+                                        ErrorCode.CONFLICT,
+                                        f"Violação de FK durante migração {version}.",
+                                        status_code=409,
+                                    )
+                            else:
+                                conn.execute("PRAGMA foreign_keys=ON")
+                            conn.execute(
+                                """
+                                INSERT INTO schema_migrations (version, checksum, applied_at)
+                                VALUES (?, ?, ?)
+                                """,
+                                (version, checksum, utc_now_iso()),
+                            )
+                            conn.execute("COMMIT")
+                            applied_now.append(version)
+                        except Exception:
+                            if conn.in_transaction:
+                                conn.execute("ROLLBACK")
+                            raise
+                    finally:
+                        if disable_fk:
+                            conn.execute("PRAGMA foreign_keys=ON")
 
                 # Seed idempotente das 5 lentes padrão da §5.3
                 conn.execute("BEGIN IMMEDIATE")
