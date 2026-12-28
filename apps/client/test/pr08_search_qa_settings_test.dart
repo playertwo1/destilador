@@ -91,6 +91,11 @@ class _FakeApiClient implements DestiladorApiClient {
   }) => throw UnimplementedError();
 
   @override
+  Future<List<JobStatus>> listJobs({
+    bool activeOnly = false,
+    int limit = 50,
+  }) async => const <JobStatus>[];
+  @override
   Future<JobStatus> getJob(String jobId) => throw UnimplementedError();
 
   @override
@@ -219,6 +224,30 @@ class _FakeReadingApi implements DestiladorReadingApi {
   Future<void> deleteHighlight(String highlightId) async {}
 
   @override
+  Future<HighlightListPage> listAllHighlights({
+    String? sourceId,
+    String? collectionId,
+    List<String>? tagIds,
+    int limit = 50,
+    int offset = 0,
+  }) async => HighlightListPage(
+    items: const <HighlightItem>[],
+    total: 0,
+    limit: limit,
+    offset: offset,
+  );
+
+  @override
+  Future<List<HighlightItem>> listHighlightReviewQueue({
+    int limit = 5,
+    String? collectionId,
+    List<String>? tagIds,
+  }) async => const <HighlightItem>[];
+
+  @override
+  Future<HighlightItem> reviewHighlight(String highlightId, String action) =>
+      throw UnimplementedError();
+  @override
   Future<List<int>?> fetchSourceMediaBytes(String sourceId) async => null;
 
   @override
@@ -335,6 +364,7 @@ class _FakeReadingApi implements DestiladorReadingApi {
     required String profile,
     String? baseUrl,
     String? model,
+    String? apiKey,
   }) async {
     lastTestedProfile = profile;
     return ProviderTestResult(

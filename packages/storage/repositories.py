@@ -10,7 +10,7 @@ from typing import Any
 from packages.domain.errors import DestiladorError, ErrorCode
 from packages.domain.models import new_uuid, utc_now_iso
 from packages.domain.proof import format_ms_range
-from packages.storage.db import _DEFAULT_LENSES, Database
+from packages.storage.db import _DEFAULT_LENSES, Database, chunked
 
 _DEFAULT_LENS_KEYS: frozenset[str] = frozenset(lens["key"] for lens in _DEFAULT_LENSES)
 
@@ -62,22 +62,27 @@ class SessionRepository:
     def __init__(self, db: Database) -> None:
         self.db = db
 
-    def create_session(self, label: str, ttl_seconds: int = 86400) -> dict[str, Any]:
+    def _insert_session(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        label: str,
+        ttl_seconds: int = 86400,
+    ) -> dict[str, Any]:
         session_id = new_uuid()
         token = secrets.token_urlsafe(32)
         token_hash = _hash_secret(token)
         created_at = utc_now_iso()
         expires_at = _future_iso(ttl_seconds)
 
-        with self.db.connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO auth_sessions
-                    (id, label, token_hash, created_at, expires_at, revoked_at)
-                VALUES (?, ?, ?, ?, ?, NULL)
-                """,
-                (session_id, label, token_hash, created_at, expires_at),
-            )
+        conn.execute(
+            """
+            INSERT INTO auth_sessions
+                (id, label, token_hash, created_at, expires_at, revoked_at)
+            VALUES (?, ?, ?, ?, ?, NULL)
+            """,
+            (session_id, label, token_hash, created_at, expires_at),
+        )
 
         return {
             "id": session_id,
@@ -87,6 +92,10 @@ class SessionRepository:
             "expires_at": expires_at,
             "revoked_at": None,
         }
+
+    def create_session(self, label: str, ttl_seconds: int = 86400) -> dict[str, Any]:
+        with self.db.connect() as conn:
+            return self._insert_session(conn, label=label, ttl_seconds=ttl_seconds)
 
     def verify_token(self, token: str) -> dict[str, Any] | None:
         if not token:
@@ -161,7 +170,7 @@ class SessionRepository:
         now = datetime.now(UTC)
         used_at = now.isoformat().replace("+00:00", "Z")
 
-        with self.db.connect() as conn:
+        with self.db.write_transaction() as conn:
             row = conn.execute(
                 """
                 SELECT id, expires_at, used_at
@@ -184,8 +193,7 @@ class SessionRepository:
             )
             if cur.rowcount != 1:
                 return None
-
-        return self.create_session(label=device_name)
+            return self._insert_session(conn, label=device_name)
 
 
 class SettingsRepository:
@@ -296,7 +304,7 @@ class LensRepository:
             )
 
         lens_id = new_uuid()
-        with self.db.connect() as conn:
+        with self.db.write_transaction() as conn:
             row = conn.execute(
                 "SELECT COALESCE(MAX(version), 0) AS max_ver FROM lenses WHERE key = ?",
                 (key,),
@@ -348,7 +356,7 @@ class SourceRepository:
 
         job_rows = conn.execute(
             f"""
-            SELECT j.source_id, j.state, j.work_done, j.work_total
+            SELECT j.id, j.source_id, j.state, j.work_done, j.work_total
             FROM jobs j
             WHERE j.source_id IN ({placeholders})
             ORDER BY j.created_at DESC, j.rowid DESC
@@ -412,10 +420,12 @@ class SourceRepository:
             job = latest_jobs.get(sid)
             if job is None:
                 item["status"] = "ready"
+                item["active_job_id"] = None
                 item["progress"] = None
             else:
                 raw_state = job["state"]
                 item["status"] = "ready" if raw_state == "succeeded" else raw_state
+                item["active_job_id"] = str(job["id"]) if raw_state in _ACTIVE_JOB_STATES else None
                 work_total = job["work_total"]
                 if raw_state in _ACTIVE_JOB_STATES and work_total is not None and work_total > 0:
                     item["progress"] = round(job["work_done"] / work_total, 4)
@@ -655,9 +665,36 @@ class HighlightRepository:
     def _row_to_dict(row: Any) -> dict[str, Any]:
         start_ms = int(row["start_ms"])
         end_ms = int(row["end_ms"])
+        keys = row.keys()
+        source_title = (
+            str(row["source_title"])
+            if "source_title" in keys and row["source_title"] is not None
+            else None
+        )
+        review_status = (
+            str(row["review_status"])
+            if "review_status" in keys and row["review_status"] is not None
+            else "active"
+        )
+        review_count = (
+            int(row["review_count"])
+            if "review_count" in keys and row["review_count"] is not None
+            else 0
+        )
+        last_reviewed_at = (
+            str(row["last_reviewed_at"])
+            if "last_reviewed_at" in keys and row["last_reviewed_at"] is not None
+            else None
+        )
+        next_review_at = (
+            str(row["next_review_at"])
+            if "next_review_at" in keys and row["next_review_at"] is not None
+            else None
+        )
         return {
             "id": str(row["id"]),
             "source_id": str(row["source_id"]),
+            "source_title": source_title,
             "transcript_id": str(row["transcript_id"]),
             "segment_id": str(row["segment_id"]),
             "start_ms": start_ms,
@@ -665,6 +702,10 @@ class HighlightRepository:
             "formatted_range": format_ms_range(start_ms, end_ms),
             "quote": str(row["quote"]),
             "note": str(row["note"]) if row["note"] is not None else None,
+            "review_status": review_status,
+            "review_count": review_count,
+            "last_reviewed_at": last_reviewed_at,
+            "next_review_at": next_review_at,
             "created_at": str(row["created_at"]),
         }
 
@@ -765,15 +806,263 @@ class HighlightRepository:
             rows = conn.execute(
                 """
                 SELECT
-                    id, source_id, transcript_id, segment_id,
-                    start_ms, end_ms, quote, note, created_at
-                FROM transcript_highlights
-                WHERE source_id = ?
-                ORDER BY start_ms ASC, created_at ASC
+                    h.id, h.source_id, s.title AS source_title,
+                    h.transcript_id, h.segment_id,
+                    h.start_ms, h.end_ms, h.quote, h.note,
+                    h.review_status, h.review_count, h.last_reviewed_at, h.next_review_at,
+                    h.created_at
+                FROM transcript_highlights h
+                JOIN sources s ON s.id = h.source_id
+                WHERE h.source_id = ? AND s.deleted_at IS NULL
+                ORDER BY h.start_ms ASC, h.created_at ASC
                 """,
                 (source_id,),
             ).fetchall()
             return [self._row_to_dict(row) for row in rows]
+
+    def list_all_highlights(
+        self,
+        *,
+        source_id: str | None = None,
+        collection_id: str | None = None,
+        tag_ids: list[str] | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        capped_limit = max(1, min(int(limit), 200))
+        safe_offset = max(0, int(offset))
+        scope_source_ids = [source_id.strip()] if source_id and source_id.strip() else None
+
+        with self.db.connect() as conn:
+            resolved_ids, _ = resolve_group_scope(
+                conn,
+                scope_source_ids=scope_source_ids,
+                collection_id=collection_id,
+                tag_ids=tag_ids,
+            )
+            if resolved_ids is not None and not resolved_ids:
+                return {
+                    "items": [],
+                    "total": 0,
+                    "limit": capped_limit,
+                    "offset": safe_offset,
+                    "has_more": False,
+                }
+
+            if resolved_ids is None:
+                total_row = conn.execute(
+                    """
+                    SELECT COUNT(*) AS cnt
+                    FROM transcript_highlights h
+                    JOIN sources s ON s.id = h.source_id
+                    WHERE s.deleted_at IS NULL
+                    """
+                ).fetchone()
+                total = int(total_row["cnt"]) if total_row is not None else 0
+                rows = conn.execute(
+                    """
+                    SELECT
+                        h.id, h.source_id, s.title AS source_title,
+                        h.transcript_id, h.segment_id,
+                        h.start_ms, h.end_ms, h.quote, h.note,
+                        h.review_status, h.review_count, h.last_reviewed_at, h.next_review_at,
+                        h.created_at
+                    FROM transcript_highlights h
+                    JOIN sources s ON s.id = h.source_id
+                    WHERE s.deleted_at IS NULL
+                    ORDER BY h.created_at DESC, h.id ASC
+                    LIMIT ? OFFSET ?
+                    """,
+                    (capped_limit, safe_offset),
+                ).fetchall()
+                items = [self._row_to_dict(row) for row in rows]
+            else:
+                all_rows: list[Any] = []
+                for sid_chunk in chunked(resolved_ids):
+                    placeholders = ",".join("?" for _ in sid_chunk)
+                    chunk_rows = conn.execute(
+                        f"""
+                        SELECT
+                            h.id, h.source_id, s.title AS source_title,
+                            h.transcript_id, h.segment_id,
+                            h.start_ms, h.end_ms, h.quote, h.note,
+                            h.review_status, h.review_count, h.last_reviewed_at, h.next_review_at,
+                            h.created_at
+                        FROM transcript_highlights h
+                        JOIN sources s ON s.id = h.source_id
+                        WHERE s.deleted_at IS NULL AND h.source_id IN ({placeholders})
+                        """,
+                        sid_chunk,
+                    ).fetchall()
+                    all_rows.extend(chunk_rows)
+                all_rows.sort(
+                    key=lambda r: (str(r["created_at"]), str(r["id"])),
+                )
+                # Order by created_at DESC, id ASC
+                all_rows.sort(key=lambda r: str(r["id"]))
+                all_rows.sort(key=lambda r: str(r["created_at"]), reverse=True)
+                total = len(all_rows)
+                page_rows = all_rows[safe_offset : safe_offset + capped_limit]
+                items = [self._row_to_dict(row) for row in page_rows]
+
+        return {
+            "items": items,
+            "total": total,
+            "limit": capped_limit,
+            "offset": safe_offset,
+            "has_more": (safe_offset + len(items)) < total,
+        }
+
+    def list_review_queue(
+        self,
+        *,
+        limit: int = 5,
+        collection_id: str | None = None,
+        tag_ids: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        capped_limit = max(1, min(int(limit), 50))
+        now_iso = utc_now_iso()
+
+        with self.db.connect() as conn:
+            resolved_ids, _ = resolve_group_scope(
+                conn,
+                collection_id=collection_id,
+                tag_ids=tag_ids,
+            )
+            if resolved_ids is not None and not resolved_ids:
+                return []
+
+            if resolved_ids is None:
+                rows = conn.execute(
+                    """
+                    SELECT
+                        h.id, h.source_id, s.title AS source_title,
+                        h.transcript_id, h.segment_id,
+                        h.start_ms, h.end_ms, h.quote, h.note,
+                        h.review_status, h.review_count, h.last_reviewed_at, h.next_review_at,
+                        h.created_at
+                    FROM transcript_highlights h
+                    JOIN sources s ON s.id = h.source_id
+                    WHERE s.deleted_at IS NULL
+                      AND h.review_status = 'active'
+                      AND (h.next_review_at IS NULL OR h.next_review_at <= ?)
+                    ORDER BY
+                        CASE WHEN h.last_reviewed_at IS NULL THEN 0 ELSE 1 END ASC,
+                        COALESCE(h.next_review_at, h.created_at) ASC,
+                        h.created_at ASC,
+                        h.id ASC
+                    LIMIT ?
+                    """,
+                    (now_iso, capped_limit),
+                ).fetchall()
+                return [self._row_to_dict(row) for row in rows]
+
+            all_rows: list[Any] = []
+            for sid_chunk in chunked(resolved_ids):
+                placeholders = ",".join("?" for _ in sid_chunk)
+                chunk_rows = conn.execute(
+                    f"""
+                    SELECT
+                        h.id, h.source_id, s.title AS source_title,
+                        h.transcript_id, h.segment_id,
+                        h.start_ms, h.end_ms, h.quote, h.note,
+                        h.review_status, h.review_count, h.last_reviewed_at, h.next_review_at,
+                        h.created_at
+                    FROM transcript_highlights h
+                    JOIN sources s ON s.id = h.source_id
+                    WHERE s.deleted_at IS NULL
+                      AND h.review_status = 'active'
+                      AND (h.next_review_at IS NULL OR h.next_review_at <= ?)
+                      AND h.source_id IN ({placeholders})
+                    """,
+                    [now_iso, *sid_chunk],
+                ).fetchall()
+                all_rows.extend(chunk_rows)
+            all_rows.sort(
+                key=lambda r: (
+                    0 if r["last_reviewed_at"] is None else 1,
+                    str(r["next_review_at"] or r["created_at"]),
+                    str(r["created_at"]),
+                    str(r["id"]),
+                )
+            )
+            return [self._row_to_dict(row) for row in all_rows[:capped_limit]]
+
+    def record_highlight_review(
+        self,
+        highlight_id: str,
+        action: str,
+    ) -> dict[str, Any]:
+        clean_action = action.strip().lower()
+        if clean_action not in ("keep", "mastered", "archive"):
+            raise DestiladorError(
+                ErrorCode.VALIDATION_ERROR,
+                f"Ação de revisão inválida: {action}.",
+                status_code=422,
+            )
+
+        now = datetime.now(UTC)
+        now_iso = now.isoformat().replace("+00:00", "Z")
+        step_days = (1, 3, 7, 14, 30)
+
+        with self.db.write_transaction() as conn:
+            row = conn.execute(
+                """
+                SELECT h.id, h.review_count
+                FROM transcript_highlights h
+                JOIN sources s ON s.id = h.source_id
+                WHERE h.id = ? AND s.deleted_at IS NULL
+                """,
+                (highlight_id,),
+            ).fetchone()
+            if row is None:
+                raise DestiladorError(
+                    ErrorCode.NOT_FOUND,
+                    "Destaque não encontrado.",
+                    status_code=404,
+                )
+
+            next_count = int(row["review_count"] or 0) + 1
+            if clean_action == "keep":
+                new_status = "active"
+                interval_days = step_days[min(next_count - 1, len(step_days) - 1)]
+                next_review_at: str | None = (
+                    (now + timedelta(days=interval_days)).isoformat().replace("+00:00", "Z")
+                )
+            elif clean_action == "mastered":
+                new_status = "mastered"
+                next_review_at = None
+            else:
+                new_status = "archived"
+                next_review_at = None
+
+            conn.execute(
+                """
+                UPDATE transcript_highlights
+                SET review_status = ?,
+                    review_count = ?,
+                    last_reviewed_at = ?,
+                    next_review_at = ?
+                WHERE id = ?
+                """,
+                (new_status, next_count, now_iso, next_review_at, highlight_id),
+            )
+            updated = conn.execute(
+                """
+                SELECT
+                    h.id, h.source_id, s.title AS source_title,
+                    h.transcript_id, h.segment_id,
+                    h.start_ms, h.end_ms, h.quote, h.note,
+                    h.review_status, h.review_count, h.last_reviewed_at, h.next_review_at,
+                    h.created_at
+                FROM transcript_highlights h
+                JOIN sources s ON s.id = h.source_id
+                WHERE h.id = ?
+                """,
+                (highlight_id,),
+            ).fetchone()
+            assert updated is not None
+            return self._row_to_dict(updated)
 
     def delete_highlight(self, highlight_id: str) -> bool:
         with self.db.connect() as conn:
@@ -853,19 +1142,24 @@ def resolve_group_scope(
         candidate_lists.append([str(row["source_id"]) for row in rows])
 
     if has_tags:
-        lowered_tags = [t.lower() for t in cleaned_tag_ids]
-        placeholders = ",".join("?" for _ in cleaned_tag_ids)
-        tag_rows = conn.execute(
-            f"""
-            SELECT id, name
-            FROM tags
-            WHERE id IN ({placeholders}) OR LOWER(name) IN ({placeholders})
-            ORDER BY name COLLATE NOCASE ASC, id ASC
-            """,
-            [*cleaned_tag_ids, *lowered_tags],
-        ).fetchall()
-        matched_tag_ids = [str(row["id"]) for row in tag_rows]
-        matched_tag_names = [str(row["name"]) for row in tag_rows]
+        tag_map: dict[str, str] = {}
+        # Use chunks of 250 because each chunk binds both id and LOWER(name) (2x params).
+        for tag_chunk in chunked(cleaned_tag_ids, 250):
+            lowered_chunk = [t.lower() for t in tag_chunk]
+            placeholders = ",".join("?" for _ in tag_chunk)
+            chunk_rows = conn.execute(
+                f"""
+                SELECT id, name
+                FROM tags
+                WHERE id IN ({placeholders}) OR LOWER(name) IN ({placeholders})
+                """,
+                [*tag_chunk, *lowered_chunk],
+            ).fetchall()
+            for row in chunk_rows:
+                tag_map[str(row["id"])] = str(row["name"])
+        sorted_tags = sorted(tag_map.items(), key=lambda item: (item[1].lower(), item[0]))
+        matched_tag_ids = [tid for tid, _ in sorted_tags]
+        matched_tag_names = [tname for _, tname in sorted_tags]
         metadata["tag_ids"] = matched_tag_ids if matched_tag_ids else cleaned_tag_ids
         if matched_tag_names:
             metadata["tag_names"] = matched_tag_names
@@ -873,30 +1167,38 @@ def resolve_group_scope(
         if not matched_tag_ids:
             candidate_lists.append([])
         else:
-            tag_placeholders = ",".join("?" for _ in matched_tag_ids)
-            rows = conn.execute(
-                f"""
-                SELECT DISTINCT st.source_id
-                FROM source_tags st
-                JOIN sources s ON s.id = st.source_id
-                WHERE st.tag_id IN ({tag_placeholders}) AND s.deleted_at IS NULL
-                ORDER BY s.created_at ASC, s.id ASC
-                """,
-                matched_tag_ids,
-            ).fetchall()
-            candidate_lists.append([str(row["source_id"]) for row in rows])
+            source_order: dict[str, tuple[str, str]] = {}
+            for tid_chunk in chunked(matched_tag_ids):
+                tag_placeholders = ",".join("?" for _ in tid_chunk)
+                rows = conn.execute(
+                    f"""
+                    SELECT DISTINCT st.source_id, s.created_at
+                    FROM source_tags st
+                    JOIN sources s ON s.id = st.source_id
+                    WHERE st.tag_id IN ({tag_placeholders}) AND s.deleted_at IS NULL
+                    """,
+                    tid_chunk,
+                ).fetchall()
+                for row in rows:
+                    sid = str(row["source_id"])
+                    source_order[sid] = (str(row["created_at"]), sid)
+            candidate_lists.append(
+                [sid for sid, _ in sorted(source_order.items(), key=lambda item: item[1])]
+            )
 
     if has_scope_ids:
         deduped_sids = _dedupe_non_empty(scope_source_ids)
         if not deduped_sids:
             candidate_lists.append([])
         else:
-            placeholders = ",".join("?" for _ in deduped_sids)
-            rows = conn.execute(
-                f"SELECT id FROM sources WHERE deleted_at IS NULL AND id IN ({placeholders})",
-                deduped_sids,
-            ).fetchall()
-            active_set = {str(row["id"]) for row in rows}
+            active_set: set[str] = set()
+            for sid_chunk in chunked(deduped_sids):
+                placeholders = ",".join("?" for _ in sid_chunk)
+                rows = conn.execute(
+                    f"SELECT id FROM sources WHERE deleted_at IS NULL AND id IN ({placeholders})",
+                    sid_chunk,
+                ).fetchall()
+                active_set.update(str(row["id"]) for row in rows)
             candidate_lists.append([sid for sid in deduped_sids if sid in active_set])
 
     if not candidate_lists:

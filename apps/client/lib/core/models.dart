@@ -175,6 +175,7 @@ class SourceItem {
     this.insightsCount = 0,
     this.progress,
     this.createdAt,
+    this.activeJobId,
     this.collections = const <CollectionSummary>[],
     this.tags = const <TagSummary>[],
   });
@@ -189,6 +190,7 @@ class SourceItem {
   final int insightsCount;
   final double? progress;
   final String? createdAt;
+  final String? activeJobId;
   final List<CollectionSummary> collections;
   final List<TagSummary> tags;
 
@@ -221,6 +223,7 @@ class SourceItem {
           _asInt(json['insights_count'] ?? json['insightsCount']) ?? 0,
       progress: _asDouble(json['progress']),
       createdAt: (json['created_at'] ?? json['createdAt'])?.toString(),
+      activeJobId: (json['active_job_id'] ?? json['activeJobId'])?.toString(),
       collections: cols,
       tags: parsedTags,
     );
@@ -237,6 +240,7 @@ class SourceItem {
     'insights_count': insightsCount,
     'progress': progress,
     'created_at': createdAt,
+    'active_job_id': activeJobId,
     'collections': collections.map((c) => c.toJson()).toList(growable: false),
     'tags': tags.map((t) => t.toJson()).toList(growable: false),
   };
@@ -346,6 +350,7 @@ class JobStatus {
     required this.sourceId,
     required this.state,
     required this.stage,
+    this.sourceTitle,
     this.workDone = 0,
     this.workTotal,
     this.attempts = 0,
@@ -363,6 +368,7 @@ class JobStatus {
 
   final String jobId;
   final String sourceId;
+  final String? sourceTitle;
   final String state;
   final String stage;
   final int workDone;
@@ -374,13 +380,31 @@ class JobStatus {
 
   bool get isTerminal => _terminalStates.contains(state.toLowerCase());
 
+  bool sameSnapshot(JobStatus other) {
+    return jobId == other.jobId &&
+        sourceId == other.sourceId &&
+        sourceTitle == other.sourceTitle &&
+        state == other.state &&
+        stage == other.stage &&
+        workDone == other.workDone &&
+        workTotal == other.workTotal &&
+        attempts == other.attempts &&
+        errorCode == other.errorCode &&
+        canRetry == other.canRetry &&
+        startedAt == other.startedAt;
+  }
+
   factory JobStatus.fromJson(Map<String, dynamic> json) {
     final startedRaw =
         (json['started_at'] ?? json['startedAt'] ?? json['created_at'])
             ?.toString();
+    final rawTitle = (json['source_title'] ?? json['sourceTitle'])
+        ?.toString()
+        .trim();
     return JobStatus(
       jobId: (json['job_id'] ?? json['id'] ?? '').toString(),
       sourceId: (json['source_id'] ?? json['sourceId'] ?? '').toString(),
+      sourceTitle: (rawTitle != null && rawTitle.isNotEmpty) ? rawTitle : null,
       state: (json['state'] ?? 'queued').toString(),
       stage: (json['stage'] ?? 'queued').toString(),
       workDone: _asInt(json['work_done'] ?? json['workDone']) ?? 0,

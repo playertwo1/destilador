@@ -258,13 +258,11 @@ def validate_safe_public_url(
     return normalized_url
 
 
-def _default_fetcher(
+def _build_pinned_request(
     url: str,
-    timeout_s: float,
-    max_bytes: int,
-    pinned_ip: str | None = None,
-) -> tuple[int, dict[str, str], bytes]:
-    """Busca URL via httpx sem seguir redirects, sem proxy de env e com IP fixado."""
+    pinned_ip: str | None,
+) -> tuple[str, dict[str, str], dict[str, Any]]:
+    """Constrói URL, headers e extensões TLS/SNI para requisição com IP fixado."""
     parsed = urlsplit(url)
     hostname = (parsed.hostname or "").lower().rstrip(".")
     port = parsed.port
@@ -281,6 +279,43 @@ def _default_fetcher(
         headers_out["Host"] = parsed.netloc
         if hostname:
             extensions["sni_hostname"] = hostname
+
+    return request_url, headers_out, extensions
+
+
+def _resolve_next_redirect(
+    current_url: str,
+    headers: dict[str, str],
+    redirects: int,
+    max_redirects: int,
+    resolver: ResolverFn | None,
+) -> tuple[str, list[str]]:
+    """Valida limite de redirects, cabeçalho Location e segurança SSRF do destino."""
+    if redirects >= max_redirects:
+        raise DestiladorError(
+            ErrorCode.FORBIDDEN,
+            "Número máximo de redirecionamentos excedido.",
+            status_code=403,
+        )
+    location = headers.get("location")
+    if not location:
+        raise DestiladorError(
+            ErrorCode.VALIDATION_ERROR,
+            "Resposta de redirecionamento sem cabeçalho Location.",
+            status_code=422,
+        )
+    next_url = urljoin(current_url, location.strip())
+    return _resolve_and_validate_url(next_url, resolver=resolver)
+
+
+def _default_fetcher(
+    url: str,
+    timeout_s: float,
+    max_bytes: int,
+    pinned_ip: str | None = None,
+) -> tuple[int, dict[str, str], bytes]:
+    """Busca URL via httpx sem seguir redirects, sem proxy de env e com IP fixado."""
+    request_url, headers_out, extensions = _build_pinned_request(url, pinned_ip)
 
     with httpx.Client(follow_redirects=False, timeout=timeout_s, trust_env=False) as client:
         with client.stream(
@@ -372,21 +407,9 @@ def safe_fetch_with_redirects(
         headers = {str(k).lower(): str(v) for k, v in (raw_headers or {}).items()}
 
         if status_code in _REDIRECT_STATUS_CODES:
-            if redirects >= max_redirects:
-                raise DestiladorError(
-                    ErrorCode.FORBIDDEN,
-                    "Número máximo de redirecionamentos excedido.",
-                    status_code=403,
-                )
-            location = headers.get("location")
-            if not location:
-                raise DestiladorError(
-                    ErrorCode.VALIDATION_ERROR,
-                    "Resposta de redirecionamento sem cabeçalho Location.",
-                    status_code=422,
-                )
-            next_url = urljoin(current_url, location.strip())
-            current_url, resolved_ips = _resolve_and_validate_url(next_url, resolver=resolver)
+            current_url, resolved_ips = _resolve_next_redirect(
+                current_url, headers, redirects, max_redirects, resolver
+            )
             redirects += 1
             continue
 
@@ -436,21 +459,9 @@ def safe_stream_to_tempfile(
             status_code, raw_headers, body = effective_fetcher(current_url, timeout_s, max_bytes)
             headers = {str(k).lower(): str(v) for k, v in (raw_headers or {}).items()}
             if status_code in _REDIRECT_STATUS_CODES:
-                if redirects >= max_redirects:
-                    raise DestiladorError(
-                        ErrorCode.FORBIDDEN,
-                        "Número máximo de redirecionamentos excedido.",
-                        status_code=403,
-                    )
-                location = headers.get("location")
-                if not location:
-                    raise DestiladorError(
-                        ErrorCode.VALIDATION_ERROR,
-                        "Resposta de redirecionamento sem cabeçalho Location.",
-                        status_code=422,
-                    )
-                next_url = urljoin(current_url, location.strip())
-                current_url, resolved_ips = _resolve_and_validate_url(next_url, resolver=resolver)
+                current_url, resolved_ips = _resolve_next_redirect(
+                    current_url, headers, redirects, max_redirects, resolver
+                )
                 redirects += 1
                 continue
 
@@ -477,22 +488,8 @@ def safe_stream_to_tempfile(
                     tmp_path.unlink(missing_ok=True)
                 raise
 
-        parsed = urlsplit(current_url)
-        hostname = (parsed.hostname or "").lower().rstrip(".")
-        port = parsed.port
-        request_url = current_url
-        headers_out: dict[str, str] = {}
-        extensions: dict[str, Any] = {}
         pinned_ip = resolved_ips[0] if resolved_ips else None
-
-        if pinned_ip:
-            pinned_netloc = _normalize_host_for_url(pinned_ip, port)
-            request_url = urlunsplit(
-                (parsed.scheme, pinned_netloc, parsed.path or "/", parsed.query, "")
-            )
-            headers_out["Host"] = parsed.netloc
-            if hostname:
-                extensions["sni_hostname"] = hostname
+        request_url, headers_out, extensions = _build_pinned_request(current_url, pinned_ip)
 
         tmp_path = None
         try:
@@ -502,22 +499,8 @@ def safe_stream_to_tempfile(
                 ) as response:
                     headers = {k.lower(): v for k, v in response.headers.items()}
                     if response.status_code in _REDIRECT_STATUS_CODES:
-                        if redirects >= max_redirects:
-                            raise DestiladorError(
-                                ErrorCode.FORBIDDEN,
-                                "Número máximo de redirecionamentos excedido.",
-                                status_code=403,
-                            )
-                        location = headers.get("location")
-                        if not location:
-                            raise DestiladorError(
-                                ErrorCode.VALIDATION_ERROR,
-                                "Resposta de redirecionamento sem cabeçalho Location.",
-                                status_code=422,
-                            )
-                        next_url = urljoin(current_url, location.strip())
-                        current_url, resolved_ips = _resolve_and_validate_url(
-                            next_url, resolver=resolver
+                        current_url, resolved_ips = _resolve_next_redirect(
+                            current_url, headers, redirects, max_redirects, resolver
                         )
                         redirects += 1
                         continue
@@ -587,6 +570,9 @@ class SupportedUrlAdapter:
         normalized_kind = kind.strip().lower()
 
         if hostname in self.allowed_hosts:
+            return normalized_url
+
+        if normalized_kind == "article":
             return normalized_url
 
         if normalized_kind == "rss":

@@ -67,87 +67,115 @@ class ProcessingScreen extends StatefulWidget {
   State<ProcessingScreen> createState() => _ProcessingScreenState();
 }
 
-class _ProcessingScreenState extends State<ProcessingScreen> {
+class _ProcessingScreenState extends State<ProcessingScreen>
+    with WidgetsBindingObserver {
   late String _activeJobId;
   JobStatus? _job;
   Timer? _pollTimer;
-  Timer? _clockTimer;
   DateTime _mountedAt = DateTime.now();
   bool _loading = true;
   bool _actionBusy = false;
+  bool _pollInFlight = false;
+  bool _pausedForLifecycle = false;
+  bool _hasPersistedJobId = false;
+  String? _lastPersistedJobId;
   String? _errorMessage;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _activeJobId = widget.jobId;
     _mountedAt = DateTime.now();
     _fetchJob(initial: true);
-    _startPolling();
-    _startClock();
   }
 
   @override
   void dispose() {
     // Fechar o cliente interrompe apenas o polling local; o worker segue ativo.
+    WidgetsBinding.instance.removeObserver(this);
     _pollTimer?.cancel();
-    _clockTimer?.cancel();
     super.dispose();
   }
 
-  void _startPolling() {
-    _pollTimer?.cancel();
-    _pollTimer = Timer.periodic(widget.pollInterval, (_) {
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _pausedForLifecycle = true;
+      _pollTimer?.cancel();
+      _pollTimer = null;
+    } else if (state == AppLifecycleState.resumed) {
+      final wasPaused = _pausedForLifecycle;
+      _pausedForLifecycle = false;
       final current = _job;
-      if (current != null && current.isTerminal) {
-        _pollTimer?.cancel();
-        return;
+      if (wasPaused && (current == null || !current.isTerminal)) {
+        _fetchJob();
       }
+    }
+  }
+
+  void _scheduleNextPoll() {
+    _pollTimer?.cancel();
+    if (!mounted || _pausedForLifecycle) return;
+    final current = _job;
+    if (current != null && current.isTerminal) {
+      return;
+    }
+    _pollTimer = Timer(widget.pollInterval, () {
       _fetchJob();
     });
   }
 
-  void _startClock() {
-    _clockTimer?.cancel();
-    _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!mounted) return;
-      final current = _job;
-      if (current != null && current.isTerminal) {
-        _clockTimer?.cancel();
-        return;
-      }
-      setState(() {});
-    });
+  Future<void> _persistActiveJobIdIfChanged(String? nextJobId) async {
+    if (_hasPersistedJobId && _lastPersistedJobId == nextJobId) {
+      return;
+    }
+    _hasPersistedJobId = true;
+    _lastPersistedJobId = nextJobId;
+    await widget.stateStore.saveActiveJobId(nextJobId);
   }
 
   Future<void> _fetchJob({bool initial = false}) async {
+    if (_pollInFlight) return;
+    _pollInFlight = true;
+    _pollTimer?.cancel();
     try {
       final status = await widget.api.getJob(_activeJobId);
       if (!mounted) return;
 
       final stateLower = status.state.toLowerCase();
-      if (stateLower == 'succeeded' ||
-          stateLower == 'canceled' ||
-          stateLower == 'failed') {
-        await widget.stateStore.saveActiveJobId(null);
-      } else if (stateLower == 'partial') {
-        await widget.stateStore.saveActiveJobId(status.jobId);
-      } else {
-        await widget.stateStore.saveActiveJobId(status.jobId);
-      }
+      final desiredPersistedId =
+          (stateLower == 'succeeded' ||
+              stateLower == 'canceled' ||
+              stateLower == 'failed')
+          ? null
+          : status.jobId;
+      await _persistActiveJobIdIfChanged(desiredPersistedId);
 
       if (!mounted) return;
-      setState(() {
-        _job = status;
-        _activeJobId = status.jobId;
-        _loading = false;
-        _errorMessage = null;
-      });
-      widget.onJobUpdated?.call(status);
+      final previous = _job;
+      final unchanged =
+          previous != null &&
+          previous.sameSnapshot(status) &&
+          !_loading &&
+          _errorMessage == null;
+      if (!unchanged) {
+        setState(() {
+          _job = status;
+          _activeJobId = status.jobId;
+          _loading = false;
+          _errorMessage = null;
+        });
+        widget.onJobUpdated?.call(status);
+      }
 
       if (status.isTerminal) {
         _pollTimer?.cancel();
-        _clockTimer?.cancel();
+      } else {
+        _scheduleNextPoll();
       }
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -155,12 +183,16 @@ class _ProcessingScreenState extends State<ProcessingScreen> {
         _loading = false;
         _errorMessage = e.message;
       });
+      _scheduleNextPoll();
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _loading = false;
         _errorMessage = 'Falha ao consultar status do job: $e';
       });
+      _scheduleNextPoll();
+    } finally {
+      _pollInFlight = false;
     }
   }
 
@@ -183,7 +215,7 @@ class _ProcessingScreenState extends State<ProcessingScreen> {
     try {
       final updated = await widget.api.cancelJob(_activeJobId);
       if (updated.isTerminal && updated.state.toLowerCase() != 'partial') {
-        await widget.stateStore.saveActiveJobId(null);
+        await _persistActiveJobIdIfChanged(null);
       }
       if (!mounted) return;
       setState(() {
@@ -193,7 +225,6 @@ class _ProcessingScreenState extends State<ProcessingScreen> {
       widget.onJobUpdated?.call(updated);
       if (updated.isTerminal) {
         _pollTimer?.cancel();
-        _clockTimer?.cancel();
       }
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -218,7 +249,7 @@ class _ProcessingScreenState extends State<ProcessingScreen> {
     });
     try {
       final nextJob = await widget.api.retryJob(_activeJobId);
-      await widget.stateStore.saveActiveJobId(nextJob.jobId);
+      await _persistActiveJobIdIfChanged(nextJob.jobId);
       if (!mounted) return;
       setState(() {
         _job = nextJob;
@@ -228,8 +259,7 @@ class _ProcessingScreenState extends State<ProcessingScreen> {
       widget.onJobChanged?.call(nextJob.jobId);
       widget.onJobUpdated?.call(nextJob);
       if (!nextJob.isTerminal) {
-        _startPolling();
-        _startClock();
+        _scheduleNextPoll();
       }
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -244,13 +274,6 @@ class _ProcessingScreenState extends State<ProcessingScreen> {
         _actionBusy = false;
       });
     }
-  }
-
-  String _formattedElapsed() {
-    final start = _job?.startedAt ?? _mountedAt;
-    final diff = DateTime.now().difference(start);
-    final ms = diff.isNegative ? 0 : diff.inMilliseconds;
-    return formatDurationMs(ms);
   }
 
   String _stateHeadline(JobStatus? job) {
@@ -304,6 +327,19 @@ class _ProcessingScreenState extends State<ProcessingScreen> {
               padding: const EdgeInsets.all(DestiladorTokens.space4),
               children: <Widget>[
                 Text('Processamento', style: theme.textTheme.headlineMedium),
+                if (job?.sourceTitle != null &&
+                    job!.sourceTitle!.trim().isNotEmpty) ...<Widget>[
+                  const SizedBox(height: DestiladorTokens.space1),
+                  Text(
+                    job.sourceTitle!,
+                    key: const Key('job_source_title'),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      color: DestiladorColors.textSecondary,
+                    ),
+                  ),
+                ],
                 const SizedBox(height: DestiladorTokens.space1),
                 Wrap(
                   spacing: DestiladorTokens.space3,
@@ -322,9 +358,9 @@ class _ProcessingScreenState extends State<ProcessingScreen> {
                         },
                       ),
                     ),
-                    Text(
-                      'Duração: ${_formattedElapsed()}',
-                      key: const Key('job_elapsed_duration'),
+                    _ElapsedDurationText(
+                      startedAt: job?.startedAt ?? _mountedAt,
+                      isTerminal: isTerminal,
                       style: theme.textTheme.bodyMedium?.copyWith(
                         color: DestiladorColors.textSecondary,
                         fontFeatures: DestiladorTokens.tabularFigures,
@@ -728,6 +764,72 @@ class _ProcessingScreenState extends State<ProcessingScreen> {
             label: const Text('Voltar à biblioteca'),
           ),
       ],
+    );
+  }
+}
+
+/// Widget folha dedicado ao relógio de duração para evitar reconstruir toda a
+/// `ProcessingScreen` a cada segundo.
+class _ElapsedDurationText extends StatefulWidget {
+  const _ElapsedDurationText({
+    required this.startedAt,
+    required this.isTerminal,
+    this.style,
+  });
+
+  final DateTime startedAt;
+  final bool isTerminal;
+  final TextStyle? style;
+
+  @override
+  State<_ElapsedDurationText> createState() => _ElapsedDurationTextState();
+}
+
+class _ElapsedDurationTextState extends State<_ElapsedDurationText> {
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncTimer();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ElapsedDurationText oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isTerminal != widget.isTerminal ||
+        oldWidget.startedAt != widget.startedAt) {
+      _syncTimer();
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  void _syncTimer() {
+    _timer?.cancel();
+    _timer = null;
+    if (widget.isTerminal) return;
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted || widget.isTerminal) {
+        _timer?.cancel();
+        return;
+      }
+      setState(() {});
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final diff = DateTime.now().difference(widget.startedAt);
+    final ms = diff.isNegative ? 0 : diff.inMilliseconds;
+    return Text(
+      'Duração: ${formatDurationMs(ms)}',
+      key: const Key('job_elapsed_duration'),
+      style: widget.style,
     );
   }
 }

@@ -120,6 +120,11 @@ class _FakeApiClient implements DestiladorApiClient {
   }
 
   @override
+  Future<List<JobStatus>> listJobs({
+    bool activeOnly = false,
+    int limit = 50,
+  }) async => const <JobStatus>[];
+  @override
   Future<JobStatus> getJob(String jobId) async {
     getJobCalls += 1;
     final job = _job;
@@ -402,7 +407,7 @@ void main() {
       );
       await tester.tap(find.byKey(const Key('model_profile_dropdown')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('remote_openai (Remoto)').last);
+      await tester.tap(find.text('OpenAI na nuvem (requer permissão)').last);
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('remote_profile_warning')), findsOneWidget);

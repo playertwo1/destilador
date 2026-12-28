@@ -83,6 +83,9 @@ abstract class ClientStateStore {
 
   Future<String?> loadQaSessionId();
   Future<void> saveQaSessionId(String? sessionId);
+
+  Future<List<String>> loadQueuedJobIds() async => const <String>[];
+  Future<void> saveQueuedJobIds(List<String> jobIds) async {}
 }
 
 /// Implementação em memória para testes e sessões efêmeras.
@@ -92,15 +95,18 @@ class MemoryClientStateStore implements ClientStateStore {
     String? baseUrl,
     String? token,
     String? qaSessionId,
+    List<String> queuedJobIds = const <String>[],
   }) : _activeJobId = activeJobId, // ignore: prefer_initializing_formals
        _baseUrl = baseUrl, // ignore: prefer_initializing_formals
        _token = token, // ignore: prefer_initializing_formals
-       _qaSessionId = qaSessionId; // ignore: prefer_initializing_formals
+       _qaSessionId = qaSessionId, // ignore: prefer_initializing_formals
+       _queuedJobIds = List<String>.from(queuedJobIds);
 
   String? _activeJobId;
   String? _baseUrl;
   String? _token;
   String? _qaSessionId;
+  List<String> _queuedJobIds;
 
   @override
   Future<String?> loadActiveJobId() async => _activeJobId;
@@ -134,6 +140,19 @@ class MemoryClientStateStore implements ClientStateStore {
     final trimmed = sessionId?.trim();
     _qaSessionId = (trimmed == null || trimmed.isEmpty) ? null : trimmed;
   }
+
+  @override
+  Future<List<String>> loadQueuedJobIds() async =>
+      List<String>.unmodifiable(_queuedJobIds);
+
+  @override
+  Future<void> saveQueuedJobIds(List<String> jobIds) async {
+    _queuedJobIds = jobIds
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toSet()
+        .toList(growable: false);
+  }
 }
 
 /// Persistência JSON local fora do repositório.
@@ -155,6 +174,7 @@ class FileClientStateStore implements ClientStateStore {
   final Map<String, String>? _environment;
   final TokenStore _tokenStore;
   String? _sessionToken;
+  Map<String, dynamic>? _cachedMap;
 
   static File _defaultStateFile() {
     final env = Platform.environment;
@@ -169,27 +189,44 @@ class FileClientStateStore implements ClientStateStore {
   }
 
   Future<Map<String, dynamic>> _readMap() async {
+    if (_cachedMap != null) {
+      return Map<String, dynamic>.from(_cachedMap!);
+    }
     try {
-      if (!await _file.exists()) return <String, dynamic>{};
+      if (!await _file.exists()) {
+        _cachedMap = <String, dynamic>{};
+        return <String, dynamic>{};
+      }
       final raw = await _file.readAsString();
-      if (raw.trim().isEmpty) return <String, dynamic>{};
+      if (raw.trim().isEmpty) {
+        _cachedMap = <String, dynamic>{};
+        return <String, dynamic>{};
+      }
       final decoded = jsonDecode(raw);
-      if (decoded is Map<String, dynamic>) return decoded;
+      if (decoded is Map<String, dynamic>) {
+        _cachedMap = Map<String, dynamic>.from(decoded);
+        return Map<String, dynamic>.from(_cachedMap!);
+      }
     } catch (_) {
       // Estado corrompido ou inacessível: retorna vazio com segurança.
     }
+    _cachedMap = <String, dynamic>{};
     return <String, dynamic>{};
   }
 
   Future<void> _writeMap(Map<String, dynamic> map) async {
+    final sanitized = Map<String, dynamic>.from(map)..remove('token');
+    if (_cachedMap != null && jsonEncode(_cachedMap) == jsonEncode(sanitized)) {
+      return;
+    }
     final parent = _file.parent;
     if (!await parent.exists()) {
       await parent.create(recursive: true);
     }
-    final sanitized = Map<String, dynamic>.from(map)..remove('token');
     final tmp = File('${_file.path}.tmp');
     await tmp.writeAsString(jsonEncode(sanitized), flush: true);
     await tmp.rename(_file.path);
+    _cachedMap = sanitized;
   }
 
   @override
@@ -202,10 +239,15 @@ class FileClientStateStore implements ClientStateStore {
   @override
   Future<void> saveActiveJobId(String? jobId) async {
     final map = await _readMap();
-    if (jobId == null || jobId.trim().isEmpty) {
+    final normalized = (jobId == null || jobId.trim().isEmpty)
+        ? null
+        : jobId.trim();
+    final current = map['active_job_id']?.toString().trim();
+    if (current == normalized) return;
+    if (normalized == null) {
       map.remove('active_job_id');
     } else {
-      map['active_job_id'] = jobId.trim();
+      map['active_job_id'] = normalized;
     }
     await _writeMap(map);
   }
@@ -220,7 +262,9 @@ class FileClientStateStore implements ClientStateStore {
   @override
   Future<void> saveBaseUrl(String url) async {
     final map = await _readMap();
-    map['base_url'] = url.trim();
+    final normalized = url.trim();
+    if (map['base_url']?.toString().trim() == normalized) return;
+    map['base_url'] = normalized;
     await _writeMap(map);
   }
 
@@ -234,10 +278,44 @@ class FileClientStateStore implements ClientStateStore {
   @override
   Future<void> saveQaSessionId(String? sessionId) async {
     final map = await _readMap();
-    if (sessionId == null || sessionId.trim().isEmpty) {
+    final normalized = (sessionId == null || sessionId.trim().isEmpty)
+        ? null
+        : sessionId.trim();
+    final current = map['qa_session_id']?.toString().trim();
+    if (current == normalized) return;
+    if (normalized == null) {
       map.remove('qa_session_id');
     } else {
-      map['qa_session_id'] = sessionId.trim();
+      map['qa_session_id'] = normalized;
+    }
+    await _writeMap(map);
+  }
+
+  @override
+  Future<List<String>> loadQueuedJobIds() async {
+    final map = await _readMap();
+    final raw = map['queued_job_ids'];
+    if (raw is List) {
+      return raw
+          .map((e) => e.toString().trim())
+          .where((e) => e.isNotEmpty)
+          .toList(growable: false);
+    }
+    return const <String>[];
+  }
+
+  @override
+  Future<void> saveQueuedJobIds(List<String> jobIds) async {
+    final map = await _readMap();
+    final normalized = jobIds
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toSet()
+        .toList(growable: false);
+    if (normalized.isEmpty) {
+      map.remove('queued_job_ids');
+    } else {
+      map['queued_job_ids'] = normalized;
     }
     await _writeMap(map);
   }

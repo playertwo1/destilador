@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../core/api_client.dart';
 import '../core/api_client_pr08.dart';
@@ -130,6 +132,10 @@ class DestiladorShell extends StatefulWidget {
 }
 
 class _DestiladorShellState extends State<DestiladorShell> {
+  static const MethodChannel _shareChannel = MethodChannel(
+    'dev.destilador/share',
+  );
+
   DestiladorTab _tab = DestiladorTab.library;
   _ActivePanel _panel = _ActivePanel.none;
   _ActivePanel _returnPanel = _ActivePanel.none;
@@ -137,7 +143,9 @@ class _DestiladorShellState extends State<DestiladorShell> {
   String? _viewedJobId;
   String? _viewedJobSourceId;
   List<String> _queuedJobIds = const <String>[];
+  final Map<String, JobStatus> _jobSnapshotsById = <String, JobStatus>{};
   List<ImportedSourceRef> _batchSources = const <ImportedSourceRef>[];
+  String? _pendingSharedUrl;
   String? _selectedSourceId;
   String? _selectedSourceTitle;
   SourceItem? _selectedSource;
@@ -164,12 +172,44 @@ class _DestiladorShellState extends State<DestiladorShell> {
               )
             : HttpDestiladorReadingApi(HttpDestiladorApiClient()));
     _bootstrapSession();
+    unawaited(_initAndroidShareBridge());
+  }
+
+  Future<void> _initAndroidShareBridge() async {
+    try {
+      _shareChannel.setMethodCallHandler((call) async {
+        if (call.method == 'onSharedText') {
+          _handleIncomingSharedText(call.arguments as String?);
+        }
+      });
+      final initialText = await _shareChannel.invokeMethod<String>(
+        'getInitialSharedText',
+      );
+      _handleIncomingSharedText(initialText);
+    } on MissingPluginException {
+      // Canal de compartilhamento disponível apenas no Android.
+    } catch (_) {
+      // Ignora falhas de plataforma em ambientes desktop/test.
+    }
+  }
+
+  void _handleIncomingSharedText(String? raw) {
+    final trimmed = raw?.trim();
+    if (trimmed == null || trimmed.isEmpty || !mounted) return;
+    final match = RegExp(r'https?://\S+').firstMatch(trimmed);
+    final extracted = match != null ? match.group(0)! : trimmed;
+    setState(() {
+      _pendingSharedUrl = extracted;
+      _tab = DestiladorTab.library;
+      _panel = _ActivePanel.importSource;
+    });
   }
 
   Future<void> _bootstrapSession() async {
     final savedBaseUrl = await widget.stateStore.loadBaseUrl();
     final savedToken = await widget.stateStore.loadToken();
     final savedJobId = await widget.stateStore.loadActiveJobId();
+    final savedQueue = await widget.stateStore.loadQueuedJobIds();
 
     if (widget.apiClient is HttpDestiladorApiClient) {
       final httpClient = widget.apiClient as HttpDestiladorApiClient;
@@ -181,6 +221,41 @@ class _DestiladorShellState extends State<DestiladorShell> {
       }
     }
 
+    List<JobStatus> serverActiveJobs = const <JobStatus>[];
+    try {
+      serverActiveJobs = await widget.apiClient.listJobs(
+        activeOnly: true,
+        limit: 20,
+      );
+    } catch (_) {
+      // Reconciliação de fila com o servidor é opcional se offline.
+    }
+
+    final mergedQueue = <String>[];
+    for (final job in serverActiveJobs) {
+      _jobSnapshotsById[job.jobId] = job;
+      if (!mergedQueue.contains(job.jobId)) {
+        mergedQueue.add(job.jobId);
+      }
+    }
+    for (final qid in savedQueue) {
+      if (qid.isNotEmpty && !mergedQueue.contains(qid)) {
+        mergedQueue.add(qid);
+      }
+    }
+    if (savedJobId != null &&
+        savedJobId.isNotEmpty &&
+        !mergedQueue.contains(savedJobId)) {
+      mergedQueue.insert(0, savedJobId);
+    }
+
+    final effectiveJobId = (savedJobId != null && savedJobId.isNotEmpty)
+        ? savedJobId
+        : (mergedQueue.isNotEmpty ? mergedQueue.first : null);
+    if (mergedQueue.isNotEmpty) {
+      await widget.stateStore.saveQueuedJobIds(mergedQueue);
+    }
+
     if (!mounted) return;
     setState(() {
       _sessionReady = true;
@@ -190,10 +265,13 @@ class _DestiladorShellState extends State<DestiladorShell> {
                 ? (widget.apiClient as HttpDestiladorApiClient).baseUrl
                 : 'http://127.0.0.1:8765');
       _hasToken = savedToken != null && savedToken.trim().isNotEmpty;
-      if (savedJobId != null && savedJobId.isNotEmpty) {
-        _activeJobId = savedJobId;
-        _viewedJobId = savedJobId;
-        _panel = _ActivePanel.processing;
+      _queuedJobIds = List<String>.unmodifiable(mergedQueue);
+      if (effectiveJobId != null && effectiveJobId.isNotEmpty) {
+        _activeJobId = effectiveJobId;
+        _viewedJobId = effectiveJobId;
+        if (savedJobId != null && savedJobId.isNotEmpty) {
+          _panel = _ActivePanel.processing;
+        }
       }
     });
   }
@@ -222,6 +300,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
 
   void _onImported(String sourceId, String title) {
     setState(() {
+      _pendingSharedUrl = null;
       _batchSources = <ImportedSourceRef>[
         ImportedSourceRef(sourceId: sourceId, title: title),
       ];
@@ -236,6 +315,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
   void _onBatchImported(List<ImportedSourceRef> sources) {
     if (sources.isEmpty) return;
     setState(() {
+      _pendingSharedUrl = null;
       _batchSources = List<ImportedSourceRef>.unmodifiable(sources);
       _selectedSourceId = sources.first.sourceId;
       _selectedSourceTitle = sources.first.title;
@@ -246,6 +326,18 @@ class _DestiladorShellState extends State<DestiladorShell> {
   }
 
   void _onOpenSource(SourceItem source) {
+    final activeJobId = source.activeJobId?.trim();
+    if (activeJobId != null && activeJobId.isNotEmpty) {
+      setState(() {
+        _selectedSource = source;
+        _selectedSourceId = source.id;
+        _selectedSourceTitle = source.title;
+        _activeJobId = activeJobId;
+        _viewedJobId = activeJobId;
+        _panel = _ActivePanel.processing;
+      });
+      return;
+    }
     setState(() {
       if (source.id != _selectedSourceId) {
         _selectedResultLensKey = null;
@@ -271,6 +363,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
 
   Future<void> _onJobStarted(String jobId) async {
     await widget.stateStore.saveActiveJobId(jobId);
+    await widget.stateStore.saveQueuedJobIds(<String>[jobId]);
     if (!mounted) return;
     setState(() {
       _queuedJobIds = <String>[jobId];
@@ -283,6 +376,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
   Future<void> _onBatchJobsStarted(List<String> jobIds) async {
     if (jobIds.isEmpty) return;
     await widget.stateStore.saveActiveJobId(jobIds.first);
+    await widget.stateStore.saveQueuedJobIds(jobIds);
     if (!mounted) return;
     setState(() {
       _queuedJobIds = List<String>.unmodifiable(jobIds);
@@ -313,6 +407,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
       }
     }
     await widget.stateStore.saveActiveJobId(null);
+    await widget.stateStore.saveQueuedJobIds(const <String>[]);
     if (!mounted) return;
     setState(() {
       if (_viewedJobSourceId != null && _viewedJobSourceId!.isNotEmpty) {
@@ -389,7 +484,22 @@ class _DestiladorShellState extends State<DestiladorShell> {
 
   void _onJobUpdated(JobStatus job) {
     if (!mounted) return;
+    final previous = _jobSnapshotsById[job.jobId];
+    if (previous != null && previous.sameSnapshot(job)) {
+      return;
+    }
+    _jobSnapshotsById[job.jobId] = job;
     final stateLower = job.state.toLowerCase();
+    final isTerminal =
+        stateLower == 'canceled' ||
+        stateLower == 'failed' ||
+        stateLower == 'succeeded';
+    final wasTerminal =
+        previous != null &&
+        (previous.state.toLowerCase() == 'canceled' ||
+            previous.state.toLowerCase() == 'failed' ||
+            previous.state.toLowerCase() == 'succeeded');
+
     setState(() {
       if (job.sourceId.isNotEmpty) {
         _viewedJobSourceId = job.sourceId;
@@ -397,13 +507,13 @@ class _DestiladorShellState extends State<DestiladorShell> {
           _selectedSourceId = job.sourceId;
         }
       }
-      if (stateLower == 'canceled' ||
-          stateLower == 'failed' ||
-          stateLower == 'succeeded') {
+      if (isTerminal) {
         if (_activeJobId == job.jobId) {
           _activeJobId = null;
         }
-        _libraryRefreshToken += 1;
+        if (!wasTerminal) {
+          _libraryRefreshToken += 1;
+        }
       } else {
         if (_activeJobId != job.jobId) {
           _activeJobId = job.jobId;
@@ -436,6 +546,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
 
   void _closePanel() {
     setState(() {
+      _pendingSharedUrl = null;
       _panel = _ActivePanel.none;
     });
   }
@@ -455,10 +566,24 @@ class _DestiladorShellState extends State<DestiladorShell> {
       case DestiladorTab.library:
         return LibraryScreen(
           apiClient: widget.apiClient,
+          readingApi: _readingApi,
           onNewContent: _openImport,
           onOpenSource: _onOpenSource,
+          onOpenHighlight: (highlight) {
+            _openTranscriptAt(
+              sourceId: highlight.sourceId,
+              sourceTitle: highlight.sourceTitle,
+              segmentId: highlight.segmentId,
+              startMs: highlight.startMs,
+              endMs: highlight.endMs,
+              returnTo: _ActivePanel.none,
+            );
+          },
           onConnectOrPair: _showConnectPairDialog,
           activeJobId: _activeJobId,
+          activeJobTitle: _activeJobId != null
+              ? _jobSnapshotsById[_activeJobId!]?.sourceTitle
+              : null,
           onOpenActiveJob: (jobId) {
             setState(() {
               _activeJobId = jobId;
@@ -518,6 +643,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
         return ImportScreen(
           apiClient: widget.apiClient,
           fileService: widget.fileService,
+          initialUrl: _pendingSharedUrl,
           onImported: _onImported,
           onBatchImported: _onBatchImported,
           onOpenExistingSource: _onOpenExistingSource,
@@ -531,12 +657,19 @@ class _DestiladorShellState extends State<DestiladorShell> {
         }
         return LensesScreen(
           api: widget.apiClient,
+          readingApi: _readingApi,
           stateStore: widget.stateStore,
           sourceId: sourceId.isEmpty ? null : sourceId,
           sourceTitle: title,
           batchSources: _batchSources.length > 1 ? _batchSources : null,
           onJobStarted: _onJobStarted,
           onBatchJobsStarted: _onBatchJobsStarted,
+          onOpenSettings: () {
+            setState(() {
+              _tab = DestiladorTab.settings;
+              _panel = _ActivePanel.none;
+            });
+          },
           onBack: _closePanel,
         );
       case _ActivePanel.processing:
@@ -586,7 +719,9 @@ class _DestiladorShellState extends State<DestiladorShell> {
                       for (var i = 0; i < _queuedJobIds.length; i++)
                         ChoiceChip(
                           key: Key('batch_queue_job_${_queuedJobIds[i]}'),
-                          label: Text('#${i + 1}'),
+                          label: Text(
+                            _formatQueueChipLabel(i, _queuedJobIds[i]),
+                          ),
                           selected: _queuedJobIds[i] == jobId,
                           onSelected: (_) => _selectQueuedJob(_queuedJobIds[i]),
                         ),
@@ -684,6 +819,18 @@ class _DestiladorShellState extends State<DestiladorShell> {
           },
         );
     }
+  }
+
+  String _formatQueueChipLabel(int index, String jobId) {
+    final snap = _jobSnapshotsById[jobId];
+    final title =
+        snap?.sourceTitle?.trim() ??
+        (index < _batchSources.length ? _batchSources[index].title.trim() : '');
+    if (title.isEmpty) {
+      return '#${index + 1}';
+    }
+    final shortTitle = title.length > 22 ? '${title.substring(0, 21)}…' : title;
+    return '#${index + 1} · $shortTitle';
   }
 
   Widget _buildPairedHostBar(BuildContext context) {

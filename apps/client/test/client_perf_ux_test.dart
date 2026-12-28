@@ -165,6 +165,11 @@ class _MinimalFakeApi implements DestiladorApiClient {
   }) => throw UnimplementedError();
 
   @override
+  Future<List<JobStatus>> listJobs({
+    bool activeOnly = false,
+    int limit = 50,
+  }) async => const <JobStatus>[];
+  @override
   Future<JobStatus> getJob(String jobId) => throw UnimplementedError();
 
   @override
@@ -217,6 +222,30 @@ class _MinimalExportReadingApi implements DestiladorReadingApi {
     File targetFile,
   ) async => null;
 
+  @override
+  Future<HighlightListPage> listAllHighlights({
+    String? sourceId,
+    String? collectionId,
+    List<String>? tagIds,
+    int limit = 50,
+    int offset = 0,
+  }) async => HighlightListPage(
+    items: const <HighlightItem>[],
+    total: 0,
+    limit: limit,
+    offset: offset,
+  );
+
+  @override
+  Future<List<HighlightItem>> listHighlightReviewQueue({
+    int limit = 5,
+    String? collectionId,
+    List<String>? tagIds,
+  }) async => const <HighlightItem>[];
+
+  @override
+  Future<HighlightItem> reviewHighlight(String highlightId, String action) =>
+      throw UnimplementedError();
   @override
   Future<List<int>?> fetchSourceMediaBytes(String sourceId) async => null;
 
@@ -319,6 +348,7 @@ class _MinimalExportReadingApi implements DestiladorReadingApi {
     required String profile,
     String? baseUrl,
     String? model,
+    String? apiKey,
   }) => throw UnimplementedError();
 
   @override
@@ -644,7 +674,12 @@ void main() {
       expect(formatLensKeyLabel('minha_lente'), 'Minha lente');
       expect(formatTranscriptMethodLabel('asr'), 'Transcrição automática');
       expect(formatTranscriptMethodLabel('subtitle'), 'Legenda enviada');
-      expect(formatSourceStatusLabel('ready'), 'Pronto');
+      expect(isRemoteProviderProfile('remote_openai'), isTrue);
+      expect(isRemoteProviderProfile('local_ollama'), isFalse);
+      expect(
+        formatProviderProfileLabel('remote_openai'),
+        'OpenAI na nuvem (requer permissão)',
+      );
     });
   });
 }
