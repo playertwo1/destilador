@@ -308,7 +308,6 @@ class _ConsolidatedReadingApi extends DestiladorReadingApi {
     Map<String, dynamic>? initialSettings,
     List<HighlightItem>? highlights,
     List<HighlightItem>? reviewQueue,
-    this.qaSessionDetail,
   }) : _settings = Map<String, dynamic>.from(
          initialSettings ??
              <String, dynamic>{
@@ -327,7 +326,6 @@ class _ConsolidatedReadingApi extends DestiladorReadingApi {
   final Map<String, dynamic> _settings;
   final List<HighlightItem> _highlights;
   final List<HighlightItem> _reviewQueue;
-  final QaSessionDetail? qaSessionDetail;
 
   final List<Map<String, dynamic>> patchCalls = <Map<String, dynamic>>[];
   String? lastTestedProfile;
@@ -421,23 +419,7 @@ class _ConsolidatedReadingApi extends DestiladorReadingApi {
   Future<List<QaSessionSummary>> listQaSessions({
     int limit = 20,
     int offset = 0,
-  }) async {
-    if (qaSessionDetail == null) return const <QaSessionSummary>[];
-    return <QaSessionSummary>[
-      QaSessionSummary(
-        sessionId: qaSessionDetail!.sessionId,
-        title: qaSessionDetail!.title,
-        scope: qaSessionDetail!.scope,
-        messageCount: qaSessionDetail!.messages.length,
-        createdAt: qaSessionDetail!.createdAt,
-        updatedAt: qaSessionDetail!.updatedAt,
-      ),
-    ];
-  }
-
-  @override
-  Future<QaSessionDetail> getQaSession(String sessionId) async =>
-      qaSessionDetail!;
+  }) async => const <QaSessionSummary>[];
 
   @override
   Future<void> deleteQaSession(String sessionId) async {}
