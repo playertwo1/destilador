@@ -529,16 +529,17 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   Color _statusColor(String status) {
+    final palette = DestiladorThemeColors.of(context);
     switch (status.toLowerCase()) {
       case 'ready':
       case 'succeeded':
-        return DestiladorColors.action;
+        return palette.action;
       case 'partial':
-        return DestiladorColors.warning;
+        return palette.warning;
       case 'failed':
-        return DestiladorColors.danger;
+        return palette.danger;
       default:
-        return DestiladorColors.textSecondary;
+        return palette.textSecondary;
     }
   }
 
@@ -1281,6 +1282,7 @@ class _FilterChipDropdown extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = DestiladorThemeColors.of(context);
     return PopupMenuButton<String>(
       onSelected: onSelected,
       itemBuilder: (_) => items,
@@ -1291,14 +1293,10 @@ class _FilterChipDropdown extends StatelessWidget {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           decoration: BoxDecoration(
-            color: selected
-                ? const Color(0xFF284231)
-                : DestiladorColors.surface,
+            color: selected ? palette.selectedSurface : palette.surface,
             borderRadius: BorderRadius.circular(DestiladorTokens.radiusSm),
             border: Border.all(
-              color: selected
-                  ? DestiladorColors.action
-                  : DestiladorColors.border,
+              color: selected ? palette.action : palette.border,
             ),
           ),
           child: Row(
@@ -1310,9 +1308,7 @@ class _FilterChipDropdown extends StatelessWidget {
                   style: TextStyle(
                     fontSize: 13,
                     fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                    color: selected
-                        ? DestiladorColors.action
-                        : DestiladorColors.text,
+                    color: selected ? palette.action : palette.text,
                   ),
                 ),
               ),
@@ -1320,9 +1316,7 @@ class _FilterChipDropdown extends StatelessWidget {
               Icon(
                 Icons.arrow_drop_down,
                 size: 18,
-                color: selected
-                    ? DestiladorColors.action
-                    : DestiladorColors.textSecondary,
+                color: selected ? palette.action : palette.textSecondary,
               ),
             ],
           ),
@@ -1346,20 +1340,21 @@ class _EmptyLibraryState extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    final palette = DestiladorThemeColors.of(context);
     return Container(
       key: const Key('library_empty_state'),
       padding: const EdgeInsets.all(DestiladorTokens.space6),
       decoration: BoxDecoration(
-        color: DestiladorColors.surface,
+        color: palette.surface,
         borderRadius: BorderRadius.circular(DestiladorTokens.radiusLg),
-        border: Border.all(color: DestiladorColors.border),
+        border: Border.all(color: palette.border),
       ),
       child: Column(
         children: [
-          const Icon(
+          Icon(
             Icons.library_books_outlined,
             size: 40,
-            color: DestiladorColors.textSecondary,
+            color: palette.textSecondary,
           ),
           const SizedBox(height: DestiladorTokens.space3),
           Text(
@@ -1375,9 +1370,7 @@ class _EmptyLibraryState extends StatelessWidget {
                 ? 'Limpe os filtros ou ajuste a busca para ver suas fontes.'
                 : 'Importe um áudio, vídeo, legenda ou feed RSS autorizado para '
                       'extrair afirmações com origem visível.',
-            style: textTheme.bodyMedium?.copyWith(
-              color: DestiladorColors.textSecondary,
-            ),
+            style: textTheme.bodyMedium?.copyWith(color: palette.textSecondary),
             textAlign: TextAlign.center,
           ),
           const SizedBox(height: DestiladorTokens.space4),
@@ -1422,9 +1415,10 @@ class _SourceTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    final palette = DestiladorThemeColors.of(context);
     final isBusy = isDeleting || isOrganizing;
     return Material(
-      color: DestiladorColors.surface,
+      color: palette.surface,
       borderRadius: BorderRadius.circular(DestiladorTokens.radiusLg),
       child: InkWell(
         onTap: isBusy ? null : onTap,
@@ -1432,7 +1426,7 @@ class _SourceTile extends StatelessWidget {
         child: Container(
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(DestiladorTokens.radiusLg),
-            border: Border.all(color: DestiladorColors.border),
+            border: Border.all(color: palette.border),
           ),
           padding: const EdgeInsets.all(DestiladorTokens.space4),
           child: Column(
@@ -1463,29 +1457,26 @@ class _SourceTile extends StatelessWidget {
                     },
                     itemBuilder: (_) => <PopupMenuEntry<String>>[
                       if (onOrganize != null)
-                        const PopupMenuItem<String>(
+                        PopupMenuItem<String>(
                           value: 'organize',
                           child: Row(
                             children: [
                               Icon(
                                 Icons.folder_outlined,
-                                color: DestiladorColors.action,
+                                color: palette.action,
                               ),
-                              SizedBox(width: 8),
-                              Text('Coleções e tags'),
+                              const SizedBox(width: 8),
+                              const Text('Coleções e tags'),
                             ],
                           ),
                         ),
-                      const PopupMenuItem<String>(
+                      PopupMenuItem<String>(
                         value: 'delete',
                         child: Row(
                           children: [
-                            Icon(
-                              Icons.delete_outline,
-                              color: DestiladorColors.danger,
-                            ),
-                            SizedBox(width: 8),
-                            Text('Excluir'),
+                            Icon(Icons.delete_outline, color: palette.danger),
+                            const SizedBox(width: 8),
+                            const Text('Excluir'),
                           ],
                         ),
                       ),
@@ -1503,7 +1494,7 @@ class _SourceTile extends StatelessWidget {
                     item.formattedDuration,
                     style: textTheme.bodySmall?.copyWith(
                       fontFeatures: DestiladorTokens.tabularFigures,
-                      color: DestiladorColors.text,
+                      color: palette.text,
                     ),
                   ),
                   Text(
@@ -1530,7 +1521,7 @@ class _SourceTile extends StatelessWidget {
                       (col) => Text(
                         col.name,
                         style: textTheme.labelSmall?.copyWith(
-                          color: DestiladorColors.action,
+                          color: palette.action,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
@@ -1539,7 +1530,7 @@ class _SourceTile extends StatelessWidget {
                       (tag) => Text(
                         '#${tag.name}',
                         style: textTheme.labelSmall?.copyWith(
-                          color: DestiladorColors.textSecondary,
+                          color: palette.textSecondary,
                         ),
                       ),
                     ),

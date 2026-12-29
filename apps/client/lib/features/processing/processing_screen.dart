@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../core/api_client.dart';
+import '../../core/api_client_pr08.dart';
 import '../../core/models.dart';
 import '../../core/session_store.dart';
 import '../../core/theme.dart';
@@ -36,6 +37,15 @@ const Map<String, String> _errorMessages = <String, String>{
   'CANCELED': 'Processamento cancelado pelo usuário.',
 };
 
+enum _JobStreamMode { sse, polling, pollingFallback }
+
+class _RetryableLens {
+  const _RetryableLens({required this.id, required this.label});
+
+  final String id;
+  final String label;
+}
+
 /// Tela 04 — Acompanhamento e recuperação de job de processamento.
 class ProcessingScreen extends StatefulWidget {
   const ProcessingScreen({
@@ -43,7 +53,9 @@ class ProcessingScreen extends StatefulWidget {
     required this.api,
     required this.stateStore,
     required this.jobId,
+    this.readingApi,
     this.pollInterval = const Duration(seconds: 2),
+    this.enableSse = true,
     this.onOpenResult,
     this.onOpenTranscript,
     this.onOpenTranscriptForSource,
@@ -53,9 +65,11 @@ class ProcessingScreen extends StatefulWidget {
   });
 
   final DestiladorApiClient api;
+  final DestiladorReadingApi? readingApi;
   final ClientStateStore stateStore;
   final String jobId;
   final Duration pollInterval;
+  final bool enableSse;
   final VoidCallback? onOpenResult;
   final VoidCallback? onOpenTranscript;
   final void Function(String sourceId)? onOpenTranscriptForSource;
@@ -71,15 +85,21 @@ class _ProcessingScreenState extends State<ProcessingScreen>
     with WidgetsBindingObserver {
   late String _activeJobId;
   JobStatus? _job;
+  StreamSubscription<JobStatus>? _sseSub;
   Timer? _pollTimer;
   DateTime _mountedAt = DateTime.now();
   bool _loading = true;
   bool _actionBusy = false;
+  String? _retryingLensId;
   bool _pollInFlight = false;
   bool _pausedForLifecycle = false;
   bool _hasPersistedJobId = false;
   String? _lastPersistedJobId;
   String? _errorMessage;
+  String? _sseFallbackNotice;
+  _JobStreamMode _streamMode = _JobStreamMode.polling;
+  List<_RetryableLens> _retryableLenses = const <_RetryableLens>[];
+  String? _loadedPartialJobId;
 
   @override
   void initState() {
@@ -87,15 +107,81 @@ class _ProcessingScreenState extends State<ProcessingScreen>
     WidgetsBinding.instance.addObserver(this);
     _activeJobId = widget.jobId;
     _mountedAt = DateTime.now();
-    _fetchJob(initial: true);
+    _startTracking();
   }
 
   @override
   void dispose() {
-    // Fechar o cliente interrompe apenas o polling local; o worker segue ativo.
+    // Fechar o cliente interrompe apenas o stream/polling local; o worker segue ativo.
     WidgetsBinding.instance.removeObserver(this);
+    _sseSub?.cancel();
     _pollTimer?.cancel();
     super.dispose();
+  }
+
+  void _startTracking() {
+    _sseSub?.cancel();
+    _sseSub = null;
+    _pollTimer?.cancel();
+    _pollTimer = null;
+
+    if (widget.enableSse && widget.api is DestiladorJobEventsApi) {
+      _startSseStream();
+    } else {
+      _streamMode = _JobStreamMode.polling;
+      _sseFallbackNotice = null;
+      _fetchJob(initial: true);
+    }
+  }
+
+  void _startSseStream() {
+    final eventsApi = widget.api as DestiladorJobEventsApi;
+    setState(() {
+      _streamMode = _JobStreamMode.sse;
+      _sseFallbackNotice = null;
+    });
+
+    try {
+      final stream = eventsApi.watchJobEvents(_activeJobId, follow: true);
+      _sseSub = stream.listen(
+        (status) {
+          _applyJobStatus(status);
+        },
+        onError: (Object error) {
+          if (!mounted) return;
+          if (_job != null && _job!.isTerminal) return;
+          _activatePollingFallback(
+            'Conexão ao vivo (SSE) indisponível. Atualizando por polling a cada '
+            '${widget.pollInterval.inSeconds}s.',
+          );
+        },
+        onDone: () {
+          if (!mounted) return;
+          if (_job != null && _job!.isTerminal) return;
+          _activatePollingFallback(
+            'Stream SSE encerrado antes da conclusão. Continuando em modo polling '
+            'a cada ${widget.pollInterval.inSeconds}s.',
+          );
+        },
+        cancelOnError: true,
+      );
+    } catch (_) {
+      _activatePollingFallback(
+        'Não foi possível iniciar SSE. Atualizando por polling a cada '
+        '${widget.pollInterval.inSeconds}s.',
+      );
+    }
+  }
+
+  void _activatePollingFallback(String reason) {
+    _sseSub?.cancel();
+    _sseSub = null;
+    if (!mounted) return;
+    setState(() {
+      _streamMode = _JobStreamMode.pollingFallback;
+      _sseFallbackNotice = reason;
+    });
+    _fetchJob();
   }
 
   @override
@@ -138,45 +224,126 @@ class _ProcessingScreenState extends State<ProcessingScreen>
     await widget.stateStore.saveActiveJobId(nextJobId);
   }
 
+  Future<void> _applyJobStatus(
+    JobStatus status, {
+    bool schedulePollIfActive = false,
+  }) async {
+    if (!mounted) return;
+
+    final stateLower = status.state.toLowerCase();
+    final desiredPersistedId =
+        (stateLower == 'succeeded' ||
+            stateLower == 'canceled' ||
+            stateLower == 'failed')
+        ? null
+        : status.jobId;
+    await _persistActiveJobIdIfChanged(desiredPersistedId);
+
+    if (!mounted) return;
+    final previous = _job;
+    final unchanged =
+        previous != null &&
+        previous.sameSnapshot(status) &&
+        !_loading &&
+        _errorMessage == null;
+    if (!unchanged) {
+      setState(() {
+        _job = status;
+        _activeJobId = status.jobId;
+        _loading = false;
+        _errorMessage = null;
+      });
+      widget.onJobUpdated?.call(status);
+    }
+
+    if (stateLower == 'partial' && _loadedPartialJobId != status.jobId) {
+      _loadedPartialJobId = status.jobId;
+      _loadRetryableLenses(status);
+    }
+
+    if (status.isTerminal) {
+      _sseSub?.cancel();
+      _sseSub = null;
+      _pollTimer?.cancel();
+    } else if (schedulePollIfActive) {
+      _scheduleNextPoll();
+    }
+  }
+
+  Future<void> _loadRetryableLenses(JobStatus job) async {
+    List<LensItem> catalog = const <LensItem>[];
+    try {
+      catalog = await widget.api.listLenses();
+    } catch (_) {
+      // Alguns mocks de teste não implementam listLenses.
+    }
+
+    final byIdOrKey = <String, LensItem>{};
+    for (final lens in catalog) {
+      if (lens.id.isNotEmpty) byIdOrKey[lens.id] = lens;
+      if (lens.key.isNotEmpty) byIdOrKey[lens.key] = lens;
+    }
+
+    final candidates = <_RetryableLens>[];
+    if (job.failedLensIds.isNotEmpty) {
+      for (final rawId in job.failedLensIds) {
+        final match = byIdOrKey[rawId];
+        candidates.add(
+          _RetryableLens(
+            id: match?.id.isNotEmpty == true ? match!.id : rawId,
+            label: match?.title.isNotEmpty == true ? match!.title : rawId,
+          ),
+        );
+      }
+    } else if (catalog.isNotEmpty) {
+      Set<String> succeededKeys = <String>{};
+      if (widget.readingApi != null && job.sourceId.isNotEmpty) {
+        try {
+          final response = await widget.readingApi!.getSourceInsights(
+            job.sourceId,
+          );
+          succeededKeys = response.items
+              .map((item) => item.lensKey.toLowerCase())
+              .toSet();
+        } catch (_) {
+          // Ignora falha ao consultar insights parciais.
+        }
+      }
+
+      final enabled = catalog.where((l) => l.enabled).toList(growable: false);
+      final missing = succeededKeys.isEmpty
+          ? enabled
+          : enabled
+                .where(
+                  (l) =>
+                      !succeededKeys.contains(l.key.toLowerCase()) &&
+                      !succeededKeys.contains(l.id.toLowerCase()),
+                )
+                .toList(growable: false);
+      final effective = missing.isNotEmpty ? missing : enabled;
+      for (final lens in effective) {
+        candidates.add(
+          _RetryableLens(
+            id: lens.id.isNotEmpty ? lens.id : lens.key,
+            label: lens.title.isNotEmpty ? lens.title : lens.key,
+          ),
+        );
+      }
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _retryableLenses = List<_RetryableLens>.unmodifiable(candidates);
+    });
+  }
+
   Future<void> _fetchJob({bool initial = false}) async {
     if (_pollInFlight) return;
     _pollInFlight = true;
     _pollTimer?.cancel();
     try {
       final status = await widget.api.getJob(_activeJobId);
-      if (!mounted) return;
-
-      final stateLower = status.state.toLowerCase();
-      final desiredPersistedId =
-          (stateLower == 'succeeded' ||
-              stateLower == 'canceled' ||
-              stateLower == 'failed')
-          ? null
-          : status.jobId;
-      await _persistActiveJobIdIfChanged(desiredPersistedId);
-
-      if (!mounted) return;
-      final previous = _job;
-      final unchanged =
-          previous != null &&
-          previous.sameSnapshot(status) &&
-          !_loading &&
-          _errorMessage == null;
-      if (!unchanged) {
-        setState(() {
-          _job = status;
-          _activeJobId = status.jobId;
-          _loading = false;
-          _errorMessage = null;
-        });
-        widget.onJobUpdated?.call(status);
-      }
-
-      if (status.isTerminal) {
-        _pollTimer?.cancel();
-      } else {
-        _scheduleNextPoll();
-      }
+      await _applyJobStatus(status, schedulePollIfActive: true);
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() {
@@ -224,6 +391,8 @@ class _ProcessingScreenState extends State<ProcessingScreen>
       });
       widget.onJobUpdated?.call(updated);
       if (updated.isTerminal) {
+        _sseSub?.cancel();
+        _sseSub = null;
         _pollTimer?.cancel();
       }
     } on ApiException catch (e) {
@@ -255,11 +424,13 @@ class _ProcessingScreenState extends State<ProcessingScreen>
         _job = nextJob;
         _activeJobId = nextJob.jobId;
         _actionBusy = false;
+        _loadedPartialJobId = null;
+        _retryableLenses = const <_RetryableLens>[];
       });
       widget.onJobChanged?.call(nextJob.jobId);
       widget.onJobUpdated?.call(nextJob);
       if (!nextJob.isTerminal) {
-        _scheduleNextPoll();
+        _startTracking();
       }
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -276,6 +447,52 @@ class _ProcessingScreenState extends State<ProcessingScreen>
     }
   }
 
+  Future<void> _retrySingleLens(String lensId) async {
+    final job = _job;
+    if (_actionBusy || job == null || job.sourceId.isEmpty) return;
+    setState(() {
+      _actionBusy = true;
+      _retryingLensId = lensId;
+      _errorMessage = null;
+    });
+    try {
+      final nextJob = await widget.api.startDistill(
+        sourceId: job.sourceId,
+        lensIds: <String>[lensId],
+        reuseTranscript: true,
+      );
+      await _persistActiveJobIdIfChanged(nextJob.jobId);
+      if (!mounted) return;
+      setState(() {
+        _job = nextJob;
+        _activeJobId = nextJob.jobId;
+        _actionBusy = false;
+        _retryingLensId = null;
+        _loadedPartialJobId = null;
+        _retryableLenses = const <_RetryableLens>[];
+      });
+      widget.onJobChanged?.call(nextJob.jobId);
+      widget.onJobUpdated?.call(nextJob);
+      if (!nextJob.isTerminal) {
+        _startTracking();
+      }
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _errorMessage = e.message;
+        _actionBusy = false;
+        _retryingLensId = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _errorMessage = 'Não foi possível reprocessar a lente: $e';
+        _actionBusy = false;
+        _retryingLensId = null;
+      });
+    }
+  }
+
   String _stateHeadline(JobStatus? job) {
     if (job == null) return 'Consultando job...';
     return switch (job.state.toLowerCase()) {
@@ -287,6 +504,13 @@ class _ProcessingScreenState extends State<ProcessingScreen>
       'queued' => 'Na fila',
       _ => 'Processando',
     };
+  }
+
+  String _stageAnnouncement(JobStatus? job) {
+    if (job == null) return 'Consultando job...';
+    final headline = _stateHeadline(job);
+    final stageName = _stageLabels[job.stage.toLowerCase()] ?? job.stage;
+    return '$headline — etapa $stageName';
   }
 
   String _actionableError(JobStatus job) {
@@ -313,6 +537,7 @@ class _ProcessingScreenState extends State<ProcessingScreen>
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final palette = DestiladorThemeColors.of(context);
     final job = _job;
     final stateLower = job?.state.toLowerCase() ?? '';
     final isTerminal = job?.isTerminal ?? false;
@@ -323,84 +548,104 @@ class _ProcessingScreenState extends State<ProcessingScreen>
         child: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 720),
-            child: ListView(
+            child: SingleChildScrollView(
               padding: const EdgeInsets.all(DestiladorTokens.space4),
-              children: <Widget>[
-                Text('Processamento', style: theme.textTheme.headlineMedium),
-                if (job?.sourceTitle != null &&
-                    job!.sourceTitle!.trim().isNotEmpty) ...<Widget>[
-                  const SizedBox(height: DestiladorTokens.space1),
-                  Text(
-                    job.sourceTitle!,
-                    key: const Key('job_source_title'),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      color: DestiladorColors.textSecondary,
-                    ),
-                  ),
-                ],
-                const SizedBox(height: DestiladorTokens.space1),
-                Wrap(
-                  spacing: DestiladorTokens.space3,
-                  runSpacing: DestiladorTokens.space1,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: <Widget>[
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Text('Processamento', style: theme.textTheme.headlineMedium),
+                  if (job?.sourceTitle != null &&
+                      job!.sourceTitle!.trim().isNotEmpty) ...<Widget>[
+                    const SizedBox(height: DestiladorTokens.space1),
                     Text(
-                      _stateHeadline(job),
-                      key: const Key('job_state_label'),
+                      job.sourceTitle!,
+                      key: const Key('job_source_title'),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.titleMedium?.copyWith(
-                        color: switch (stateLower) {
-                          'succeeded' => DestiladorColors.action,
-                          'partial' => DestiladorColors.warning,
-                          'failed' => DestiladorColors.danger,
-                          _ => DestiladorColors.text,
-                        },
-                      ),
-                    ),
-                    _ElapsedDurationText(
-                      startedAt: job?.startedAt ?? _mountedAt,
-                      isTerminal: isTerminal,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: DestiladorColors.textSecondary,
-                        fontFeatures: DestiladorTokens.tabularFigures,
+                        color: palette.textSecondary,
                       ),
                     ),
                   ],
-                ),
-                const SizedBox(height: DestiladorTokens.space4),
-                if (_loading && job == null)
-                  const Padding(
-                    padding: EdgeInsets.symmetric(
-                      vertical: DestiladorTokens.space6,
+                  const SizedBox(height: DestiladorTokens.space1),
+                  Wrap(
+                    spacing: DestiladorTokens.space3,
+                    runSpacing: DestiladorTokens.space1,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: <Widget>[
+                      Semantics(
+                        key: const Key('job_state_live_region'),
+                        liveRegion: true,
+                        label: _stageAnnouncement(job),
+                        child: Text(
+                          _stateHeadline(job),
+                          key: const Key('job_state_label'),
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            color: switch (stateLower) {
+                              'succeeded' => palette.action,
+                              'partial' => palette.warning,
+                              'failed' => palette.danger,
+                              _ => palette.text,
+                            },
+                          ),
+                        ),
+                      ),
+                      _ElapsedDurationText(
+                        startedAt: job?.startedAt ?? _mountedAt,
+                        isTerminal: isTerminal,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: palette.textSecondary,
+                          fontFeatures: DestiladorTokens.tabularFigures,
+                        ),
+                      ),
+                      if (_streamMode == _JobStreamMode.sse ||
+                          _streamMode == _JobStreamMode.pollingFallback)
+                        _buildStreamModeBadge(theme, palette),
+                    ],
+                  ),
+                  const SizedBox(height: DestiladorTokens.space4),
+                  if (_loading && job == null)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(
+                        vertical: DestiladorTokens.space6,
+                      ),
+                      child: Center(child: CircularProgressIndicator()),
+                    )
+                  else ...<Widget>[
+                    _buildProgressSection(
+                      theme,
+                      palette,
+                      job,
+                      hasDeterminateTotal,
+                      isTerminal,
                     ),
-                    child: Center(child: CircularProgressIndicator()),
-                  )
-                else ...<Widget>[
-                  _buildProgressSection(
-                    theme,
-                    job,
-                    hasDeterminateTotal,
-                    isTerminal,
-                  ),
-                  const SizedBox(height: DestiladorTokens.space4),
-                  if (stateLower == 'partial') _buildPartialBanner(theme),
-                  if (stateLower == 'failed' && job != null)
-                    _buildFailedBanner(theme, job),
-                  if (_errorMessage != null) _buildConnectionWarning(theme),
-                  const SizedBox(height: DestiladorTokens.space2),
-                  Text('Etapas', style: theme.textTheme.titleMedium),
-                  const SizedBox(height: DestiladorTokens.space2),
-                  ..._buildStageRows(theme, job),
-                  const SizedBox(height: DestiladorTokens.space4),
-                  _buildActions(theme, job, stateLower, isTerminal),
-                  const SizedBox(height: DestiladorTokens.space3),
-                  Text(
-                    'Fechar o aplicativo não interrompe o processamento no motor local.',
-                    style: theme.textTheme.bodySmall,
-                  ),
+                    const SizedBox(height: DestiladorTokens.space4),
+                    if (_sseFallbackNotice != null)
+                      _buildSseFallbackBanner(theme, palette),
+                    if (stateLower == 'succeeded')
+                      _buildSucceededBanner(theme, palette),
+                    if (stateLower == 'partial')
+                      _buildPartialBanner(theme, palette),
+                    if (stateLower == 'partial' && _retryableLenses.isNotEmpty)
+                      _buildPerLensRetrySection(theme, palette),
+                    if (stateLower == 'failed' && job != null)
+                      _buildFailedBanner(theme, palette, job),
+                    if (_errorMessage != null)
+                      _buildConnectionWarning(theme, palette),
+                    const SizedBox(height: DestiladorTokens.space2),
+                    Text('Etapas', style: theme.textTheme.titleMedium),
+                    const SizedBox(height: DestiladorTokens.space2),
+                    ..._buildStageRows(theme, palette, job),
+                    const SizedBox(height: DestiladorTokens.space4),
+                    _buildActions(theme, job, stateLower, isTerminal),
+                    const SizedBox(height: DestiladorTokens.space3),
+                    Text(
+                      'Fechar o aplicativo não interrompe o processamento no motor local.',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
         ),
@@ -408,8 +653,163 @@ class _ProcessingScreenState extends State<ProcessingScreen>
     );
   }
 
+  Widget _buildStreamModeBadge(ThemeData theme, DestiladorThemeColors palette) {
+    final isFallback = _streamMode == _JobStreamMode.pollingFallback;
+    final badgeColor = isFallback ? palette.warning : palette.action;
+    final badgeText = isFallback
+        ? 'Polling (fallback)'
+        : 'Atualização ao vivo (SSE)';
+
+    return Container(
+      key: const Key('job_stream_mode_badge'),
+      padding: const EdgeInsets.symmetric(
+        horizontal: DestiladorTokens.space2,
+        vertical: DestiladorTokens.space1,
+      ),
+      decoration: BoxDecoration(
+        color: palette.surface,
+        borderRadius: BorderRadius.circular(DestiladorTokens.radiusSm),
+        border: Border.all(color: badgeColor),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Icon(
+            isFallback ? Icons.sync_problem_outlined : Icons.bolt_outlined,
+            size: 14,
+            color: badgeColor,
+          ),
+          const SizedBox(width: 4),
+          Flexible(
+            child: Text(
+              badgeText,
+              style: theme.textTheme.labelMedium?.copyWith(color: badgeColor),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSseFallbackBanner(
+    ThemeData theme,
+    DestiladorThemeColors palette,
+  ) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: DestiladorTokens.space3),
+      child: Semantics(
+        liveRegion: true,
+        child: Container(
+          key: const Key('job_sse_fallback_banner'),
+          padding: const EdgeInsets.all(DestiladorTokens.space3),
+          decoration: BoxDecoration(
+            color: palette.warning.withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(DestiladorTokens.radiusSm),
+            border: Border.all(color: palette.warning),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Icon(Icons.sync_outlined, color: palette.warning, size: 20),
+              const SizedBox(width: DestiladorTokens.space2),
+              Expanded(
+                child: Text(
+                  _sseFallbackNotice!,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: palette.text,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSucceededBanner(ThemeData theme, DestiladorThemeColors palette) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: DestiladorTokens.space3),
+      child: Semantics(
+        liveRegion: true,
+        child: Container(
+          key: const Key('job_succeeded_banner'),
+          padding: const EdgeInsets.all(DestiladorTokens.space3),
+          decoration: BoxDecoration(
+            color: palette.action.withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(DestiladorTokens.radiusSm),
+            border: Border.all(color: palette.action),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Icon(Icons.check_circle_outline, color: palette.action, size: 20),
+              const SizedBox(width: DestiladorTokens.space2),
+              Expanded(
+                child: Text(
+                  'Processamento concluído. Os resultados estão prontos para leitura.',
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: palette.text,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPerLensRetrySection(
+    ThemeData theme,
+    DestiladorThemeColors palette,
+  ) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: DestiladorTokens.space3),
+      child: Container(
+        key: const Key('partial_lens_retry_section'),
+        padding: const EdgeInsets.all(DestiladorTokens.space3),
+        decoration: BoxDecoration(
+          color: palette.surface,
+          borderRadius: BorderRadius.circular(DestiladorTokens.radiusSm),
+          border: Border.all(color: palette.border),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text(
+              'Reprocessar lente sem repetir transcrição',
+              style: theme.textTheme.labelLarge,
+            ),
+            const SizedBox(height: DestiladorTokens.space2),
+            Wrap(
+              spacing: DestiladorTokens.space2,
+              runSpacing: DestiladorTokens.space2,
+              children: <Widget>[
+                for (final lens in _retryableLenses)
+                  OutlinedButton.icon(
+                    key: Key('retry_lens_${lens.id}'),
+                    onPressed: _actionBusy
+                        ? null
+                        : () => _retrySingleLens(lens.id),
+                    icon: const Icon(Icons.replay, size: 16),
+                    label: Text(
+                      _retryingLensId == lens.id
+                          ? 'Reprocessando ${lens.label}...'
+                          : 'Tentar lente: ${lens.label}',
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildProgressSection(
     ThemeData theme,
+    DestiladorThemeColors palette,
     JobStatus? job,
     bool hasDeterminateTotal,
     bool isTerminal,
@@ -439,9 +839,9 @@ class _ProcessingScreenState extends State<ProcessingScreen>
     return Container(
       padding: const EdgeInsets.all(DestiladorTokens.space4),
       decoration: BoxDecoration(
-        color: DestiladorColors.surface,
+        color: palette.surface,
         borderRadius: BorderRadius.circular(DestiladorTokens.radiusLg),
-        border: Border.all(color: DestiladorColors.border),
+        border: Border.all(color: palette.border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -451,11 +851,11 @@ class _ProcessingScreenState extends State<ProcessingScreen>
             value: indicatorValue,
             minHeight: 8,
             borderRadius: BorderRadius.circular(4),
-            backgroundColor: DestiladorColors.bg,
+            backgroundColor: palette.bg,
             color: switch (stateLower) {
-              'failed' => DestiladorColors.danger,
-              'partial' => DestiladorColors.warning,
-              _ => DestiladorColors.action,
+              'failed' => palette.danger,
+              'partial' => palette.warning,
+              _ => palette.action,
             },
           ),
           const SizedBox(height: DestiladorTokens.space2),
@@ -471,111 +871,121 @@ class _ProcessingScreenState extends State<ProcessingScreen>
     );
   }
 
-  Widget _buildPartialBanner(ThemeData theme) {
+  Widget _buildPartialBanner(ThemeData theme, DestiladorThemeColors palette) {
     return Padding(
       padding: const EdgeInsets.only(bottom: DestiladorTokens.space3),
-      child: Container(
-        key: const Key('job_partial_banner'),
-        padding: const EdgeInsets.all(DestiladorTokens.space3),
-        decoration: BoxDecoration(
-          color: DestiladorColors.warning.withValues(alpha: 0.12),
-          borderRadius: BorderRadius.circular(DestiladorTokens.radiusSm),
-          border: Border.all(color: DestiladorColors.warning),
-        ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            const Icon(
-              Icons.warning_amber_rounded,
-              color: DestiladorColors.warning,
-              size: 20,
-            ),
-            const SizedBox(width: DestiladorTokens.space2),
-            Expanded(
-              child: Text(
-                'Transcrição disponível; parte das lentes falhou',
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: DestiladorColors.text,
+      child: Semantics(
+        liveRegion: true,
+        child: Container(
+          key: const Key('job_partial_banner'),
+          padding: const EdgeInsets.all(DestiladorTokens.space3),
+          decoration: BoxDecoration(
+            color: palette.warning.withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(DestiladorTokens.radiusSm),
+            border: Border.all(color: palette.warning),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Icon(
+                Icons.warning_amber_rounded,
+                color: palette.warning,
+                size: 20,
+              ),
+              const SizedBox(width: DestiladorTokens.space2),
+              Expanded(
+                child: Text(
+                  'Transcrição disponível; parte das lentes falhou',
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: palette.text,
+                  ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
   }
 
-  Widget _buildFailedBanner(ThemeData theme, JobStatus job) {
+  Widget _buildFailedBanner(
+    ThemeData theme,
+    DestiladorThemeColors palette,
+    JobStatus job,
+  ) {
     return Padding(
       padding: const EdgeInsets.only(bottom: DestiladorTokens.space3),
-      child: Container(
-        key: const Key('job_failed_banner'),
-        padding: const EdgeInsets.all(DestiladorTokens.space3),
-        decoration: BoxDecoration(
-          color: DestiladorColors.danger.withValues(alpha: 0.12),
-          borderRadius: BorderRadius.circular(DestiladorTokens.radiusSm),
-          border: Border.all(color: DestiladorColors.danger),
-        ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            const Icon(
-              Icons.error_outline,
-              color: DestiladorColors.danger,
-              size: 20,
-            ),
-            const SizedBox(width: DestiladorTokens.space2),
-            Expanded(
-              child: Text(
-                _actionableError(job),
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: DestiladorColors.text,
+      child: Semantics(
+        liveRegion: true,
+        child: Container(
+          key: const Key('job_failed_banner'),
+          padding: const EdgeInsets.all(DestiladorTokens.space3),
+          decoration: BoxDecoration(
+            color: palette.danger.withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(DestiladorTokens.radiusSm),
+            border: Border.all(color: palette.danger),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Icon(Icons.error_outline, color: palette.danger, size: 20),
+              const SizedBox(width: DestiladorTokens.space2),
+              Expanded(
+                child: Text(
+                  _actionableError(job),
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: palette.text,
+                  ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
   }
 
-  Widget _buildConnectionWarning(ThemeData theme) {
+  Widget _buildConnectionWarning(
+    ThemeData theme,
+    DestiladorThemeColors palette,
+  ) {
     return Padding(
       padding: const EdgeInsets.only(bottom: DestiladorTokens.space3),
-      child: Container(
-        padding: const EdgeInsets.all(DestiladorTokens.space3),
-        decoration: BoxDecoration(
-          color: DestiladorColors.surface,
-          borderRadius: BorderRadius.circular(DestiladorTokens.radiusSm),
-          border: Border.all(color: DestiladorColors.warning),
-        ),
-        child: Wrap(
-          spacing: DestiladorTokens.space2,
-          runSpacing: DestiladorTokens.space2,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: <Widget>[
-            const Icon(
-              Icons.cloud_off_outlined,
-              color: DestiladorColors.warning,
-              size: 18,
-            ),
-            Text(
-              _errorMessage!,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: DestiladorColors.text,
+      child: Semantics(
+        liveRegion: true,
+        child: Container(
+          padding: const EdgeInsets.all(DestiladorTokens.space3),
+          decoration: BoxDecoration(
+            color: palette.surface,
+            borderRadius: BorderRadius.circular(DestiladorTokens.radiusSm),
+            border: Border.all(color: palette.warning),
+          ),
+          child: Wrap(
+            spacing: DestiladorTokens.space2,
+            runSpacing: DestiladorTokens.space2,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: <Widget>[
+              Icon(Icons.cloud_off_outlined, color: palette.warning, size: 18),
+              Text(
+                _errorMessage!,
+                style: theme.textTheme.bodySmall?.copyWith(color: palette.text),
               ),
-            ),
-            TextButton(
-              onPressed: () => _fetchJob(),
-              child: const Text('Atualizar agora'),
-            ),
-          ],
+              TextButton(
+                onPressed: () => _fetchJob(),
+                child: const Text('Atualizar agora'),
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
 
-  List<Widget> _buildStageRows(ThemeData theme, JobStatus? job) {
+  List<Widget> _buildStageRows(
+    ThemeData theme,
+    DestiladorThemeColors palette,
+    JobStatus? job,
+  ) {
     final stateLower = job?.state.toLowerCase() ?? '';
     final stageLower = job?.stage.toLowerCase() ?? '';
     final isPartial = stateLower == 'partial' || stageLower == 'partial';
@@ -603,27 +1013,27 @@ class _ProcessingScreenState extends State<ProcessingScreen>
 
       if (isDone) {
         icon = Icons.check_circle;
-        iconColor = DestiladorColors.action;
+        iconColor = palette.action;
         statusText = 'Concluída';
       } else if (isCurrent && stateLower == 'failed') {
         icon = Icons.error_outline;
-        iconColor = DestiladorColors.danger;
+        iconColor = palette.danger;
         statusText = 'Falha';
       } else if (isCurrent && isPartial) {
         icon = Icons.warning_amber_rounded;
-        iconColor = DestiladorColors.warning;
+        iconColor = palette.warning;
         statusText = 'Parcial';
       } else if (isCurrent && stateLower == 'canceled') {
         icon = Icons.cancel_outlined;
-        iconColor = DestiladorColors.textSecondary;
+        iconColor = palette.textSecondary;
         statusText = 'Cancelada';
       } else if (isCurrent) {
         icon = Icons.radio_button_checked;
-        iconColor = DestiladorColors.action;
+        iconColor = palette.action;
         statusText = 'Em andamento';
       } else {
         icon = Icons.radio_button_unchecked;
-        iconColor = DestiladorColors.textSecondary;
+        iconColor = palette.textSecondary;
         statusText = 'Pendente';
       }
 
@@ -632,12 +1042,10 @@ class _ProcessingScreenState extends State<ProcessingScreen>
         child: Container(
           key: Key('stage_row_$stage'),
           decoration: BoxDecoration(
-            color: isCurrent
-                ? const Color(0xFF1C2E23)
-                : DestiladorColors.surface,
+            color: isCurrent ? palette.selectedSurface : palette.surface,
             borderRadius: BorderRadius.circular(DestiladorTokens.radiusSm),
             border: Border.all(
-              color: isCurrent ? iconColor : DestiladorColors.border,
+              color: isCurrent ? iconColor : palette.border,
               width: isCurrent ? 1.5 : 1,
             ),
           ),
@@ -654,7 +1062,7 @@ class _ProcessingScreenState extends State<ProcessingScreen>
                   child: Padding(
                     padding: const EdgeInsets.symmetric(
                       horizontal: DestiladorTokens.space3,
-                      vertical: DestiladorTokens.space3,
+                      vertical: DestiladorTokens.space2,
                     ),
                     child: Row(
                       children: <Widget>[
@@ -677,7 +1085,7 @@ class _ProcessingScreenState extends State<ProcessingScreen>
                                 style: theme.textTheme.bodySmall?.copyWith(
                                   color: isCurrent
                                       ? iconColor
-                                      : DestiladorColors.textSecondary,
+                                      : palette.textSecondary,
                                 ),
                               ),
                             ],

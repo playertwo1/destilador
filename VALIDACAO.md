@@ -12,7 +12,7 @@ Estado inicial de todos os testes de produto **NOT_RUN**. Usar os cenários comp
 |09|15–19, 21|Instalação limpa, atualização, pareamento revogado e E2E nos dois alvos|
 |10|01–23|Reprodução independente e decisão de piloto|
 
-Por execução registrar AC, SHA, ambiente, fixture e permissão, seed, comando, esperado, observado, evidência redigida, PASS/FAIL/NOT_RUN, responsável e risco. CI determinística sem rede externa. Exercitar em separado mídia licenciada de 2–5 min até exclusão, incluindo seek e exportação, ASR e LLM reais. P0 01–19 bloqueiam release. P1 20–23 sem meta exigem decisão registrada.
+Por execução registrar AC, SHA, ambiente, fixture e permissão, seed, comando, esperado, observado, evidência redigida, PASS/FAIL/NOT_RUN, responsável e risco. CI determinística sem rede externa. Exercitar em separado mídia licenciada de 2–5 min até exclusão, incluindo seek e exportação, ASR e LLM reais. P0 01–19 e 21 (acessibilidade, contraste WCAG 2.1 AA, responsividade 320–1280 px, escala até 200%, foco e navegação por teclado) bloqueiam release. P1 20, 22 e 23 sem meta exigem decisão registrada.
 
 ## Piloto fechado
 Dez conteúdos autorizados de tecnologia e gestão, duas lentes cada e 30 perguntas rotuladas. Comparar com consumo convencional no mesmo objetivo. Separar ruído, idioma e casos sem resposta. Registrar preparo, erros, itens úteis, custo por hora e tokens. Amostra humana independente de 100 conclusões. Não publicar corpus privado.

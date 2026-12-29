@@ -25,12 +25,14 @@ class SearchScreen extends StatefulWidget {
     required this.readingApi,
     this.apiClient,
     this.initialQuery,
+    this.searchFocusNode,
     required this.onOpenHit,
   });
 
   final DestiladorReadingApi readingApi;
   final DestiladorApiClient? apiClient;
   final String? initialQuery;
+  final FocusNode? searchFocusNode;
   final void Function(
     String sourceId,
     String sourceTitle,
@@ -270,6 +272,7 @@ class _SearchScreenState extends State<SearchScreen> {
         TextField(
           key: const Key('search_query_field'),
           controller: _queryController,
+          focusNode: widget.searchFocusNode,
           textInputAction: TextInputAction.search,
           onSubmitted: (_) => _runSearch(),
           decoration: InputDecoration(

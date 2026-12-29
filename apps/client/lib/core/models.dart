@@ -357,6 +357,7 @@ class JobStatus {
     this.errorCode,
     this.canRetry = false,
     this.startedAt,
+    this.failedLensIds = const <String>[],
   });
 
   static const Set<String> _terminalStates = <String>{
@@ -377,10 +378,19 @@ class JobStatus {
   final String? errorCode;
   final bool canRetry;
   final DateTime? startedAt;
+  final List<String> failedLensIds;
 
   bool get isTerminal => _terminalStates.contains(state.toLowerCase());
 
   bool sameSnapshot(JobStatus other) {
+    if (failedLensIds.length != other.failedLensIds.length) {
+      return false;
+    }
+    for (var i = 0; i < failedLensIds.length; i++) {
+      if (failedLensIds[i] != other.failedLensIds[i]) {
+        return false;
+      }
+    }
     return jobId == other.jobId &&
         sourceId == other.sourceId &&
         sourceTitle == other.sourceTitle &&
@@ -413,6 +423,9 @@ class JobStatus {
       errorCode: (json['error_code'] ?? json['errorCode'])?.toString(),
       canRetry: _asBool(json['can_retry'] ?? json['canRetry']),
       startedAt: startedRaw != null ? DateTime.tryParse(startedRaw) : null,
+      failedLensIds: _asStringList(
+        json['failed_lens_ids'] ?? json['failedLensIds'],
+      ),
     );
   }
 }

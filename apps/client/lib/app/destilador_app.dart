@@ -34,13 +34,18 @@ enum _ActivePanel {
   exportSource,
 }
 
-/// Shell adaptativo do Destilador (`design.md` e §6).
+enum _HostReachability { checking, online, offline, revoked }
+
+/// Shell adaptativo em três níveis do Destilador (`design.md` e §6).
 ///
-/// - Desktop (`>= 1100 px`): `NavigationRail` lateral + lista + painel de
-///   leitura/ação.
-/// - Mobile/estreito (`< 1100 px`): `NavigationBar` inferior com 4 destinos
+/// - Desktop (`>= 1100 px`): `NavigationRail` lateral com `+ Novo conteúdo`
+///   fixo + coluna de lista recolhível (`360 px`, com auto-recolhimento em
+///   escala >= 1.5x quando a leitura ficaria < 520 px) + painel de leitura.
+/// - Tablet (`600–1099 px`): `NavigationRail` + gaveta recolhível de lista +
+///   painel de leitura em largura total.
+/// - Compacto (`< 600 px`): `NavigationBar` inferior com 4 destinos
 ///   (`Biblioteca`, `Buscar`, `Consultar`, `Ajustes`).
-class DestiladorApp extends StatelessWidget {
+class DestiladorApp extends StatefulWidget {
   const DestiladorApp({
     super.key,
     this.apiClient,
@@ -48,6 +53,7 @@ class DestiladorApp extends StatelessWidget {
     this.stateStore,
     this.fileService,
     this.requireInitialPairing,
+    this.initialThemeMode = ThemeMode.dark,
     this.lensesBuilder,
     this.processingBuilder,
   });
@@ -57,6 +63,7 @@ class DestiladorApp extends StatelessWidget {
   final ClientStateStore? stateStore;
   final PlatformFileService? fileService;
   final bool? requireInitialPairing;
+  final ThemeMode initialThemeMode;
   final Widget Function(
     BuildContext context,
     String sourceId,
@@ -72,25 +79,58 @@ class DestiladorApp extends StatelessWidget {
   processingBuilder;
 
   @override
-  Widget build(BuildContext context) {
-    final resolvedClient = apiClient ?? HttpDestiladorApiClient();
-    final resolvedReading =
-        readingApi ??
-        (resolvedClient is HttpDestiladorApiClient
-            ? HttpDestiladorReadingApi(resolvedClient)
+  State<DestiladorApp> createState() => _DestiladorAppState();
+}
+
+class _DestiladorAppState extends State<DestiladorApp> {
+  late ThemeMode _themeMode;
+  late final DestiladorApiClient _resolvedClient;
+  late final DestiladorReadingApi _resolvedReading;
+  late final ClientStateStore _resolvedStateStore;
+
+  @override
+  void initState() {
+    super.initState();
+    _themeMode = widget.initialThemeMode;
+    _resolvedClient = widget.apiClient ?? HttpDestiladorApiClient();
+    _resolvedReading =
+        widget.readingApi ??
+        (_resolvedClient is HttpDestiladorApiClient
+            ? HttpDestiladorReadingApi(_resolvedClient)
             : HttpDestiladorReadingApi(HttpDestiladorApiClient()));
+    _resolvedStateStore = widget.stateStore ?? FileClientStateStore();
+  }
+
+  void _cycleThemeMode() {
+    setState(() {
+      _themeMode = switch (_themeMode) {
+        ThemeMode.dark => ThemeMode.light,
+        ThemeMode.light => ThemeMode.system,
+        ThemeMode.system => ThemeMode.dark,
+      };
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
     return MaterialApp(
       title: 'Destilador',
       debugShowCheckedModeBanner: false,
-      theme: buildDestiladorTheme(),
+      theme: buildDestiladorLightTheme(),
+      darkTheme: buildDestiladorTheme(),
+      highContrastTheme: buildDestiladorHighContrastLightTheme(),
+      highContrastDarkTheme: buildDestiladorHighContrastDarkTheme(),
+      themeMode: _themeMode,
       home: DestiladorShell(
-        apiClient: resolvedClient,
-        readingApi: resolvedReading,
-        stateStore: stateStore ?? FileClientStateStore(),
-        fileService: fileService,
-        requireInitialPairing: requireInitialPairing,
-        lensesBuilder: lensesBuilder,
-        processingBuilder: processingBuilder,
+        apiClient: _resolvedClient,
+        readingApi: _resolvedReading,
+        stateStore: _resolvedStateStore,
+        fileService: widget.fileService,
+        requireInitialPairing: widget.requireInitialPairing,
+        themeMode: _themeMode,
+        onCycleThemeMode: _cycleThemeMode,
+        lensesBuilder: widget.lensesBuilder,
+        processingBuilder: widget.processingBuilder,
       ),
     );
   }
@@ -104,6 +144,8 @@ class DestiladorShell extends StatefulWidget {
     required this.stateStore,
     this.fileService,
     this.requireInitialPairing,
+    this.themeMode = ThemeMode.dark,
+    this.onCycleThemeMode,
     this.lensesBuilder,
     this.processingBuilder,
   });
@@ -113,6 +155,8 @@ class DestiladorShell extends StatefulWidget {
   final ClientStateStore stateStore;
   final PlatformFileService? fileService;
   final bool? requireInitialPairing;
+  final ThemeMode themeMode;
+  final VoidCallback? onCycleThemeMode;
   final Widget Function(
     BuildContext context,
     String sourceId,
@@ -158,8 +202,19 @@ class _DestiladorShellState extends State<DestiladorShell> {
   String _currentBaseUrl = 'http://127.0.0.1:8765';
   bool _hasToken = false;
   bool _pairingDismissed = false;
+  _HostReachability _hostReachability = _HostReachability.checking;
+  bool? _desktopListCollapsedOverride;
+  final GlobalKey<ScaffoldState> _tabletScaffoldKey =
+      GlobalKey<ScaffoldState>();
+  final FocusNode _searchFocusNode = FocusNode(debugLabel: 'shell_search');
 
   late final DestiladorReadingApi _readingApi;
+
+  @override
+  void dispose() {
+    _searchFocusNode.dispose();
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -274,6 +329,28 @@ class _DestiladorShellState extends State<DestiladorShell> {
         }
       }
     });
+    _probeHostReachability();
+  }
+
+  Future<void> _probeHostReachability() async {
+    try {
+      await widget.apiClient.health();
+      if (!mounted) return;
+      setState(() => _hostReachability = _HostReachability.online);
+    } on UnimplementedError {
+      if (!mounted) return;
+      setState(() => _hostReachability = _HostReachability.online);
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _hostReachability = e.isUnauthorized
+            ? _HostReachability.revoked
+            : _HostReachability.offline;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _hostReachability = _HostReachability.offline);
+    }
   }
 
   Future<void> _refreshConnectionStatus() async {
@@ -289,6 +366,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
       _hasToken = savedToken != null && savedToken.trim().isNotEmpty;
       _libraryRefreshToken += 1;
     });
+    await _probeHostReachability();
   }
 
   void _openImport() {
@@ -326,6 +404,9 @@ class _DestiladorShellState extends State<DestiladorShell> {
   }
 
   void _onOpenSource(SourceItem source) {
+    if (_tabletScaffoldKey.currentState?.isDrawerOpen ?? false) {
+      Navigator.of(context).maybePop();
+    }
     final activeJobId = source.activeJobId?.trim();
     if (activeJobId != null && activeJobId.isNotEmpty) {
       setState(() {
@@ -597,6 +678,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
         return SearchScreen(
           apiClient: widget.apiClient,
           readingApi: _readingApi,
+          searchFocusNode: _searchFocusNode,
           onOpenHit: (sourceId, sourceTitle, segmentId, startMs, endMs) {
             _openTranscriptAt(
               sourceId: sourceId,
@@ -681,6 +763,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
           final processing = ProcessingScreen(
             key: ValueKey<String>('processing-$jobId'),
             api: widget.apiClient,
+            readingApi: _readingApi,
             stateStore: widget.stateStore,
             jobId: jobId,
             onOpenResult: _onJobFinished,
@@ -821,6 +904,118 @@ class _DestiladorShellState extends State<DestiladorShell> {
     }
   }
 
+  String _themeModeLabel() {
+    return switch (widget.themeMode) {
+      ThemeMode.dark => 'Tema: Escuro',
+      ThemeMode.light => 'Tema: Claro',
+      ThemeMode.system => 'Tema: Sistema',
+    };
+  }
+
+  void _selectTab(DestiladorTab nextTab, {bool clearNonLibraryPanel = true}) {
+    setState(() {
+      _tab = nextTab;
+      if (clearNonLibraryPanel && _tab != DestiladorTab.library) {
+        _panel = _ActivePanel.none;
+      }
+    });
+  }
+
+  void _focusSearchShortcut() {
+    setState(() {
+      _tab = DestiladorTab.search;
+      _panel = _ActivePanel.none;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _searchFocusNode.canRequestFocus) {
+        _searchFocusNode.requestFocus();
+      }
+    });
+  }
+
+  void _toggleListPaneShortcut({
+    required bool isDesktop,
+    required bool isTablet,
+    required bool currentDesktopCollapsed,
+  }) {
+    if (isDesktop) {
+      setState(() {
+        _desktopListCollapsedOverride = !currentDesktopCollapsed;
+      });
+    } else if (isTablet) {
+      final scaffold = _tabletScaffoldKey.currentState;
+      if (scaffold != null) {
+        if (scaffold.isDrawerOpen) {
+          scaffold.closeDrawer();
+        } else {
+          scaffold.openDrawer();
+        }
+      }
+    }
+  }
+
+  void _handleEscapeShortcut() {
+    final scaffold = _tabletScaffoldKey.currentState;
+    if (scaffold != null && scaffold.isDrawerOpen) {
+      scaffold.closeDrawer();
+      return;
+    }
+    if (_panel != _ActivePanel.none) {
+      _handleSystemPop();
+    }
+  }
+
+  Widget _wrapWithGlobalShortcuts({
+    required bool isDesktop,
+    required bool isTablet,
+    required bool currentDesktopCollapsed,
+    required Widget child,
+  }) {
+    final bindings = <ShortcutActivator, VoidCallback>{
+      const SingleActivator(LogicalKeyboardKey.digit1, control: true): () =>
+          _selectTab(DestiladorTab.library),
+      const SingleActivator(LogicalKeyboardKey.digit1, meta: true): () =>
+          _selectTab(DestiladorTab.library),
+      const SingleActivator(LogicalKeyboardKey.digit2, control: true): () =>
+          _selectTab(DestiladorTab.search),
+      const SingleActivator(LogicalKeyboardKey.digit2, meta: true): () =>
+          _selectTab(DestiladorTab.search),
+      const SingleActivator(LogicalKeyboardKey.digit3, control: true): () =>
+          _selectTab(DestiladorTab.ask),
+      const SingleActivator(LogicalKeyboardKey.digit3, meta: true): () =>
+          _selectTab(DestiladorTab.ask),
+      const SingleActivator(LogicalKeyboardKey.digit4, control: true): () =>
+          _selectTab(DestiladorTab.settings),
+      const SingleActivator(LogicalKeyboardKey.digit4, meta: true): () =>
+          _selectTab(DestiladorTab.settings),
+      const SingleActivator(LogicalKeyboardKey.keyN, control: true):
+          _openImport,
+      const SingleActivator(LogicalKeyboardKey.keyN, meta: true): _openImport,
+      const SingleActivator(LogicalKeyboardKey.keyK, control: true):
+          _focusSearchShortcut,
+      const SingleActivator(LogicalKeyboardKey.keyK, meta: true):
+          _focusSearchShortcut,
+      const SingleActivator(LogicalKeyboardKey.keyB, control: true): () =>
+          _toggleListPaneShortcut(
+            isDesktop: isDesktop,
+            isTablet: isTablet,
+            currentDesktopCollapsed: currentDesktopCollapsed,
+          ),
+      const SingleActivator(LogicalKeyboardKey.keyB, meta: true): () =>
+          _toggleListPaneShortcut(
+            isDesktop: isDesktop,
+            isTablet: isTablet,
+            currentDesktopCollapsed: currentDesktopCollapsed,
+          ),
+      const SingleActivator(LogicalKeyboardKey.escape): _handleEscapeShortcut,
+    };
+
+    return CallbackShortcuts(
+      bindings: bindings,
+      child: Focus(autofocus: true, child: child),
+    );
+  }
+
   String _formatQueueChipLabel(int index, String jobId) {
     final snap = _jobSnapshotsById[jobId];
     final title =
@@ -833,60 +1028,245 @@ class _DestiladorShellState extends State<DestiladorShell> {
     return '#${index + 1} · $shortTitle';
   }
 
-  Widget _buildPairedHostBar(BuildContext context) {
+  Widget _buildPairedHostBar(
+    BuildContext context, {
+    bool isCompact = false,
+    bool showShortcutHint = false,
+  }) {
     final textTheme = Theme.of(context).textTheme;
+    final palette = DestiladorThemeColors.of(context);
+    final hostLabel = formatHostSummary(_currentBaseUrl);
+
+    final IconData statusIcon;
+    final Color statusColor;
+    final String statusText;
+
+    switch (_hostReachability) {
+      case _HostReachability.offline:
+        statusIcon = Icons.cloud_off_outlined;
+        statusColor = palette.warning;
+        statusText = 'Sem conexão ao motor · $hostLabel';
+      case _HostReachability.revoked:
+        statusIcon = Icons.gpp_bad_outlined;
+        statusColor = palette.danger;
+        statusText = 'Pareamento revogado (401) · $hostLabel';
+      case _HostReachability.online:
+        statusIcon = _hasToken
+            ? Icons.verified_user_outlined
+            : Icons.dns_outlined;
+        statusColor = _hasToken ? palette.action : palette.textSecondary;
+        statusText = 'Motor conectado · $hostLabel';
+      case _HostReachability.checking:
+        statusIcon = _hasToken
+            ? Icons.verified_user_outlined
+            : Icons.dns_outlined;
+        statusColor = _hasToken ? palette.action : palette.textSecondary;
+        statusText = 'Motor: $hostLabel';
+    }
+
+    final textScale = MediaQuery.textScalerOf(context).scale(16) / 16;
+    final statusWidget = Semantics(
+      key: const Key('shell_host_reachability_live_region'),
+      liveRegion: true,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Icon(statusIcon, size: 16, color: statusColor),
+          const SizedBox(width: DestiladorTokens.space2),
+          Flexible(
+            child: Text(
+              statusText,
+              key: const Key('shell_host_status_text'),
+              maxLines:
+                  (isCompact &&
+                      textScale < 1.4 &&
+                      _hostReachability != _HostReachability.offline &&
+                      _hostReachability != _HostReachability.revoked)
+                  ? 1
+                  : 2,
+              overflow: TextOverflow.ellipsis,
+              style: textTheme.bodySmall?.copyWith(
+                color:
+                    _hostReachability == _HostReachability.offline ||
+                        _hostReachability == _HostReachability.revoked
+                    ? statusColor
+                    : palette.textSecondary,
+                fontWeight:
+                    _hostReachability == _HostReachability.offline ||
+                        _hostReachability == _HostReachability.revoked
+                    ? FontWeight.w600
+                    : FontWeight.w400,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    final actions = <Widget>[
+      if (_hostReachability == _HostReachability.offline)
+        TextButton.icon(
+          key: const Key('shell_retry_reachability_button'),
+          onPressed: _probeHostReachability,
+          style: TextButton.styleFrom(
+            visualDensity: VisualDensity.compact,
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          ),
+          icon: const Icon(Icons.refresh, size: 16),
+          label: const Text('Tentar novamente'),
+        ),
+      if (widget.onCycleThemeMode != null)
+        if (isCompact)
+          IconButton(
+            key: const Key('shell_theme_toggle_button'),
+            tooltip: _themeModeLabel(),
+            onPressed: widget.onCycleThemeMode,
+            style: IconButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.all(4),
+            ),
+            icon: Icon(switch (widget.themeMode) {
+              ThemeMode.dark => Icons.dark_mode_outlined,
+              ThemeMode.light => Icons.light_mode_outlined,
+              ThemeMode.system => Icons.brightness_auto_outlined,
+            }, size: 18),
+          )
+        else
+          OutlinedButton(
+            key: const Key('shell_theme_toggle_button'),
+            onPressed: widget.onCycleThemeMode,
+            style: OutlinedButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            ),
+            child: Text(_themeModeLabel()),
+          ),
+      if (showShortcutHint)
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: Text(
+            'Ctrl+K Buscar',
+            key: const Key('shell_shortcut_hint'),
+            style: textTheme.bodySmall?.copyWith(color: palette.textSecondary),
+          ),
+        ),
+      TextButton.icon(
+        key: const Key('shell_pair_button'),
+        onPressed: _showConnectPairDialog,
+        style: TextButton.styleFrom(
+          visualDensity: VisualDensity.compact,
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        ),
+        icon: const Icon(Icons.link, size: 16),
+        label: Text(
+          _hostReachability == _HostReachability.revoked
+              ? 'Parear novamente'
+              : (_hasToken ? 'Trocar host' : 'Parear'),
+        ),
+      ),
+    ];
+
     return Container(
       key: const Key('shell_paired_host_bar'),
+      width: double.infinity,
       padding: const EdgeInsets.symmetric(
         horizontal: DestiladorTokens.space3,
         vertical: DestiladorTokens.space1,
       ),
-      decoration: const BoxDecoration(
-        color: DestiladorColors.surface,
-        border: Border(bottom: BorderSide(color: DestiladorColors.border)),
+      decoration: BoxDecoration(
+        color: palette.surfaceLow,
+        border: Border(bottom: BorderSide(color: palette.divider)),
       ),
-      child: Row(
-        children: <Widget>[
-          Icon(
-            _hasToken ? Icons.verified_user_outlined : Icons.dns_outlined,
-            size: 16,
-            color: _hasToken
-                ? DestiladorColors.action
-                : DestiladorColors.textSecondary,
-          ),
-          const SizedBox(width: DestiladorTokens.space2),
-          Expanded(
-            child: Text(
-              'Motor: ${formatHostSummary(_currentBaseUrl)}',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: textTheme.bodySmall?.copyWith(
-                color: DestiladorColors.textSecondary,
-              ),
-            ),
-          ),
-          TextButton.icon(
-            key: const Key('shell_pair_button'),
-            onPressed: _showConnectPairDialog,
-            style: TextButton.styleFrom(
-              visualDensity: VisualDensity.compact,
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            ),
-            icon: const Icon(Icons.link, size: 16),
-            label: Text(_hasToken ? 'Trocar host' : 'Parear'),
-          ),
-        ],
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final textScale = MediaQuery.textScalerOf(context).scale(16) / 16;
+          final useStackedWrap =
+              textScale >= 1.4 ||
+              (isCompact && _hostReachability == _HostReachability.offline) ||
+              (!isCompact && constraints.maxWidth < 760);
+          if (useStackedWrap) {
+            return Wrap(
+              spacing: DestiladorTokens.space2,
+              runSpacing: DestiladorTokens.space1,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              alignment: WrapAlignment.spaceBetween,
+              children: <Widget>[statusWidget, ...actions],
+            );
+          }
+          return Row(
+            children: <Widget>[
+              Expanded(child: statusWidget),
+              const SizedBox(width: DestiladorTokens.space1),
+              ...actions,
+            ],
+          );
+        },
       ),
+    );
+  }
+
+  Widget _buildNavigationRail({
+    required BuildContext context,
+    Widget? extraLeading,
+  }) {
+    final palette = DestiladorThemeColors.of(context);
+    return NavigationRail(
+      key: const Key('shell_navigation_rail'),
+      selectedIndex: _tab.index,
+      labelType: NavigationRailLabelType.all,
+      minWidth: 96,
+      onDestinationSelected: (index) {
+        _selectTab(DestiladorTab.values[index]);
+      },
+      leading: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            IconButton(
+              key: const Key('rail_new_content_button'),
+              tooltip: 'Novo conteúdo (Ctrl+N)',
+              onPressed: _openImport,
+              icon: Icon(Icons.add_circle_outline, color: palette.action),
+            ),
+            if (extraLeading != null) ...<Widget>[
+              const SizedBox(height: DestiladorTokens.space1),
+              extraLeading,
+            ],
+          ],
+        ),
+      ),
+      destinations: const <NavigationRailDestination>[
+        NavigationRailDestination(
+          icon: Icon(Icons.library_books_outlined),
+          selectedIcon: Icon(Icons.library_books),
+          label: Text('Biblioteca'),
+        ),
+        NavigationRailDestination(
+          icon: Icon(Icons.search),
+          selectedIcon: Icon(Icons.search),
+          label: Text('Buscar'),
+        ),
+        NavigationRailDestination(
+          icon: Icon(Icons.chat_bubble_outline),
+          selectedIcon: Icon(Icons.chat_bubble),
+          label: Text('Consultar'),
+        ),
+        NavigationRailDestination(
+          icon: Icon(Icons.settings_outlined),
+          selectedIcon: Icon(Icons.settings),
+          label: Text('Ajustes'),
+        ),
+      ],
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    final palette = DestiladorThemeColors.of(context);
     if (!_sessionReady) {
-      return const Scaffold(
-        body: Center(
-          child: CircularProgressIndicator(color: DestiladorColors.action),
-        ),
+      return Scaffold(
+        body: Center(child: CircularProgressIndicator(color: palette.action)),
       );
     }
 
@@ -909,154 +1289,337 @@ class _DestiladorShellState extends State<DestiladorShell> {
       );
     }
 
-    final width = MediaQuery.sizeOf(context).width;
-    final isDesktop = width >= DestiladorTokens.desktopBreakpoint;
-    final detail = _buildDetailPanel(context);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : MediaQuery.sizeOf(context).width;
+        final textScale = MediaQuery.textScalerOf(context).scale(16) / 16;
+        final isDesktop = width >= DestiladorTokens.desktopBreakpoint;
+        final isTablet =
+            !isDesktop && width >= DestiladorTokens.tabletBreakpoint;
+        final detail = _buildDetailPanel(context);
 
-    if (isDesktop) {
-      return PopScope(
-        canPop: _panel == _ActivePanel.none,
-        onPopInvokedWithResult: (didPop, _) {
-          if (!didPop && _panel != _ActivePanel.none) {
-            _handleSystemPop();
-          }
-        },
-        child: Scaffold(
-          body: SafeArea(
-            child: Row(
-              children: [
-                NavigationRail(
-                  key: const Key('shell_navigation_rail'),
-                  selectedIndex: _tab.index,
-                  labelType: NavigationRailLabelType.all,
-                  minWidth: 96,
-                  onDestinationSelected: (index) {
-                    setState(() {
-                      _tab = DestiladorTab.values[index];
-                      if (_tab != DestiladorTab.library) {
-                        _panel = _ActivePanel.none;
-                      }
-                    });
-                  },
-                  leading: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 16),
-                    child: IconButton(
-                      tooltip: 'Novo conteúdo',
-                      onPressed: _openImport,
-                      icon: const Icon(
-                        Icons.add_circle_outline,
-                        color: DestiladorColors.action,
-                      ),
-                    ),
-                  ),
-                  destinations: const [
-                    NavigationRailDestination(
-                      icon: Icon(Icons.library_books_outlined),
-                      selectedIcon: Icon(Icons.library_books),
-                      label: Text('Biblioteca'),
-                    ),
-                    NavigationRailDestination(
-                      icon: Icon(Icons.search),
-                      selectedIcon: Icon(Icons.search),
-                      label: Text('Buscar'),
-                    ),
-                    NavigationRailDestination(
-                      icon: Icon(Icons.chat_bubble_outline),
-                      selectedIcon: Icon(Icons.chat_bubble),
-                      label: Text('Consultar'),
-                    ),
-                    NavigationRailDestination(
-                      icon: Icon(Icons.settings_outlined),
-                      selectedIcon: Icon(Icons.settings),
-                      label: Text('Ajustes'),
-                    ),
-                  ],
-                ),
-                const VerticalDivider(width: 1),
-                SizedBox(
-                  width: 360,
+        final readingWidthWithList =
+            width - 96 - 2 - DestiladorTokens.desktopListColumnWidth;
+        final effectiveReadingWidth =
+            readingWidthWithList / (textScale > 1.0 ? textScale : 1.0);
+        final shouldAutoCollapse =
+            textScale >= DestiladorTokens.autoCollapseTextScale &&
+            effectiveReadingWidth < DestiladorTokens.minDesktopReadingWidth;
+        final isDesktopListCollapsed =
+            _desktopListCollapsedOverride ?? shouldAutoCollapse;
+
+        if (isDesktop) {
+          return _wrapWithGlobalShortcuts(
+            isDesktop: true,
+            isTablet: false,
+            currentDesktopCollapsed: isDesktopListCollapsed,
+            child: PopScope(
+              canPop: _panel == _ActivePanel.none,
+              onPopInvokedWithResult: (didPop, _) {
+                if (!didPop && _panel != _ActivePanel.none) {
+                  _handleSystemPop();
+                }
+              },
+              child: Scaffold(
+                body: SafeArea(
                   child: Column(
                     children: <Widget>[
-                      _buildPairedHostBar(context),
-                      Expanded(child: _buildPrimaryTab()),
+                      _buildPairedHostBar(context, showShortcutHint: true),
+                      Expanded(
+                        child: Row(
+                          children: <Widget>[
+                            _buildNavigationRail(context: context),
+                            const VerticalDivider(width: 1),
+                            if (isDesktopListCollapsed)
+                              Container(
+                                key: const Key('desktop_list_collapsed_strip'),
+                                width: 52,
+                                color: palette.surfaceLow,
+                                child: Column(
+                                  children: <Widget>[
+                                    const SizedBox(
+                                      height: DestiladorTokens.space2,
+                                    ),
+                                    IconButton(
+                                      key: const Key(
+                                        'desktop_toggle_list_button',
+                                      ),
+                                      tooltip: 'Expandir lista (Ctrl+B)',
+                                      onPressed: () {
+                                        setState(() {
+                                          _desktopListCollapsedOverride = false;
+                                        });
+                                      },
+                                      icon: const Icon(Icons.chevron_right),
+                                    ),
+                                  ],
+                                ),
+                              )
+                            else
+                              SizedBox(
+                                key: const Key('desktop_list_column'),
+                                width: DestiladorTokens.desktopListColumnWidth,
+                                child: Column(
+                                  children: <Widget>[
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: DestiladorTokens.space3,
+                                        vertical: DestiladorTokens.space1,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        border: Border(
+                                          bottom: BorderSide(
+                                            color: palette.divider,
+                                          ),
+                                        ),
+                                      ),
+                                      child: Row(
+                                        children: <Widget>[
+                                          Expanded(
+                                            child: Text(
+                                              switch (_tab) {
+                                                DestiladorTab.library =>
+                                                  'Biblioteca',
+                                                DestiladorTab.search =>
+                                                  'Buscar',
+                                                DestiladorTab.ask =>
+                                                  'Consultar',
+                                                DestiladorTab.settings =>
+                                                  'Ajustes',
+                                              },
+                                              style: Theme.of(context)
+                                                  .textTheme
+                                                  .titleMedium,
+                                            ),
+                                          ),
+                                          IconButton(
+                                            key: const Key(
+                                              'desktop_toggle_list_button',
+                                            ),
+                                            tooltip: 'Recolher lista (Ctrl+B)',
+                                            onPressed: () {
+                                              setState(() {
+                                                _desktopListCollapsedOverride =
+                                                    true;
+                                              });
+                                            },
+                                            icon: const Icon(
+                                              Icons.chevron_left,
+                                              size: 20,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    Expanded(child: _buildPrimaryTab()),
+                                  ],
+                                ),
+                              ),
+                            const VerticalDivider(width: 1),
+                            Expanded(
+                              child:
+                                  detail ??
+                                  const _PlaceholderPanel(
+                                    title: 'Leitura com origem visível',
+                                    subtitle: 'Selecione uma fonte na Biblioteca ou importe um novo conteúdo.',
+                                    icon: Icons.menu_book_outlined,
+                                  ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ],
                   ),
                 ),
-                const VerticalDivider(width: 1),
-                Expanded(
-                  child:
-                      detail ??
-                      const _PlaceholderPanel(
-                        title: 'Leitura com origem visível',
-                        subtitle: 'Selecione uma fonte na Biblioteca ou importe um novo conteúdo.',
-                        icon: Icons.menu_book_outlined,
-                      ),
-                ),
-              ],
+              ),
             ),
-          ),
-        ),
-      );
-    }
-
-    return PopScope(
-      canPop: _panel == _ActivePanel.none,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && _panel != _ActivePanel.none) {
-          _handleSystemPop();
+          );
         }
-      },
-      child: Scaffold(
-        body: SafeArea(
-          child: Column(
-            children: <Widget>[
-              if (detail == null) _buildPairedHostBar(context),
-              Expanded(
-                child: Stack(
-                  children: [
-                    Offstage(
-                      offstage: detail != null,
-                      child: _buildPrimaryTab(),
+
+        if (isTablet) {
+          return _wrapWithGlobalShortcuts(
+            isDesktop: false,
+            isTablet: true,
+            currentDesktopCollapsed: false,
+            child: PopScope(
+              canPop: _panel == _ActivePanel.none,
+              onPopInvokedWithResult: (didPop, _) {
+                if (!didPop && _panel != _ActivePanel.none) {
+                  _handleSystemPop();
+                }
+              },
+              child: Scaffold(
+                key: _tabletScaffoldKey,
+                drawer: Drawer(
+                  key: const Key('tablet_list_drawer'),
+                  width: 340,
+                  backgroundColor: palette.bg,
+                  child: SafeArea(
+                    child: Column(
+                      children: <Widget>[
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: DestiladorTokens.space3,
+                            vertical: DestiladorTokens.space2,
+                          ),
+                          decoration: BoxDecoration(
+                            border: Border(
+                              bottom: BorderSide(color: palette.divider),
+                            ),
+                          ),
+                          child: Row(
+                            children: <Widget>[
+                              Expanded(
+                                child: Text(
+                                  'Lista de fontes',
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .titleMedium,
+                                ),
+                              ),
+                              IconButton(
+                                key: const Key('tablet_close_drawer_button'),
+                                tooltip: 'Fechar lista',
+                                onPressed: () => _tabletScaffoldKey.currentState
+                                    ?.closeDrawer(),
+                                icon: const Icon(Icons.close),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Expanded(
+                          child: LibraryScreen(
+                            apiClient: widget.apiClient,
+                            onNewContent: () {
+                              _tabletScaffoldKey.currentState?.closeDrawer();
+                              _openImport();
+                            },
+                            onOpenSource: _onOpenSource,
+                            onConnectOrPair: _showConnectPairDialog,
+                            activeJobId: _activeJobId,
+                            onOpenActiveJob: (jobId) {
+                              _tabletScaffoldKey.currentState?.closeDrawer();
+                              setState(() {
+                                _activeJobId = jobId;
+                                _viewedJobId = jobId;
+                                _panel = _ActivePanel.processing;
+                              });
+                            },
+                            refreshToken: _libraryRefreshToken,
+                          ),
+                        ),
+                      ],
                     ),
-                    ?detail,
+                  ),
+                ),
+                body: SafeArea(
+                  child: Column(
+                    children: <Widget>[
+                      _buildPairedHostBar(context),
+                      Expanded(
+                        child: Row(
+                          children: <Widget>[
+                            _buildNavigationRail(
+                              context: context,
+                              extraLeading: IconButton(
+                                key: const Key(
+                                  'tablet_toggle_list_drawer_button',
+                                ),
+                                tooltip: 'Lista de fontes (Ctrl+B)',
+                                onPressed: () {
+                                  _tabletScaffoldKey.currentState?.openDrawer();
+                                },
+                                icon: const Icon(Icons.view_sidebar_outlined),
+                              ),
+                            ),
+                            const VerticalDivider(width: 1),
+                            Expanded(
+                              key: const Key('tablet_reading_pane'),
+                              child: detail ?? _buildPrimaryTab(),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        }
+
+        return _wrapWithGlobalShortcuts(
+          isDesktop: false,
+          isTablet: false,
+          currentDesktopCollapsed: false,
+          child: PopScope(
+            canPop: _panel == _ActivePanel.none,
+            onPopInvokedWithResult: (didPop, _) {
+              if (!didPop && _panel != _ActivePanel.none) {
+                _handleSystemPop();
+              }
+            },
+            child: Scaffold(
+              body: SafeArea(
+                child: Column(
+                  children: <Widget>[
+                    if (detail == null)
+                      _buildPairedHostBar(context, isCompact: true),
+                    Expanded(
+                      child: Stack(
+                        children: [
+                          Offstage(
+                            offstage: detail != null,
+                            child: _buildPrimaryTab(),
+                          ),
+                          ?detail,
+                        ],
+                      ),
+                    ),
                   ],
                 ),
               ),
-            ],
+              bottomNavigationBar: detail != null
+                  ? null
+                  : MediaQuery.withClampedTextScaling(
+                      maxScaleFactor: 1.25,
+                      child: NavigationBar(
+                        key: const Key('shell_navigation_bar'),
+                        height: 68,
+                        selectedIndex: _tab.index,
+                        onDestinationSelected: (index) {
+                          setState(() => _tab = DestiladorTab.values[index]);
+                        },
+                        destinations: const [
+                          NavigationDestination(
+                            icon: Icon(Icons.library_books_outlined),
+                            selectedIcon: Icon(Icons.library_books),
+                            label: 'Biblioteca',
+                          ),
+                          NavigationDestination(
+                            icon: Icon(Icons.search),
+                            selectedIcon: Icon(Icons.search),
+                            label: 'Buscar',
+                          ),
+                          NavigationDestination(
+                            icon: Icon(Icons.chat_bubble_outline),
+                            selectedIcon: Icon(Icons.chat_bubble),
+                            label: 'Consultar',
+                          ),
+                          NavigationDestination(
+                            icon: Icon(Icons.settings_outlined),
+                            selectedIcon: Icon(Icons.settings),
+                            label: 'Ajustes',
+                          ),
+                        ],
+                      ),
+                    ),
+            ),
           ),
-        ),
-        bottomNavigationBar: detail != null
-            ? null
-            : NavigationBar(
-                key: const Key('shell_navigation_bar'),
-                selectedIndex: _tab.index,
-                onDestinationSelected: (index) {
-                  setState(() => _tab = DestiladorTab.values[index]);
-                },
-                destinations: const [
-                  NavigationDestination(
-                    icon: Icon(Icons.library_books_outlined),
-                    selectedIcon: Icon(Icons.library_books),
-                    label: 'Biblioteca',
-                  ),
-                  NavigationDestination(
-                    icon: Icon(Icons.search),
-                    selectedIcon: Icon(Icons.search),
-                    label: 'Buscar',
-                  ),
-                  NavigationDestination(
-                    icon: Icon(Icons.chat_bubble_outline),
-                    selectedIcon: Icon(Icons.chat_bubble),
-                    label: 'Consultar',
-                  ),
-                  NavigationDestination(
-                    icon: Icon(Icons.settings_outlined),
-                    selectedIcon: Icon(Icons.settings),
-                    label: 'Ajustes',
-                  ),
-                ],
-              ),
-      ),
+        );
+      },
     );
   }
 }
