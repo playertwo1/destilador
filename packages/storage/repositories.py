@@ -820,27 +820,107 @@ class HighlightRepository:
             ).fetchall()
             return [self._row_to_dict(row) for row in rows]
 
+    def _build_scope_where(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        source_id: str | None = None,
+        collection_id: str | None = None,
+        tag_ids: list[str] | None = None,
+        review_status: str | None = None,
+    ) -> tuple[str, list[Any]] | None:
+        """Build SQL WHERE clauses and params matching resolve_group_scope semantics.
+
+        Returns None when the requested scope is guaranteed empty (e.g. unknown tags).
+        """
+        clauses = ["s.deleted_at IS NULL"]
+        params: list[Any] = []
+
+        clean_source_id = source_id.strip() if isinstance(source_id, str) else ""
+        if clean_source_id:
+            clauses.append("h.source_id = ?")
+            params.append(clean_source_id)
+
+        clean_collection_id = collection_id.strip() if isinstance(collection_id, str) else ""
+        if clean_collection_id:
+            clauses.append(
+                "EXISTS ("
+                "SELECT 1 FROM collection_sources cs "
+                "WHERE cs.collection_id = ? AND cs.source_id = h.source_id"
+                ")"
+            )
+            params.append(clean_collection_id)
+
+        cleaned_tag_ids = _dedupe_non_empty(tag_ids)
+        if cleaned_tag_ids:
+            matched_tag_ids: list[str] = []
+            seen_tags: set[str] = set()
+            for tag_chunk in chunked(cleaned_tag_ids, 250):
+                lowered_chunk = [t.lower() for t in tag_chunk]
+                placeholders = ",".join("?" for _ in tag_chunk)
+                tag_rows = conn.execute(
+                    f"""
+                    SELECT id
+                    FROM tags
+                    WHERE id IN ({placeholders}) OR LOWER(name) IN ({placeholders})
+                    """,
+                    [*tag_chunk, *lowered_chunk],
+                ).fetchall()
+                for row in tag_rows:
+                    tid = str(row["id"])
+                    if tid not in seen_tags:
+                        seen_tags.add(tid)
+                        matched_tag_ids.append(tid)
+            if not matched_tag_ids:
+                return None
+
+            tag_or_parts: list[str] = []
+            for tid_chunk in chunked(matched_tag_ids):
+                tag_placeholders = ",".join("?" for _ in tid_chunk)
+                tag_or_parts.append(f"st.tag_id IN ({tag_placeholders})")
+                params.extend(tid_chunk)
+            clauses.append(
+                "EXISTS ("
+                "SELECT 1 FROM source_tags st "
+                f"WHERE st.source_id = h.source_id AND ({' OR '.join(tag_or_parts)})"
+                ")"
+            )
+
+        if review_status is not None and review_status.strip():
+            clean_status = review_status.strip().lower()
+            if clean_status not in ("active", "mastered", "archived"):
+                raise DestiladorError(
+                    ErrorCode.VALIDATION_ERROR,
+                    f"Status de revisão inválido: {review_status}.",
+                    status_code=422,
+                )
+            clauses.append("h.review_status = ?")
+            params.append(clean_status)
+
+        return " AND ".join(clauses), params
+
     def list_all_highlights(
         self,
         *,
         source_id: str | None = None,
         collection_id: str | None = None,
         tag_ids: list[str] | None = None,
+        review_status: str | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> dict[str, Any]:
         capped_limit = max(1, min(int(limit), 200))
         safe_offset = max(0, int(offset))
-        scope_source_ids = [source_id.strip()] if source_id and source_id.strip() else None
 
         with self.db.connect() as conn:
-            resolved_ids, _ = resolve_group_scope(
+            built = self._build_scope_where(
                 conn,
-                scope_source_ids=scope_source_ids,
+                source_id=source_id,
                 collection_id=collection_id,
                 tag_ids=tag_ids,
+                review_status=review_status,
             )
-            if resolved_ids is not None and not resolved_ids:
+            if built is None:
                 return {
                     "items": [],
                     "total": 0,
@@ -848,62 +928,34 @@ class HighlightRepository:
                     "offset": safe_offset,
                     "has_more": False,
                 }
-
-            if resolved_ids is None:
-                total_row = conn.execute(
-                    """
-                    SELECT COUNT(*) AS cnt
-                    FROM transcript_highlights h
-                    JOIN sources s ON s.id = h.source_id
-                    WHERE s.deleted_at IS NULL
-                    """
-                ).fetchone()
-                total = int(total_row["cnt"]) if total_row is not None else 0
-                rows = conn.execute(
-                    """
-                    SELECT
-                        h.id, h.source_id, s.title AS source_title,
-                        h.transcript_id, h.segment_id,
-                        h.start_ms, h.end_ms, h.quote, h.note,
-                        h.review_status, h.review_count, h.last_reviewed_at, h.next_review_at,
-                        h.created_at
-                    FROM transcript_highlights h
-                    JOIN sources s ON s.id = h.source_id
-                    WHERE s.deleted_at IS NULL
-                    ORDER BY h.created_at DESC, h.id ASC
-                    LIMIT ? OFFSET ?
-                    """,
-                    (capped_limit, safe_offset),
-                ).fetchall()
-                items = [self._row_to_dict(row) for row in rows]
-            else:
-                all_rows: list[Any] = []
-                for sid_chunk in chunked(resolved_ids):
-                    placeholders = ",".join("?" for _ in sid_chunk)
-                    chunk_rows = conn.execute(
-                        f"""
-                        SELECT
-                            h.id, h.source_id, s.title AS source_title,
-                            h.transcript_id, h.segment_id,
-                            h.start_ms, h.end_ms, h.quote, h.note,
-                            h.review_status, h.review_count, h.last_reviewed_at, h.next_review_at,
-                            h.created_at
-                        FROM transcript_highlights h
-                        JOIN sources s ON s.id = h.source_id
-                        WHERE s.deleted_at IS NULL AND h.source_id IN ({placeholders})
-                        """,
-                        sid_chunk,
-                    ).fetchall()
-                    all_rows.extend(chunk_rows)
-                all_rows.sort(
-                    key=lambda r: (str(r["created_at"]), str(r["id"])),
-                )
-                # Order by created_at DESC, id ASC
-                all_rows.sort(key=lambda r: str(r["id"]))
-                all_rows.sort(key=lambda r: str(r["created_at"]), reverse=True)
-                total = len(all_rows)
-                page_rows = all_rows[safe_offset : safe_offset + capped_limit]
-                items = [self._row_to_dict(row) for row in page_rows]
+            where_sql, params = built
+            total_row = conn.execute(
+                f"""
+                SELECT COUNT(*) AS cnt
+                FROM transcript_highlights h
+                JOIN sources s ON s.id = h.source_id
+                WHERE {where_sql}
+                """,
+                params,
+            ).fetchone()
+            total = int(total_row["cnt"]) if total_row is not None else 0
+            rows = conn.execute(
+                f"""
+                SELECT
+                    h.id, h.source_id, s.title AS source_title,
+                    h.transcript_id, h.segment_id,
+                    h.start_ms, h.end_ms, h.quote, h.note,
+                    h.review_status, h.review_count, h.last_reviewed_at, h.next_review_at,
+                    h.created_at
+                FROM transcript_highlights h
+                JOIN sources s ON s.id = h.source_id
+                WHERE {where_sql}
+                ORDER BY h.created_at DESC, h.id ASC
+                LIMIT ? OFFSET ?
+                """,
+                [*params, capped_limit, safe_offset],
+            ).fetchall()
+            items = [self._row_to_dict(row) for row in rows]
 
         return {
             "items": items,
@@ -924,69 +976,102 @@ class HighlightRepository:
         now_iso = utc_now_iso()
 
         with self.db.connect() as conn:
-            resolved_ids, _ = resolve_group_scope(
+            built = self._build_scope_where(
                 conn,
                 collection_id=collection_id,
                 tag_ids=tag_ids,
             )
-            if resolved_ids is not None and not resolved_ids:
+            if built is None:
                 return []
+            where_sql, params = built
+            rows = conn.execute(
+                f"""
+                SELECT
+                    h.id, h.source_id, s.title AS source_title,
+                    h.transcript_id, h.segment_id,
+                    h.start_ms, h.end_ms, h.quote, h.note,
+                    h.review_status, h.review_count, h.last_reviewed_at, h.next_review_at,
+                    h.created_at
+                FROM transcript_highlights h
+                JOIN sources s ON s.id = h.source_id
+                WHERE {where_sql}
+                  AND h.review_status = 'active'
+                  AND (h.next_review_at IS NULL OR h.next_review_at <= ?)
+                ORDER BY
+                    CASE WHEN h.last_reviewed_at IS NULL THEN 0 ELSE 1 END ASC,
+                    COALESCE(h.next_review_at, h.created_at) ASC,
+                    h.created_at ASC,
+                    h.id ASC
+                LIMIT ?
+                """,
+                [*params, now_iso, capped_limit],
+            ).fetchall()
+            return [self._row_to_dict(row) for row in rows]
 
-            if resolved_ids is None:
-                rows = conn.execute(
-                    """
-                    SELECT
-                        h.id, h.source_id, s.title AS source_title,
-                        h.transcript_id, h.segment_id,
-                        h.start_ms, h.end_ms, h.quote, h.note,
-                        h.review_status, h.review_count, h.last_reviewed_at, h.next_review_at,
-                        h.created_at
-                    FROM transcript_highlights h
-                    JOIN sources s ON s.id = h.source_id
-                    WHERE s.deleted_at IS NULL
-                      AND h.review_status = 'active'
-                      AND (h.next_review_at IS NULL OR h.next_review_at <= ?)
-                    ORDER BY
-                        CASE WHEN h.last_reviewed_at IS NULL THEN 0 ELSE 1 END ASC,
-                        COALESCE(h.next_review_at, h.created_at) ASC,
-                        h.created_at ASC,
-                        h.id ASC
-                    LIMIT ?
-                    """,
-                    (now_iso, capped_limit),
-                ).fetchall()
-                return [self._row_to_dict(row) for row in rows]
+    def update_highlight_note(
+        self,
+        highlight_id: str,
+        note: str | None,
+    ) -> dict[str, Any]:
+        clean_note = note.strip() if isinstance(note, str) and note.strip() else None
 
-            all_rows: list[Any] = []
-            for sid_chunk in chunked(resolved_ids):
-                placeholders = ",".join("?" for _ in sid_chunk)
-                chunk_rows = conn.execute(
-                    f"""
-                    SELECT
-                        h.id, h.source_id, s.title AS source_title,
-                        h.transcript_id, h.segment_id,
-                        h.start_ms, h.end_ms, h.quote, h.note,
-                        h.review_status, h.review_count, h.last_reviewed_at, h.next_review_at,
-                        h.created_at
-                    FROM transcript_highlights h
-                    JOIN sources s ON s.id = h.source_id
-                    WHERE s.deleted_at IS NULL
-                      AND h.review_status = 'active'
-                      AND (h.next_review_at IS NULL OR h.next_review_at <= ?)
-                      AND h.source_id IN ({placeholders})
-                    """,
-                    [now_iso, *sid_chunk],
-                ).fetchall()
-                all_rows.extend(chunk_rows)
-            all_rows.sort(
-                key=lambda r: (
-                    0 if r["last_reviewed_at"] is None else 1,
-                    str(r["next_review_at"] or r["created_at"]),
-                    str(r["created_at"]),
-                    str(r["id"]),
+        with self.db.write_transaction() as conn:
+            row = conn.execute(
+                """
+                SELECT h.id, h.source_id, h.quote
+                FROM transcript_highlights h
+                JOIN sources s ON s.id = h.source_id
+                WHERE h.id = ? AND s.deleted_at IS NULL
+                """,
+                (highlight_id,),
+            ).fetchone()
+            if row is None:
+                raise DestiladorError(
+                    ErrorCode.NOT_FOUND,
+                    "Destaque não encontrado.",
+                    status_code=404,
                 )
+
+            conn.execute(
+                """
+                UPDATE transcript_highlights
+                SET note = ?
+                WHERE id = ?
+                """,
+                (clean_note, highlight_id),
             )
-            return [self._row_to_dict(row) for row in all_rows[:capped_limit]]
+
+            resolved_quote = str(row["quote"])
+            source_id = str(row["source_id"])
+            fts_body = f"{resolved_quote}\n{clean_note}" if clean_note else resolved_quote
+            conn.execute(
+                "DELETE FROM search_fts WHERE entity_type = 'highlight' AND entity_id = ?",
+                (highlight_id,),
+            )
+            conn.execute(
+                """
+                INSERT INTO search_fts (entity_type, entity_id, source_id, title, body)
+                VALUES ('highlight', ?, ?, ?, ?)
+                """,
+                (highlight_id, source_id, resolved_quote, fts_body),
+            )
+
+            updated = conn.execute(
+                """
+                SELECT
+                    h.id, h.source_id, s.title AS source_title,
+                    h.transcript_id, h.segment_id,
+                    h.start_ms, h.end_ms, h.quote, h.note,
+                    h.review_status, h.review_count, h.last_reviewed_at, h.next_review_at,
+                    h.created_at
+                FROM transcript_highlights h
+                JOIN sources s ON s.id = h.source_id
+                WHERE h.id = ?
+                """,
+                (highlight_id,),
+            ).fetchone()
+            assert updated is not None
+            return self._row_to_dict(updated)
 
     def record_highlight_review(
         self,

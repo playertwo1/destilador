@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import os
+import sqlite3
 import sys
 import threading
 from pathlib import Path
@@ -342,28 +343,98 @@ def _build_ingesting_handler(db: Database, data_dir: Path) -> StageHandler:
 
                         ep_title = str(ep.get("title") or "").strip() or f"Episódio {ep_idx + 1}"
                         ep_duration = ep.get("duration_ms")
-                        with db.connect() as conn:
-                            if ep_guid is not None:
-                                dup_row = conn.execute(
-                                    """
-                                    SELECT id FROM sources
-                                    WHERE deleted_at IS NULL
-                                      AND (canonical_url = ? OR external_id = ?)
-                                    LIMIT 1
-                                    """,
-                                    (ep_url, ep_guid),
-                                ).fetchone()
-                            else:
-                                dup_row = conn.execute(
-                                    """
-                                    SELECT id FROM sources
-                                    WHERE deleted_at IS NULL AND canonical_url = ?
-                                    LIMIT 1
-                                    """,
-                                    (ep_url,),
-                                ).fetchone()
+                        skip_episode = False
+                        ep_source_id: str | None = None
+                        try:
+                            with db.write_transaction() as conn:
+                                if ep_guid is not None:
+                                    dup_row = conn.execute(
+                                        """
+                                        SELECT id FROM sources
+                                        WHERE deleted_at IS NULL
+                                          AND (canonical_url = ? OR external_id = ?)
+                                        LIMIT 1
+                                        """,
+                                        (ep_url, ep_guid),
+                                    ).fetchone()
+                                else:
+                                    dup_row = conn.execute(
+                                        """
+                                        SELECT id FROM sources
+                                        WHERE deleted_at IS NULL AND canonical_url = ?
+                                        LIMIT 1
+                                        """,
+                                        (ep_url,),
+                                    ).fetchone()
 
-                            if dup_row is not None:
+                                if dup_row is not None:
+                                    dup_source_id = str(dup_row["id"])
+                                    existing_jobs = conn.execute(
+                                        "SELECT id, idempotency_key FROM jobs WHERE source_id = ?",
+                                        (dup_source_id,),
+                                    ).fetchall()
+                                    if existing_jobs and not any(
+                                        str(j["idempotency_key"]) == child_key
+                                        for j in existing_jobs
+                                    ):
+                                        skip_episode = True
+                                    else:
+                                        ep_source_id = dup_source_id
+                                else:
+                                    ep_source_id = new_uuid()
+                                    ep_created_at = utc_now_iso()
+                                    conn.execute(
+                                        """
+                                        INSERT INTO sources (
+                                            id, kind, canonical_url, external_id, title,
+                                            duration_ms, language, permission_basis,
+                                            created_at, deleted_at
+                                        )
+                                        VALUES (?, 'url', ?, ?, ?, ?, ?, ?, ?, NULL)
+                                        """,
+                                        (
+                                            ep_source_id,
+                                            ep_url,
+                                            ep_guid,
+                                            ep_title,
+                                            ep_duration if isinstance(ep_duration, int) else None,
+                                            language,
+                                            permission_basis,
+                                            ep_created_at,
+                                        ),
+                                    )
+                                    conn.execute(
+                                        """
+                                        INSERT INTO search_fts (
+                                            entity_type, entity_id, source_id, title, body
+                                        )
+                                        VALUES ('source', ?, ?, ?, '')
+                                        """,
+                                        (ep_source_id, ep_source_id, ep_title),
+                                    )
+                        except sqlite3.IntegrityError:
+                            with db.connect() as conn:
+                                if ep_guid is not None:
+                                    dup_row = conn.execute(
+                                        """
+                                        SELECT id FROM sources
+                                        WHERE deleted_at IS NULL
+                                          AND (canonical_url = ? OR external_id = ?)
+                                        LIMIT 1
+                                        """,
+                                        (ep_url, ep_guid),
+                                    ).fetchone()
+                                else:
+                                    dup_row = conn.execute(
+                                        """
+                                        SELECT id FROM sources
+                                        WHERE deleted_at IS NULL AND canonical_url = ?
+                                        LIMIT 1
+                                        """,
+                                        (ep_url,),
+                                    ).fetchone()
+                                if dup_row is None:
+                                    raise
                                 dup_source_id = str(dup_row["id"])
                                 existing_jobs = conn.execute(
                                     "SELECT id, idempotency_key FROM jobs WHERE source_id = ?",
@@ -372,39 +443,12 @@ def _build_ingesting_handler(db: Database, data_dir: Path) -> StageHandler:
                                 if existing_jobs and not any(
                                     str(j["idempotency_key"]) == child_key for j in existing_jobs
                                 ):
-                                    continue
-                                ep_source_id = dup_source_id
-                            else:
-                                ep_source_id = new_uuid()
-                                ep_created_at = utc_now_iso()
-                                conn.execute(
-                                    """
-                                    INSERT INTO sources (
-                                        id, kind, canonical_url, external_id, title, duration_ms,
-                                        language, permission_basis, created_at, deleted_at
-                                    )
-                                    VALUES (?, 'url', ?, ?, ?, ?, ?, ?, ?, NULL)
-                                    """,
-                                    (
-                                        ep_source_id,
-                                        ep_url,
-                                        ep_guid,
-                                        ep_title,
-                                        ep_duration if isinstance(ep_duration, int) else None,
-                                        language,
-                                        permission_basis,
-                                        ep_created_at,
-                                    ),
-                                )
-                                conn.execute(
-                                    """
-                                    INSERT INTO search_fts (
-                                        entity_type, entity_id, source_id, title, body
-                                    )
-                                    VALUES ('source', ?, ?, ?, '')
-                                    """,
-                                    (ep_source_id, ep_source_id, ep_title),
-                                )
+                                    skip_episode = True
+                                else:
+                                    ep_source_id = dup_source_id
+
+                        if skip_episode or ep_source_id is None:
+                            continue
                         expanded_episode_source_ids.append(ep_source_id)
                         ep_job, _ = job_repo.enqueue_job(
                             source_id=ep_source_id,

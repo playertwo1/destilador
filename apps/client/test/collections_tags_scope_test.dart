@@ -5,7 +5,9 @@ import 'package:destilador_client/core/api_client.dart';
 import 'package:destilador_client/core/api_client_pr08.dart';
 import 'package:destilador_client/core/models.dart';
 import 'package:destilador_client/core/models_pr08.dart';
+import 'package:destilador_client/core/taxonomy_loader.dart';
 import 'package:destilador_client/core/theme.dart';
+import 'package:destilador_client/shared/filter_chip_dropdown.dart';
 import 'package:destilador_client/features/library/library_screen.dart';
 import 'package:destilador_client/features/qa/qa_screen.dart';
 import 'package:destilador_client/features/search/search_screen.dart';
@@ -381,6 +383,10 @@ class _FakeScopedReadingApi implements DestiladorReadingApi {
   }) => throw UnimplementedError();
 
   @override
+  Future<HighlightItem> updateHighlight(String highlightId, {String? note}) =>
+      throw UnimplementedError();
+
+  @override
   Future<void> deleteHighlight(String highlightId) async {}
 
   @override
@@ -388,6 +394,7 @@ class _FakeScopedReadingApi implements DestiladorReadingApi {
     String? sourceId,
     String? collectionId,
     List<String>? tagIds,
+    String? reviewStatus,
     int limit = 50,
     int offset = 0,
   }) async => HighlightListPage(
@@ -797,6 +804,33 @@ void main() {
             'search_mode': 'lexical',
           }),
         );
+      } else if (req.method == 'PATCH' &&
+          req.uri.path == '/v1/highlights/hl-1') {
+        req.response.write(
+          jsonEncode(<String, dynamic>{
+            'id': 'hl-1',
+            'source_id': 's1',
+            'transcript_id': 'tr-1',
+            'segment_id': 'seg-1',
+            'start_ms': 0,
+            'end_ms': 5000,
+            'formatted_range': '00:00–00:05',
+            'quote': 'Trecho',
+            'note': 'Nota via PATCH',
+            'review_status': 'reviewed',
+            'review_count': 2,
+            'created_at': '2026-12-28T10:00:00Z',
+          }),
+        );
+      } else if (req.uri.path == '/v1/highlights') {
+        req.response.write(
+          jsonEncode(<String, dynamic>{
+            'items': <dynamic>[],
+            'total': 0,
+            'limit': 50,
+            'offset': 0,
+          }),
+        );
       } else {
         req.response.write(jsonEncode(<String, dynamic>{'ok': true}));
       }
@@ -845,6 +879,37 @@ void main() {
       ),
       isTrue,
     );
+    await reading.listAllHighlights(
+      collectionId: 'c1',
+      tagIds: const <String>['t1', 't2'],
+      reviewStatus: 'pending',
+    );
+    final patched = await reading.updateHighlight(
+      'hl-1',
+      note: 'Nota via PATCH',
+    );
+    expect(patched.note, 'Nota via PATCH');
+    expect(patched.reviewCount, 2);
+
+    expect(
+      capturedRequests.any(
+        (r) =>
+            r.contains('GET /v1/highlights?') &&
+            r.contains('collection_id=c1') &&
+            r.contains('tag_ids=t1') &&
+            r.contains('tag_ids=t2') &&
+            r.contains('review_status=pending'),
+      ),
+      isTrue,
+    );
+    expect(
+      capturedRequests.any(
+        (r) =>
+            r.contains('PATCH /v1/highlights/hl-1') &&
+            r.contains('"note":"Nota via PATCH"'),
+      ),
+      isTrue,
+    );
     expect(
       capturedRequests.any(
         (r) =>
@@ -855,4 +920,35 @@ void main() {
       isTrue,
     );
   });
+
+  testWidgets(
+    'FilterChipDropdown enforces >=48dp touch target and loadCollectionsAndTags returns null for null client',
+    (tester) async {
+      final result = await loadCollectionsAndTags(null);
+      expect(result, isNull);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildDestiladorTheme(),
+          home: Scaffold(
+            body: FilterChipDropdown(
+              key: const Key('test_filter_chip_dropdown'),
+              label: 'Coleção',
+              selected: false,
+              items: const <PopupMenuEntry<String>>[
+                PopupMenuItem<String>(value: 'c1', child: Text('Col 1')),
+              ],
+              onSelected: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final size = tester.getSize(
+        find.byKey(const Key('test_filter_chip_dropdown')),
+      );
+      expect(size.width, greaterThanOrEqualTo(48));
+      expect(size.height, greaterThanOrEqualTo(48));
+    },
+  );
 }

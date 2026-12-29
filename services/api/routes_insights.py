@@ -13,6 +13,32 @@ from packages.storage.db import Database, chunked
 
 RELEVANCE_WINDOW_MS = 60_000
 
+_INSIGHT_SELECT_SQL = """
+    SELECT
+        i.id,
+        i.run_id,
+        i.title,
+        i.claim,
+        i.kind,
+        i.support_kind,
+        i.relevance,
+        i.action_json,
+        i.status,
+        i.created_at,
+        r.source_id,
+        r.transcript_id,
+        r.lens_id,
+        r.lens_version,
+        r.provider,
+        r.model,
+        r.prompt_hash,
+        l.key AS lens_key,
+        l.title AS lens_title
+    FROM insights i
+    JOIN runs r ON r.id = i.run_id
+    JOIN lenses l ON l.id = r.lens_id
+"""
+
 
 def _parse_action_json(raw_json: str | None) -> Any:
     if not raw_json:
@@ -41,6 +67,78 @@ def _build_evidence_item(row: Any) -> dict[str, Any]:
         "formatted_range": format_ms_range(start_ms, end_ms),
         "position": int(row["position"]),
     }
+
+
+def _fetch_evidence_by_insight(
+    conn: Any,
+    insight_ids: list[str],
+) -> dict[str, list[dict[str, Any]]]:
+    evidence_by_insight: dict[str, list[dict[str, Any]]] = {ins_id: [] for ins_id in insight_ids}
+    if not insight_ids:
+        return evidence_by_insight
+
+    for id_chunk in chunked(insight_ids):
+        placeholders = ",".join("?" for _ in id_chunk)
+        ev_rows = conn.execute(
+            f"""
+            SELECT
+                e.insight_id,
+                e.segment_id,
+                e.quote,
+                e.position,
+                s.start_ms,
+                s.end_ms,
+                s.text AS segment_text,
+                s.word_times_json,
+                t.source_id,
+                t.method AS transcript_method
+            FROM evidence e
+            JOIN segments s ON s.id = e.segment_id
+            JOIN transcripts t ON t.id = s.transcript_id
+            WHERE e.insight_id IN ({placeholders})
+            ORDER BY e.position ASC, s.start_ms ASC
+            """,
+            id_chunk,
+        ).fetchall()
+        for ev_row in ev_rows:
+            evidence_by_insight[ev_row["insight_id"]].append(_build_evidence_item(ev_row))
+    return evidence_by_insight
+
+
+def _build_insight_item(
+    row: Any,
+    evidence: list[dict[str, Any]],
+    *,
+    include_prompt_hash: bool = False,
+    notes: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    item: dict[str, Any] = {
+        "id": row["id"],
+        "run_id": row["run_id"],
+        "source_id": row["source_id"],
+        "transcript_id": row["transcript_id"],
+        "lens_id": row["lens_id"],
+        "lens_key": row["lens_key"],
+        "lens_title": row["lens_title"],
+        "lens_version": row["lens_version"],
+        "provider": row["provider"],
+        "model": row["model"],
+        "title": row["title"],
+        "claim": row["claim"],
+        "kind": row["kind"],
+        "type": row["kind"],
+        "support_kind": row["support_kind"],
+        "relevance": int(row["relevance"]),
+        "action": _parse_action_json(row["action_json"]),
+        "status": row["status"],
+        "created_at": row["created_at"],
+        "evidence": evidence,
+    }
+    if include_prompt_hash:
+        item["prompt_hash"] = row["prompt_hash"]
+    if notes is not None:
+        item["notes"] = notes
+    return item
 
 
 def _build_relevance_map(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -126,29 +224,7 @@ def create_insights_router(db: Database, auth_dep: Any) -> APIRouter:
             where_sql = " AND ".join(clauses)
             insight_rows = conn.execute(
                 f"""
-                SELECT
-                    i.id,
-                    i.run_id,
-                    i.title,
-                    i.claim,
-                    i.kind,
-                    i.support_kind,
-                    i.relevance,
-                    i.action_json,
-                    i.status,
-                    i.created_at,
-                    r.source_id,
-                    r.transcript_id,
-                    r.lens_id,
-                    r.lens_version,
-                    r.provider,
-                    r.model,
-                    r.prompt_hash,
-                    l.key AS lens_key,
-                    l.title AS lens_title
-                FROM insights i
-                JOIN runs r ON r.id = i.run_id
-                JOIN lenses l ON l.id = r.lens_id
+                {_INSIGHT_SELECT_SQL}
                 WHERE {where_sql}
                 ORDER BY i.relevance DESC, i.created_at ASC
                 """,
@@ -156,67 +232,11 @@ def create_insights_router(db: Database, auth_dep: Any) -> APIRouter:
             ).fetchall()
 
             insight_ids = [row["id"] for row in insight_rows]
-            evidence_by_insight: dict[str, list[dict[str, Any]]] = {
-                ins_id: [] for ins_id in insight_ids
-            }
+            evidence_by_insight = _fetch_evidence_by_insight(conn, insight_ids)
 
-            if insight_ids:
-                for id_chunk in chunked(insight_ids):
-                    placeholders = ",".join("?" for _ in id_chunk)
-                    ev_rows = conn.execute(
-                        f"""
-                        SELECT
-                            e.insight_id,
-                            e.segment_id,
-                            e.quote,
-                            e.position,
-                            s.start_ms,
-                            s.end_ms,
-                            s.text AS segment_text,
-                            s.word_times_json,
-                            t.source_id,
-                            t.method AS transcript_method
-                        FROM evidence e
-                        JOIN segments s ON s.id = e.segment_id
-                        JOIN transcripts t ON t.id = s.transcript_id
-                        WHERE e.insight_id IN ({placeholders})
-                        ORDER BY e.position ASC, s.start_ms ASC
-                        """,
-                        id_chunk,
-                    ).fetchall()
-                    for ev_row in ev_rows:
-                        evidence_by_insight[ev_row["insight_id"]].append(
-                            _build_evidence_item(ev_row)
-                        )
-
-        items: list[dict[str, Any]] = []
-        for row in insight_rows:
-            ins_id = row["id"]
-            items.append(
-                {
-                    "id": ins_id,
-                    "run_id": row["run_id"],
-                    "source_id": row["source_id"],
-                    "transcript_id": row["transcript_id"],
-                    "lens_id": row["lens_id"],
-                    "lens_key": row["lens_key"],
-                    "lens_title": row["lens_title"],
-                    "lens_version": row["lens_version"],
-                    "provider": row["provider"],
-                    "model": row["model"],
-                    "title": row["title"],
-                    "claim": row["claim"],
-                    "kind": row["kind"],
-                    "type": row["kind"],
-                    "support_kind": row["support_kind"],
-                    "relevance": int(row["relevance"]),
-                    "action": _parse_action_json(row["action_json"]),
-                    "status": row["status"],
-                    "created_at": row["created_at"],
-                    "evidence": evidence_by_insight.get(ins_id, []),
-                }
-            )
-
+        items = [
+            _build_insight_item(row, evidence_by_insight.get(row["id"], [])) for row in insight_rows
+        ]
         relevance_map = _build_relevance_map(items)
         return {
             "source_id": source_id,
@@ -228,31 +248,9 @@ def create_insights_router(db: Database, auth_dep: Any) -> APIRouter:
     def get_insight_detail(insight_id: str) -> dict[str, Any]:
         with db.connect() as conn:
             row = conn.execute(
-                """
-                SELECT
-                    i.id,
-                    i.run_id,
-                    i.title,
-                    i.claim,
-                    i.kind,
-                    i.support_kind,
-                    i.relevance,
-                    i.action_json,
-                    i.status,
-                    i.created_at,
-                    r.source_id,
-                    r.transcript_id,
-                    r.lens_id,
-                    r.lens_version,
-                    r.provider,
-                    r.model,
-                    r.prompt_hash,
-                    l.key AS lens_key,
-                    l.title AS lens_title
-                FROM insights i
-                JOIN runs r ON r.id = i.run_id
+                f"""
+                {_INSIGHT_SELECT_SQL}
                 JOIN sources s ON s.id = r.source_id
-                JOIN lenses l ON l.id = r.lens_id
                 WHERE i.id = ? AND s.deleted_at IS NULL
                 """,
                 (insight_id,),
@@ -264,27 +262,7 @@ def create_insights_router(db: Database, auth_dep: Any) -> APIRouter:
                     status_code=404,
                 )
 
-            ev_rows = conn.execute(
-                """
-                SELECT
-                    e.insight_id,
-                    e.segment_id,
-                    e.quote,
-                    e.position,
-                    s.start_ms,
-                    s.end_ms,
-                    s.text AS segment_text,
-                    s.word_times_json,
-                    t.source_id,
-                    t.method AS transcript_method
-                FROM evidence e
-                JOIN segments s ON s.id = e.segment_id
-                JOIN transcripts t ON t.id = s.transcript_id
-                WHERE e.insight_id = ?
-                ORDER BY e.position ASC, s.start_ms ASC
-                """,
-                (insight_id,),
-            ).fetchall()
+            evidence_by_insight = _fetch_evidence_by_insight(conn, [insight_id])
 
             note_rows = conn.execute(
                 """
@@ -296,29 +274,11 @@ def create_insights_router(db: Database, auth_dep: Any) -> APIRouter:
                 (insight_id,),
             ).fetchall()
 
-        return {
-            "id": row["id"],
-            "run_id": row["run_id"],
-            "source_id": row["source_id"],
-            "transcript_id": row["transcript_id"],
-            "lens_id": row["lens_id"],
-            "lens_key": row["lens_key"],
-            "lens_title": row["lens_title"],
-            "lens_version": row["lens_version"],
-            "provider": row["provider"],
-            "model": row["model"],
-            "prompt_hash": row["prompt_hash"],
-            "title": row["title"],
-            "claim": row["claim"],
-            "kind": row["kind"],
-            "type": row["kind"],
-            "support_kind": row["support_kind"],
-            "relevance": int(row["relevance"]),
-            "action": _parse_action_json(row["action_json"]),
-            "status": row["status"],
-            "created_at": row["created_at"],
-            "evidence": [_build_evidence_item(ev_row) for ev_row in ev_rows],
-            "notes": [dict(n) for n in note_rows],
-        }
+        return _build_insight_item(
+            row,
+            evidence_by_insight.get(insight_id, []),
+            include_prompt_hash=True,
+            notes=[dict(n) for n in note_rows],
+        )
 
     return router

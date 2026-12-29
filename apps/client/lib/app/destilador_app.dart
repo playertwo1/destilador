@@ -84,21 +84,61 @@ class DestiladorApp extends StatefulWidget {
 
 class _DestiladorAppState extends State<DestiladorApp> {
   late ThemeMode _themeMode;
-  late final DestiladorApiClient _resolvedClient;
-  late final DestiladorReadingApi _resolvedReading;
-  late final ClientStateStore _resolvedStateStore;
+  late DestiladorApiClient _resolvedClient;
+  late DestiladorReadingApi _resolvedReading;
+  late ClientStateStore _resolvedStateStore;
+  HttpDestiladorApiClient? _ownedClient;
+  HttpDestiladorApiClient? _ownedFallbackClient;
 
   @override
   void initState() {
     super.initState();
     _themeMode = widget.initialThemeMode;
-    _resolvedClient = widget.apiClient ?? HttpDestiladorApiClient();
-    _resolvedReading =
-        widget.readingApi ??
-        (_resolvedClient is HttpDestiladorApiClient
-            ? HttpDestiladorReadingApi(_resolvedClient)
-            : HttpDestiladorReadingApi(HttpDestiladorApiClient()));
+    _initDependencies();
+  }
+
+  void _initDependencies() {
+    if (widget.apiClient != null) {
+      _resolvedClient = widget.apiClient!;
+    } else {
+      _ownedClient = HttpDestiladorApiClient();
+      _resolvedClient = _ownedClient!;
+    }
+    if (widget.readingApi != null) {
+      _resolvedReading = widget.readingApi!;
+    } else if (_resolvedClient is HttpDestiladorApiClient) {
+      _resolvedReading = HttpDestiladorReadingApi(
+        _resolvedClient as HttpDestiladorApiClient,
+      );
+    } else {
+      _ownedFallbackClient = HttpDestiladorApiClient();
+      _resolvedReading = HttpDestiladorReadingApi(_ownedFallbackClient!);
+    }
     _resolvedStateStore = widget.stateStore ?? FileClientStateStore();
+  }
+
+  void _disposeOwnedClients() {
+    _ownedClient?.close();
+    _ownedClient = null;
+    _ownedFallbackClient?.close();
+    _ownedFallbackClient = null;
+  }
+
+  @override
+  void didUpdateWidget(covariant DestiladorApp oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.apiClient != widget.apiClient ||
+        oldWidget.readingApi != widget.readingApi ||
+        oldWidget.stateStore != widget.stateStore) {
+      _disposeOwnedClients();
+      _initDependencies();
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposeOwnedClients();
+    super.dispose();
   }
 
   void _cycleThemeMode() {
@@ -208,10 +248,14 @@ class _DestiladorShellState extends State<DestiladorShell> {
       GlobalKey<ScaffoldState>();
   final FocusNode _searchFocusNode = FocusNode(debugLabel: 'shell_search');
 
-  late final DestiladorReadingApi _readingApi;
+  late DestiladorReadingApi _readingApi;
+  HttpDestiladorApiClient? _ownedFallbackReadingClient;
 
   @override
   void dispose() {
+    _shareChannel.setMethodCallHandler(null);
+    _ownedFallbackReadingClient?.close();
+    _ownedFallbackReadingClient = null;
     _searchFocusNode.dispose();
     super.dispose();
   }
@@ -219,15 +263,33 @@ class _DestiladorShellState extends State<DestiladorShell> {
   @override
   void initState() {
     super.initState();
-    _readingApi =
-        widget.readingApi ??
-        (widget.apiClient is HttpDestiladorApiClient
-            ? HttpDestiladorReadingApi(
-                widget.apiClient as HttpDestiladorApiClient,
-              )
-            : HttpDestiladorReadingApi(HttpDestiladorApiClient()));
+    _resolveReadingApi();
     _bootstrapSession();
     unawaited(_initAndroidShareBridge());
+  }
+
+  void _resolveReadingApi() {
+    _ownedFallbackReadingClient?.close();
+    _ownedFallbackReadingClient = null;
+    if (widget.readingApi != null) {
+      _readingApi = widget.readingApi!;
+    } else if (widget.apiClient is HttpDestiladorApiClient) {
+      _readingApi = HttpDestiladorReadingApi(
+        widget.apiClient as HttpDestiladorApiClient,
+      );
+    } else {
+      _ownedFallbackReadingClient = HttpDestiladorApiClient();
+      _readingApi = HttpDestiladorReadingApi(_ownedFallbackReadingClient!);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant DestiladorShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.readingApi != widget.readingApi ||
+        oldWidget.apiClient != widget.apiClient) {
+      _resolveReadingApi();
+    }
   }
 
   Future<void> _initAndroidShareBridge() async {

@@ -4,8 +4,10 @@ import '../../core/api_client.dart';
 import '../../core/api_client_pr08.dart';
 import '../../core/models.dart';
 import '../../core/models_pr08.dart';
+import '../../core/taxonomy_loader.dart';
 import '../../core/theme.dart';
 import '../../shared/destructive_confirm_dialog.dart';
+import '../../shared/filter_chip_dropdown.dart';
 import '../../shared/inline_error_banner.dart';
 
 enum _LibraryViewMode { sources, highlights }
@@ -97,9 +99,20 @@ class _LibraryScreenState extends State<LibraryScreen> {
     await Future.wait(<Future<void>>[
       _loadLenses(),
       _loadGroups(),
-      _loadSources(),
+      if (_viewMode == _LibraryViewMode.highlights && widget.readingApi != null)
+        _loadHighlights()
+      else
+        _loadSources(),
       _verifyActiveJob(),
     ]);
+  }
+
+  Future<void> _refreshActiveView() async {
+    if (_viewMode == _LibraryViewMode.highlights && widget.readingApi != null) {
+      await _loadHighlights();
+    } else {
+      await _loadSources();
+    }
   }
 
   DestiladorCollectionsApi? get _collectionsApi =>
@@ -108,31 +121,20 @@ class _LibraryScreenState extends State<LibraryScreen> {
       : null;
 
   Future<void> _loadGroups() async {
-    final groupsApi = _collectionsApi;
-    if (groupsApi == null) return;
     if (mounted && _groupsError != null) {
       setState(() => _groupsError = null);
     }
-    try {
-      final results = await Future.wait<Object>(<Future<Object>>[
-        groupsApi.listCollections(),
-        groupsApi.listTags(),
-      ]);
-      if (!mounted) return;
-      setState(() {
-        _collections = results[0] as List<CollectionItem>;
-        _tags = results[1] as List<TagItem>;
-        _groupsError = null;
-      });
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      setState(() => _groupsError = e.message);
-    } catch (e) {
-      if (!mounted) return;
-      setState(
-        () => _groupsError = 'Não foi possível carregar coleções e tags: $e',
-      );
+    final loaded = await loadCollectionsAndTags(widget.apiClient);
+    if (loaded == null || !mounted) return;
+    if (loaded.error != null) {
+      setState(() => _groupsError = loaded.error);
+      return;
     }
+    setState(() {
+      _collections = loaded.collections;
+      _tags = loaded.tags;
+      _groupsError = null;
+    });
   }
 
   Future<void> _verifyActiveJob() async {
@@ -374,7 +376,51 @@ class _LibraryScreenState extends State<LibraryScreen> {
     }
   }
 
-  Future<void> _loadHighlights() async {
+  String? _resolveSelectedTagId() {
+    if (_selectedTag.isEmpty) return null;
+    for (final t in _tags) {
+      if (t.name.toLowerCase() == _selectedTag.toLowerCase() ||
+          t.id == _selectedTag) {
+        return t.id;
+      }
+    }
+    return _selectedTag;
+  }
+
+  bool get _hasActiveHighlightFilters =>
+      _selectedCollectionId.isNotEmpty ||
+      _selectedTag.isNotEmpty ||
+      _highlightReviewFilter.isNotEmpty;
+
+  void _clearHighlightFilters() {
+    setState(() {
+      _selectedCollectionId = '';
+      _selectedTag = '';
+      _highlightReviewFilter = '';
+    });
+    _loadHighlights();
+  }
+
+  String _highlightCollectionLabel() {
+    if (_selectedCollectionId.isEmpty) return 'Coleção';
+    for (final c in _collections) {
+      if (c.id == _selectedCollectionId) return 'Coleção: ${c.name}';
+    }
+    return 'Coleção: selecionada';
+  }
+
+  String _highlightTagLabel() {
+    if (_selectedTag.isEmpty) return 'Tag';
+    for (final t in _tags) {
+      if (t.id == _selectedTag ||
+          t.name.toLowerCase() == _selectedTag.toLowerCase()) {
+        return 'Tag: #${t.name}';
+      }
+    }
+    return 'Tag: #$_selectedTag';
+  }
+
+  Future<void> _loadHighlightsList() async {
     final readingApi = widget.readingApi;
     if (readingApi == null) return;
     if (mounted) {
@@ -384,34 +430,17 @@ class _LibraryScreenState extends State<LibraryScreen> {
       });
     }
     try {
-      String? selectedTagId;
-      if (_selectedTag.isNotEmpty) {
-        for (final t in _tags) {
-          if (t.name.toLowerCase() == _selectedTag.toLowerCase() ||
-              t.id == _selectedTag) {
-            selectedTagId = t.id;
-            break;
-          }
-        }
-      }
-      final results = await Future.wait<Object>(<Future<Object>>[
-        readingApi.listAllHighlights(
-          collectionId: _selectedCollectionId.isEmpty
-              ? null
-              : _selectedCollectionId,
-          tagIds: selectedTagId == null ? null : <String>[selectedTagId],
-        ),
-        readingApi.listHighlightReviewQueue(
-          limit: 5,
-          collectionId: _selectedCollectionId.isEmpty
-              ? null
-              : _selectedCollectionId,
-          tagIds: selectedTagId == null ? null : <String>[selectedTagId],
-        ),
-      ]);
+      final selectedTagId = _resolveSelectedTagId();
+      final page = await readingApi.listAllHighlights(
+        collectionId: _selectedCollectionId.isEmpty
+            ? null
+            : _selectedCollectionId,
+        tagIds: selectedTagId == null ? null : <String>[selectedTagId],
+        reviewStatus: _highlightReviewFilter.isEmpty
+            ? null
+            : _highlightReviewFilter,
+      );
       if (!mounted) return;
-      final page = results[0] as HighlightListPage;
-      final queue = results[1] as List<HighlightItem>;
       final filteredItems = _highlightReviewFilter.isEmpty
           ? page.items
           : page.items
@@ -423,7 +452,6 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 .toList(growable: false);
       setState(() {
         _highlights = filteredItems;
-        _reviewQueue = queue;
         _loadingHighlights = false;
         _highlightsError = null;
       });
@@ -442,6 +470,42 @@ class _LibraryScreenState extends State<LibraryScreen> {
     }
   }
 
+  Future<void> _loadReviewQueue() async {
+    final readingApi = widget.readingApi;
+    if (readingApi == null) return;
+    try {
+      final selectedTagId = _resolveSelectedTagId();
+      final queue = await readingApi.listHighlightReviewQueue(
+        limit: 5,
+        collectionId: _selectedCollectionId.isEmpty
+            ? null
+            : _selectedCollectionId,
+        tagIds: selectedTagId == null ? null : <String>[selectedTagId],
+      );
+      if (!mounted) return;
+      setState(() {
+        _reviewQueue = queue;
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _highlightsError ??= e.message;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _highlightsError ??= 'Não foi possível carregar a fila de revisão: $e';
+      });
+    }
+  }
+
+  Future<void> _loadHighlights() async {
+    await Future.wait(<Future<void>>[
+      _loadHighlightsList(),
+      _loadReviewQueue(),
+    ]);
+  }
+
   Future<void> _reviewHighlight(HighlightItem item, String action) async {
     final readingApi = widget.readingApi;
     if (readingApi == null || _reviewingHighlightId != null) return;
@@ -451,9 +515,19 @@ class _LibraryScreenState extends State<LibraryScreen> {
       if (!mounted) return;
       setState(() {
         _reviewQueue = _reviewQueue.where((h) => h.id != item.id).toList();
-        _highlights = _highlights
-            .map((h) => h.id == item.id ? updated : h)
-            .toList(growable: false);
+        final matchesFilter =
+            _highlightReviewFilter.isEmpty ||
+            updated.reviewStatus.toLowerCase() ==
+                _highlightReviewFilter.toLowerCase();
+        if (matchesFilter) {
+          _highlights = _highlights
+              .map((h) => h.id == item.id ? updated : h)
+              .toList(growable: false);
+        } else {
+          _highlights = _highlights
+              .where((h) => h.id != item.id)
+              .toList(growable: false);
+        }
         _reviewingHighlightId = null;
       });
     } on ApiException catch (e) {
@@ -546,210 +620,261 @@ class _LibraryScreenState extends State<LibraryScreen> {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    final showingHighlights =
+        _viewMode == _LibraryViewMode.highlights && widget.readingApi != null;
 
     return RefreshIndicator(
-      onRefresh: _loadSources,
+      onRefresh: _refreshActiveView,
       color: DestiladorColors.action,
       backgroundColor: DestiladorColors.surface,
-      child: ListView(
-        padding: const EdgeInsets.all(DestiladorTokens.space4),
-        children: [
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: DestiladorTokens.space3,
-            runSpacing: DestiladorTokens.space2,
-            children: [
-              Text('Biblioteca', style: textTheme.headlineMedium),
-              Wrap(
-                spacing: DestiladorTokens.space2,
-                runSpacing: DestiladorTokens.space2,
+      child: CustomScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: [
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(
+              DestiladorTokens.space4,
+              DestiladorTokens.space4,
+              DestiladorTokens.space4,
+              0,
+            ),
+            sliver: SliverToBoxAdapter(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (_collectionsApi != null)
-                    OutlinedButton.icon(
-                      key: const Key('library_manage_groups_button'),
-                      onPressed: _openManageGroupsDialog,
-                      icon: const Icon(Icons.folder_outlined, size: 18),
-                      label: const Text('Gerenciar coleções e tags'),
-                    ),
-                  FilledButton.icon(
-                    key: const Key('library_new_content_button'),
-                    onPressed: widget.onNewContent,
-                    icon: const Icon(Icons.add),
-                    label: const Text('Novo conteúdo'),
+                  Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: DestiladorTokens.space3,
+                    runSpacing: DestiladorTokens.space2,
+                    children: [
+                      Text('Biblioteca', style: textTheme.headlineMedium),
+                      Wrap(
+                        spacing: DestiladorTokens.space2,
+                        runSpacing: DestiladorTokens.space2,
+                        children: [
+                          if (_collectionsApi != null)
+                            OutlinedButton.icon(
+                              key: const Key('library_manage_groups_button'),
+                              onPressed: _openManageGroupsDialog,
+                              icon: const Icon(Icons.folder_outlined, size: 18),
+                              label: const Text('Gerenciar coleções e tags'),
+                            ),
+                          FilledButton.icon(
+                            key: const Key('library_new_content_button'),
+                            onPressed: widget.onNewContent,
+                            icon: const Icon(Icons.add),
+                            label: const Text('Novo conteúdo'),
+                          ),
+                        ],
+                      ),
+                    ],
                   ),
+                  if (widget.readingApi != null) ...[
+                    const SizedBox(height: DestiladorTokens.space3),
+                    SegmentedButton<_LibraryViewMode>(
+                      key: const Key('library_view_mode_toggle'),
+                      segments: const <ButtonSegment<_LibraryViewMode>>[
+                        ButtonSegment<_LibraryViewMode>(
+                          value: _LibraryViewMode.sources,
+                          icon: Icon(Icons.library_books_outlined),
+                          label: Text('Fontes'),
+                        ),
+                        ButtonSegment<_LibraryViewMode>(
+                          value: _LibraryViewMode.highlights,
+                          icon: Icon(Icons.bookmark_outline),
+                          label: Text('Destaques'),
+                        ),
+                      ],
+                      selected: <_LibraryViewMode>{_viewMode},
+                      onSelectionChanged: (selection) {
+                        final next = selection.first;
+                        setState(() => _viewMode = next);
+                        if (next == _LibraryViewMode.highlights) {
+                          _loadHighlights();
+                        } else {
+                          _loadSources();
+                        }
+                      },
+                    ),
+                  ],
+                  const SizedBox(height: DestiladorTokens.space4),
+                  if (_activeJobVisible &&
+                      widget.activeJobId != null &&
+                      widget.activeJobId!.isNotEmpty &&
+                      widget.onOpenActiveJob != null) ...[
+                    _ActiveJobBanner(
+                      sourceTitle:
+                          widget.activeJobTitle ?? _resolvedActiveJobTitle,
+                      onOpen: () =>
+                          widget.onOpenActiveJob!(widget.activeJobId!),
+                    ),
+                    const SizedBox(height: DestiladorTokens.space3),
+                  ],
                 ],
               ),
-            ],
+            ),
           ),
-          if (widget.readingApi != null) ...[
-            const SizedBox(height: DestiladorTokens.space3),
-            SegmentedButton<_LibraryViewMode>(
-              key: const Key('library_view_mode_toggle'),
-              segments: const <ButtonSegment<_LibraryViewMode>>[
-                ButtonSegment<_LibraryViewMode>(
-                  value: _LibraryViewMode.sources,
-                  icon: Icon(Icons.library_books_outlined),
-                  label: Text('Fontes'),
-                ),
-                ButtonSegment<_LibraryViewMode>(
-                  value: _LibraryViewMode.highlights,
-                  icon: Icon(Icons.bookmark_outline),
-                  label: Text('Destaques'),
-                ),
-              ],
-              selected: <_LibraryViewMode>{_viewMode},
-              onSelectionChanged: (selection) {
-                final next = selection.first;
-                setState(() => _viewMode = next);
-                if (next == _LibraryViewMode.highlights) {
-                  _loadHighlights();
-                }
-              },
-            ),
-          ],
-          const SizedBox(height: DestiladorTokens.space4),
-
-          if (_activeJobVisible &&
-              widget.activeJobId != null &&
-              widget.activeJobId!.isNotEmpty &&
-              widget.onOpenActiveJob != null) ...[
-            _ActiveJobBanner(
-              sourceTitle: widget.activeJobTitle ?? _resolvedActiveJobTitle,
-              onOpen: () => widget.onOpenActiveJob!(widget.activeJobId!),
-            ),
-            const SizedBox(height: DestiladorTokens.space3),
-          ],
-
-          if (_viewMode == _LibraryViewMode.highlights &&
-              widget.readingApi != null) ...[
-            ..._buildHighlightsSection(context, textTheme),
-          ] else ...[
-            if (_connectionError != null) ...[
-              _ConnectionBanner(
-                message: _connectionError!,
-                isUnauthorized: _isUnauthorized,
-                onRetry: _loadSources,
-                onConnectOrPair: widget.onConnectOrPair,
-              ),
-              const SizedBox(height: DestiladorTokens.space3),
-            ],
-            if (_connectionError == null && _groupsError != null) ...[
-              InlineErrorBanner(
-                key: const Key('library_groups_error_banner'),
-                message: _groupsError!,
-                onRetry: _loadGroups,
-                retryButtonKey: const Key('library_groups_retry_button'),
-              ),
-              const SizedBox(height: DestiladorTokens.space3),
-            ],
-            if (_connectionError == null && _lensesError != null) ...[
-              InlineErrorBanner(
-                key: const Key('library_lenses_error_banner'),
-                message: _lensesError!,
-                onRetry: _loadLenses,
-                retryButtonKey: const Key('library_lenses_retry_button'),
-              ),
-              const SizedBox(height: DestiladorTokens.space3),
-            ],
-
-            TextField(
-              key: const Key('library_search_field'),
-              controller: _searchController,
-              textInputAction: TextInputAction.search,
-              onSubmitted: (_) => _loadSources(),
-              decoration: InputDecoration(
-                hintText: 'Buscar por título ou conteúdo',
-                prefixIcon: const Icon(Icons.search),
-                suffixIcon: IconButton(
-                  tooltip: 'Pesquisar',
-                  onPressed: _loadSources,
-                  icon: const Icon(Icons.arrow_forward),
-                ),
-              ),
-            ),
-            const SizedBox(height: DestiladorTokens.space3),
-
-            _FilterBar(
-              selectedLanguage: _selectedLanguage,
-              selectedStatus: _selectedStatus,
-              selectedLens: _selectedLens,
-              selectedCollectionId: _selectedCollectionId,
-              selectedTag: _selectedTag,
-              lenses: _lenses,
-              collections: _collections,
-              tags: _tags,
-              onLanguageChanged: (val) {
-                setState(() => _selectedLanguage = val);
-                _loadSources();
-              },
-              onStatusChanged: (val) {
-                setState(() => _selectedStatus = val);
-                _loadSources();
-              },
-              onLensChanged: (val) {
-                setState(() => _selectedLens = val);
-                _loadSources();
-              },
-              onCollectionChanged: (val) {
-                setState(() => _selectedCollectionId = val);
-                _loadSources();
-              },
-              onTagChanged: (val) {
-                setState(() => _selectedTag = val);
-                _loadSources();
-              },
-              onClearFilters: _hasActiveFilters ? _clearFilters : null,
-            ),
-            const SizedBox(height: DestiladorTokens.space4),
-
-            if (_loading)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 48),
-                child: Center(
-                  child: CircularProgressIndicator(
-                    color: DestiladorColors.action,
-                  ),
-                ),
-              )
-            else if (_sources.isEmpty && _connectionError == null)
-              _EmptyLibraryState(
-                hasFilters: _hasActiveFilters,
-                onNewContent: widget.onNewContent,
-                onClearFilters: _clearFilters,
-              )
-            else if (_sources.isNotEmpty)
-              ...List<Widget>.generate(_sources.length, (index) {
-                final item = _sources[index];
-                return Padding(
-                  padding: const EdgeInsets.only(
-                    bottom: DestiladorTokens.space3,
-                  ),
-                  child: _SourceTile(
-                    item: item,
-                    statusLabel: _statusLabel(item.status),
-                    statusColor: _statusColor(item.status),
-                    isDeleting: _deletingId == item.id,
-                    isOrganizing: _organizingIds.contains(item.id),
-                    onTap: () => widget.onOpenSource(item),
-                    onOrganize: _collectionsApi != null
-                        ? () => _openOrganizeDialog(item)
-                        : null,
-                    onDelete: () => _confirmAndDelete(item),
-                  ),
-                );
-              }),
-          ],
+          if (showingHighlights)
+            ..._buildHighlightsSlivers(context, textTheme)
+          else
+            ..._buildSourcesSlivers(context, textTheme),
         ],
       ),
     );
   }
 
-  List<Widget> _buildHighlightsSection(
+  List<Widget> _buildSourcesSlivers(BuildContext context, TextTheme textTheme) {
+    return <Widget>[
+      SliverPadding(
+        padding: const EdgeInsets.symmetric(
+          horizontal: DestiladorTokens.space4,
+        ),
+        sliver: SliverToBoxAdapter(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (_connectionError != null) ...[
+                _ConnectionBanner(
+                  message: _connectionError!,
+                  isUnauthorized: _isUnauthorized,
+                  onRetry: _loadSources,
+                  onConnectOrPair: widget.onConnectOrPair,
+                ),
+                const SizedBox(height: DestiladorTokens.space3),
+              ],
+              if (_connectionError == null && _groupsError != null) ...[
+                InlineErrorBanner(
+                  key: const Key('library_groups_error_banner'),
+                  message: _groupsError!,
+                  onRetry: _loadGroups,
+                  retryButtonKey: const Key('library_groups_retry_button'),
+                ),
+                const SizedBox(height: DestiladorTokens.space3),
+              ],
+              if (_connectionError == null && _lensesError != null) ...[
+                InlineErrorBanner(
+                  key: const Key('library_lenses_error_banner'),
+                  message: _lensesError!,
+                  onRetry: _loadLenses,
+                  retryButtonKey: const Key('library_lenses_retry_button'),
+                ),
+                const SizedBox(height: DestiladorTokens.space3),
+              ],
+              TextField(
+                key: const Key('library_search_field'),
+                controller: _searchController,
+                textInputAction: TextInputAction.search,
+                onSubmitted: (_) => _loadSources(),
+                decoration: InputDecoration(
+                  hintText: 'Buscar por título ou conteúdo',
+                  prefixIcon: const Icon(Icons.search),
+                  suffixIcon: IconButton(
+                    tooltip: 'Pesquisar',
+                    onPressed: _loadSources,
+                    icon: const Icon(Icons.arrow_forward),
+                  ),
+                ),
+              ),
+              const SizedBox(height: DestiladorTokens.space3),
+              _FilterBar(
+                selectedLanguage: _selectedLanguage,
+                selectedStatus: _selectedStatus,
+                selectedLens: _selectedLens,
+                selectedCollectionId: _selectedCollectionId,
+                selectedTag: _selectedTag,
+                lenses: _lenses,
+                collections: _collections,
+                tags: _tags,
+                onLanguageChanged: (val) {
+                  setState(() => _selectedLanguage = val);
+                  _loadSources();
+                },
+                onStatusChanged: (val) {
+                  setState(() => _selectedStatus = val);
+                  _loadSources();
+                },
+                onLensChanged: (val) {
+                  setState(() => _selectedLens = val);
+                  _loadSources();
+                },
+                onCollectionChanged: (val) {
+                  setState(() => _selectedCollectionId = val);
+                  _loadSources();
+                },
+                onTagChanged: (val) {
+                  setState(() => _selectedTag = val);
+                  _loadSources();
+                },
+                onClearFilters: _hasActiveFilters ? _clearFilters : null,
+              ),
+              const SizedBox(height: DestiladorTokens.space4),
+            ],
+          ),
+        ),
+      ),
+      if (_loading)
+        const SliverPadding(
+          padding: EdgeInsets.symmetric(vertical: 48),
+          sliver: SliverToBoxAdapter(
+            child: Center(
+              child: CircularProgressIndicator(color: DestiladorColors.action),
+            ),
+          ),
+        )
+      else if (_sources.isEmpty && _connectionError == null)
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(
+            DestiladorTokens.space4,
+            0,
+            DestiladorTokens.space4,
+            DestiladorTokens.space4,
+          ),
+          sliver: SliverToBoxAdapter(
+            child: _EmptyLibraryState(
+              hasFilters: _hasActiveFilters,
+              onNewContent: widget.onNewContent,
+              onClearFilters: _clearFilters,
+            ),
+          ),
+        )
+      else if (_sources.isNotEmpty)
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(
+            DestiladorTokens.space4,
+            0,
+            DestiladorTokens.space4,
+            DestiladorTokens.space4,
+          ),
+          sliver: SliverList.builder(
+            itemCount: _sources.length,
+            itemBuilder: (context, index) {
+              final item = _sources[index];
+              return Padding(
+                padding: const EdgeInsets.only(bottom: DestiladorTokens.space3),
+                child: _SourceTile(
+                  item: item,
+                  statusLabel: _statusLabel(item.status),
+                  statusColor: _statusColor(item.status),
+                  isDeleting: _deletingId == item.id,
+                  isOrganizing: _organizingIds.contains(item.id),
+                  onTap: () => widget.onOpenSource(item),
+                  onOrganize: _collectionsApi != null
+                      ? () => _openOrganizeDialog(item)
+                      : null,
+                  onDelete: () => _confirmAndDelete(item),
+                ),
+              );
+            },
+          ),
+        ),
+    ];
+  }
+
+  List<Widget> _buildHighlightsSlivers(
     BuildContext context,
     TextTheme textTheme,
   ) {
-    return <Widget>[
+    final headerChildren = <Widget>[
       if (_highlightsError != null) ...[
         InlineErrorBanner(
           key: const Key('library_highlights_error_banner'),
@@ -759,14 +884,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
         ),
         const SizedBox(height: DestiladorTokens.space3),
       ],
-      if (_loadingHighlights)
-        const Padding(
-          padding: EdgeInsets.symmetric(vertical: 40),
-          child: Center(
-            child: CircularProgressIndicator(color: DestiladorColors.action),
-          ),
-        )
-      else ...[
+      if (!_loadingHighlights) ...[
         if (_reviewQueue.isNotEmpty) ...[
           Container(
             key: const Key('highlights_daily_review_section'),
@@ -840,7 +958,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                               key: Key('review_master_${item.id}'),
                               onPressed: busy
                                   ? null
-                                  : () => _reviewHighlight(item, 'master'),
+                                  : () => _reviewHighlight(item, 'mastered'),
                               child: const Text('Dominado'),
                             ),
                             TextButton(
@@ -861,6 +979,70 @@ class _LibraryScreenState extends State<LibraryScreen> {
           ),
           const SizedBox(height: DestiladorTokens.space4),
         ],
+        if (_collections.isNotEmpty ||
+            _selectedCollectionId.isNotEmpty ||
+            _tags.isNotEmpty ||
+            _selectedTag.isNotEmpty ||
+            _hasActiveHighlightFilters) ...[
+          Wrap(
+            spacing: DestiladorTokens.space2,
+            runSpacing: DestiladorTokens.space2,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              if (_collections.isNotEmpty || _selectedCollectionId.isNotEmpty)
+                FilterChipDropdown(
+                  key: const Key('highlights_filter_collection'),
+                  label: _highlightCollectionLabel(),
+                  selected: _selectedCollectionId.isNotEmpty,
+                  items: <PopupMenuEntry<String>>[
+                    const PopupMenuItem(
+                      value: '',
+                      child: Text('Todas as coleções'),
+                    ),
+                    ..._collections.map(
+                      (col) => PopupMenuItem<String>(
+                        value: col.id,
+                        child: Text(col.name),
+                      ),
+                    ),
+                  ],
+                  onSelected: (val) {
+                    setState(() => _selectedCollectionId = val);
+                    _loadHighlights();
+                  },
+                ),
+              if (_tags.isNotEmpty || _selectedTag.isNotEmpty)
+                FilterChipDropdown(
+                  key: const Key('highlights_filter_tag'),
+                  label: _highlightTagLabel(),
+                  selected: _selectedTag.isNotEmpty,
+                  items: <PopupMenuEntry<String>>[
+                    const PopupMenuItem(
+                      value: '',
+                      child: Text('Todas as tags'),
+                    ),
+                    ..._tags.map(
+                      (tag) => PopupMenuItem<String>(
+                        value: tag.name,
+                        child: Text('#${tag.name}'),
+                      ),
+                    ),
+                  ],
+                  onSelected: (val) {
+                    setState(() => _selectedTag = val);
+                    _loadHighlights();
+                  },
+                ),
+              if (_hasActiveHighlightFilters)
+                TextButton(
+                  key: const Key('highlights_clear_filters_button'),
+                  onPressed: _clearHighlightFilters,
+                  child: const Text('Limpar filtros'),
+                ),
+            ],
+          ),
+          const SizedBox(height: DestiladorTokens.space2),
+        ],
         Wrap(
           spacing: DestiladorTokens.space2,
           runSpacing: DestiladorTokens.space2,
@@ -871,7 +1053,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
               selected: _highlightReviewFilter.isEmpty,
               onSelected: (_) {
                 setState(() => _highlightReviewFilter = '');
-                _loadHighlights();
+                _loadHighlightsList();
               },
             ),
             ChoiceChip(
@@ -880,7 +1062,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
               selected: _highlightReviewFilter == 'active',
               onSelected: (_) {
                 setState(() => _highlightReviewFilter = 'active');
-                _loadHighlights();
+                _loadHighlightsList();
               },
             ),
             ChoiceChip(
@@ -889,7 +1071,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
               selected: _highlightReviewFilter == 'mastered',
               onSelected: (_) {
                 setState(() => _highlightReviewFilter = 'mastered');
-                _loadHighlights();
+                _loadHighlightsList();
               },
             ),
             ChoiceChip(
@@ -898,109 +1080,168 @@ class _LibraryScreenState extends State<LibraryScreen> {
               selected: _highlightReviewFilter == 'archived',
               onSelected: (_) {
                 setState(() => _highlightReviewFilter = 'archived');
-                _loadHighlights();
+                _loadHighlightsList();
               },
             ),
           ],
         ),
         const SizedBox(height: DestiladorTokens.space3),
-        if (_highlights.isEmpty)
-          Container(
-            key: const Key('highlights_empty_state'),
-            padding: const EdgeInsets.all(DestiladorTokens.space6),
-            decoration: BoxDecoration(
-              color: DestiladorColors.surface,
-              borderRadius: BorderRadius.circular(DestiladorTokens.radiusLg),
-              border: Border.all(color: DestiladorColors.border),
+      ],
+    ];
+
+    return <Widget>[
+      SliverPadding(
+        padding: const EdgeInsets.symmetric(
+          horizontal: DestiladorTokens.space4,
+        ),
+        sliver: SliverToBoxAdapter(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: headerChildren,
+          ),
+        ),
+      ),
+      if (_loadingHighlights)
+        const SliverPadding(
+          padding: EdgeInsets.symmetric(vertical: 40),
+          sliver: SliverToBoxAdapter(
+            child: Center(
+              child: CircularProgressIndicator(color: DestiladorColors.action),
             ),
-            child: Column(
-              children: [
-                const Icon(
-                  Icons.bookmark_border,
-                  size: 36,
-                  color: DestiladorColors.textSecondary,
-                ),
-                const SizedBox(height: DestiladorTokens.space2),
-                Text(
-                  'Nenhum destaque salvo ainda',
-                  style: textTheme.titleMedium,
-                  textAlign: TextAlign.center,
-                ),
-                const SizedBox(height: DestiladorTokens.space1),
-                Text(
-                  'Marque trechos na transcrição de uma fonte para revisá-los aqui.',
-                  style: textTheme.bodySmall,
-                  textAlign: TextAlign.center,
-                ),
-              ],
-            ),
-          )
-        else
-          ..._highlights.map(
-            (item) => Padding(
-              padding: const EdgeInsets.only(bottom: DestiladorTokens.space2),
-              child: Material(
-                key: Key('global_highlight_card_${item.id}'),
+          ),
+        )
+      else if (_highlights.isEmpty && _highlightsError == null)
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(
+            DestiladorTokens.space4,
+            0,
+            DestiladorTokens.space4,
+            DestiladorTokens.space4,
+          ),
+          sliver: SliverToBoxAdapter(
+            child: Container(
+              key: const Key('highlights_empty_state'),
+              padding: const EdgeInsets.all(DestiladorTokens.space6),
+              decoration: BoxDecoration(
                 color: DestiladorColors.surface,
-                borderRadius: BorderRadius.circular(DestiladorTokens.radiusMd),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(
-                    DestiladorTokens.radiusMd,
+                borderRadius: BorderRadius.circular(DestiladorTokens.radiusLg),
+                border: Border.all(color: DestiladorColors.border),
+              ),
+              child: Column(
+                children: [
+                  const Icon(
+                    Icons.bookmark_border,
+                    size: 36,
+                    color: DestiladorColors.textSecondary,
                   ),
-                  onTap: widget.onOpenHighlight != null
-                      ? () => widget.onOpenHighlight!(item)
-                      : null,
-                  child: Container(
-                    padding: const EdgeInsets.all(DestiladorTokens.space3),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(
-                        DestiladorTokens.radiusMd,
-                      ),
-                      border: Border.all(color: DestiladorColors.border),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                item.sourceTitle?.isNotEmpty == true
-                                    ? item.sourceTitle!
-                                    : 'Fonte',
-                                style: textTheme.labelLarge?.copyWith(
-                                  color: DestiladorColors.action,
-                                ),
-                              ),
-                            ),
-                            Text(
-                              '${formatDurationMs(item.startMs)}–${formatDurationMs(item.endMs)}',
-                              style: textTheme.bodySmall?.copyWith(
-                                fontFeatures: DestiladorTokens.tabularFigures,
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: DestiladorTokens.space1),
-                        Text('“${item.quote}”', style: textTheme.bodyMedium),
-                        if (item.note != null &&
-                            item.note!.trim().isNotEmpty) ...[
-                          const SizedBox(height: DestiladorTokens.space1),
-                          Text(
-                            item.note!.trim(),
-                            style: textTheme.bodySmall?.copyWith(
-                              color: DestiladorColors.textSecondary,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
+                  const SizedBox(height: DestiladorTokens.space2),
+                  Text(
+                    _hasActiveHighlightFilters
+                        ? 'Nenhum destaque corresponde aos filtros'
+                        : 'Nenhum destaque salvo ainda',
+                    style: textTheme.titleMedium,
+                    textAlign: TextAlign.center,
                   ),
-                ),
+                  const SizedBox(height: DestiladorTokens.space1),
+                  Text(
+                    _hasActiveHighlightFilters
+                        ? 'Ajuste ou limpe os filtros de coleção, tag ou revisão para ver todos os destaques.'
+                        : 'Marque trechos na transcrição de uma fonte para revisá-los aqui.',
+                    style: textTheme.bodySmall,
+                    textAlign: TextAlign.center,
+                  ),
+                  if (_hasActiveHighlightFilters) ...[
+                    const SizedBox(height: DestiladorTokens.space3),
+                    OutlinedButton(
+                      key: const Key('highlights_empty_clear_filters_button'),
+                      onPressed: _clearHighlightFilters,
+                      child: const Text('Limpar filtros'),
+                    ),
+                  ],
+                ],
               ),
             ),
           ),
-      ],
+        )
+      else if (_highlights.isNotEmpty)
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(
+            DestiladorTokens.space4,
+            0,
+            DestiladorTokens.space4,
+            DestiladorTokens.space4,
+          ),
+          sliver: SliverList.builder(
+            itemCount: _highlights.length,
+            itemBuilder: (context, index) {
+              final item = _highlights[index];
+              return Padding(
+                padding: const EdgeInsets.only(bottom: DestiladorTokens.space2),
+                child: Material(
+                  key: Key('global_highlight_card_${item.id}'),
+                  color: DestiladorColors.surface,
+                  borderRadius: BorderRadius.circular(
+                    DestiladorTokens.radiusMd,
+                  ),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(
+                      DestiladorTokens.radiusMd,
+                    ),
+                    onTap: widget.onOpenHighlight != null
+                        ? () => widget.onOpenHighlight!(item)
+                        : null,
+                    child: Container(
+                      padding: const EdgeInsets.all(DestiladorTokens.space3),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(
+                          DestiladorTokens.radiusMd,
+                        ),
+                        border: Border.all(color: DestiladorColors.border),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  item.sourceTitle?.isNotEmpty == true
+                                      ? item.sourceTitle!
+                                      : 'Fonte',
+                                  style: textTheme.labelLarge?.copyWith(
+                                    color: DestiladorColors.action,
+                                  ),
+                                ),
+                              ),
+                              Text(
+                                '${formatDurationMs(item.startMs)}–${formatDurationMs(item.endMs)}',
+                                style: textTheme.bodySmall?.copyWith(
+                                  fontFeatures: DestiladorTokens.tabularFigures,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: DestiladorTokens.space1),
+                          Text('“${item.quote}”', style: textTheme.bodyMedium),
+                          if (item.note != null &&
+                              item.note!.trim().isNotEmpty) ...[
+                            const SizedBox(height: DestiladorTokens.space1),
+                            Text(
+                              item.note!.trim(),
+                              style: textTheme.bodySmall?.copyWith(
+                                color: DestiladorColors.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
     ];
   }
 }
@@ -1183,7 +1424,7 @@ class _FilterBar extends StatelessWidget {
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         if (collections.isNotEmpty || selectedCollectionId.isNotEmpty)
-          _FilterChipDropdown(
+          FilterChipDropdown(
             key: const Key('library_filter_collection'),
             label: _collectionLabel(),
             selected: selectedCollectionId.isNotEmpty,
@@ -1197,7 +1438,7 @@ class _FilterBar extends StatelessWidget {
             onSelected: onCollectionChanged,
           ),
         if (tags.isNotEmpty || selectedTag.isNotEmpty)
-          _FilterChipDropdown(
+          FilterChipDropdown(
             key: const Key('library_filter_tag'),
             label: _tagLabel(),
             selected: selectedTag.isNotEmpty,
@@ -1212,7 +1453,7 @@ class _FilterBar extends StatelessWidget {
             ],
             onSelected: onTagChanged,
           ),
-        _FilterChipDropdown(
+        FilterChipDropdown(
           key: const Key('library_filter_language'),
           label: selectedLanguage.isEmpty
               ? 'Idioma'
@@ -1226,7 +1467,7 @@ class _FilterBar extends StatelessWidget {
           ],
           onSelected: onLanguageChanged,
         ),
-        _FilterChipDropdown(
+        FilterChipDropdown(
           key: const Key('library_filter_status'),
           label: selectedStatus.isEmpty ? 'Status' : 'Status: $selectedStatus',
           selected: selectedStatus.isNotEmpty,
@@ -1240,7 +1481,7 @@ class _FilterBar extends StatelessWidget {
           onSelected: onStatusChanged,
         ),
         if (lenses.isNotEmpty)
-          _FilterChipDropdown(
+          FilterChipDropdown(
             key: const Key('library_filter_lens'),
             label: selectedLens.isEmpty ? 'Lente' : 'Lente: $selectedLens',
             selected: selectedLens.isNotEmpty,
@@ -1262,66 +1503,6 @@ class _FilterBar extends StatelessWidget {
             child: const Text('Limpar filtros'),
           ),
       ],
-    );
-  }
-}
-
-class _FilterChipDropdown extends StatelessWidget {
-  const _FilterChipDropdown({
-    super.key,
-    required this.label,
-    required this.selected,
-    required this.items,
-    required this.onSelected,
-  });
-
-  final String label;
-  final bool selected;
-  final List<PopupMenuEntry<String>> items;
-  final ValueChanged<String> onSelected;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = DestiladorThemeColors.of(context);
-    return PopupMenuButton<String>(
-      onSelected: onSelected,
-      itemBuilder: (_) => items,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(
-          minHeight: DestiladorTokens.minTouchTarget,
-        ),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          decoration: BoxDecoration(
-            color: selected ? palette.selectedSurface : palette.surface,
-            borderRadius: BorderRadius.circular(DestiladorTokens.radiusSm),
-            border: Border.all(
-              color: selected ? palette.action : palette.border,
-            ),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Flexible(
-                child: Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                    color: selected ? palette.action : palette.text,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 4),
-              Icon(
-                Icons.arrow_drop_down,
-                size: 18,
-                color: selected ? palette.action : palette.textSecondary,
-              ),
-            ],
-          ),
-        ),
-      ),
     );
   }
 }

@@ -165,7 +165,13 @@ class _HighlightFakeApi implements DestiladorReadingApi {
     String? q,
     int? fromMs,
     int? toMs,
-  }) async => segments;
+  }) async {
+    final trimmed = q?.trim().toLowerCase() ?? '';
+    if (trimmed.isEmpty) return segments;
+    return segments
+        .where((s) => s.text.toLowerCase().contains(trimmed))
+        .toList(growable: false);
+  }
 
   @override
   Future<List<NoteItem>> listNotes(String sourceId) async => const <NoteItem>[];
@@ -211,6 +217,37 @@ class _HighlightFakeApi implements DestiladorReadingApi {
   }
 
   @override
+  Future<HighlightItem> updateHighlight(
+    String highlightId, {
+    String? note,
+  }) async {
+    final idx = highlights.indexWhere((h) => h.id == highlightId);
+    final current = highlights[idx];
+    final cleanedNote = note?.trim();
+    final updated = HighlightItem(
+      id: current.id,
+      sourceId: current.sourceId,
+      transcriptId: current.transcriptId,
+      sourceTitle: current.sourceTitle,
+      segmentId: current.segmentId,
+      startMs: current.startMs,
+      endMs: current.endMs,
+      formattedRange: current.formattedRange,
+      quote: current.quote,
+      note: (cleanedNote != null && cleanedNote.isNotEmpty)
+          ? cleanedNote
+          : null,
+      reviewStatus: current.reviewStatus,
+      reviewCount: current.reviewCount,
+      lastReviewedAt: current.lastReviewedAt,
+      nextReviewAt: current.nextReviewAt,
+      createdAt: current.createdAt,
+    );
+    highlights[idx] = updated;
+    return updated;
+  }
+
+  @override
   Future<void> deleteHighlight(String highlightId) async {
     highlights.removeWhere((h) => h.id == highlightId);
   }
@@ -220,6 +257,7 @@ class _HighlightFakeApi implements DestiladorReadingApi {
     String? sourceId,
     String? collectionId,
     List<String>? tagIds,
+    String? reviewStatus,
     int limit = 50,
     int offset = 0,
   }) async => HighlightListPage(
@@ -456,6 +494,15 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(
+        find.byKey(const Key('transcript-media-play-toggle')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('transcript-details-panel')), findsNothing);
+
+      await tester.tap(find.byKey(const Key('transcript-details-toggle')));
+      await tester.pumpAndSettle();
+
+      expect(
         find.byKey(const Key('transcript-media-controls')),
         findsOneWidget,
       );
@@ -600,6 +647,116 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Tela 06: editar nota em destaque salvo preserva revisão via PATCH e exibe SnackBar',
+    (WidgetTester tester) async {
+      final api = _HighlightFakeApi(
+        initialHighlights: const <HighlightItem>[
+          HighlightItem(
+            id: 'hl-edit-1',
+            sourceId: 'src-1',
+            transcriptId: 'tr-1',
+            segmentId: 'seg-2',
+            startMs: 15000,
+            endMs: 28000,
+            formattedRange: '00:15–00:28',
+            quote: 'Execute pytest -q antes de publicar.',
+            note: 'Nota inicial',
+            reviewStatus: 'reviewed',
+            reviewCount: 4,
+            createdAt: '2026-12-25T10:00:00Z',
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildDestiladorTheme(),
+          home: TranscriptScreen(
+            readingApi: api,
+            sourceId: 'src-1',
+            sourceTitle: 'Edição de Nota',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('highlight-edit-note-seg-2')));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const Key('highlight-note-input')),
+        'Nota atualizada com segurança',
+      );
+      await tester.tap(find.byKey(const Key('highlight-note-save')));
+      await tester.pumpAndSettle();
+
+      expect(api.highlights.single.id, 'hl-edit-1');
+      expect(api.highlights.single.note, 'Nota atualizada com segurança');
+      expect(api.highlights.single.reviewCount, 4);
+      expect(api.highlights.single.reviewStatus, 'reviewed');
+      expect(find.text('Nota: Nota atualizada com segurança'), findsOneWidget);
+      expect(
+        find.text('Nota atualizada sem perder o histórico de revisão.'),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'Tela 06: ticks de reprodução respeitam foco no campo de tempo manual e busca vazia oferece limpar',
+    (WidgetTester tester) async {
+      final api = _HighlightFakeApi(mediaBytes: <int>[1, 2, 3, 4]);
+      final player = _FakeMediaPlayer();
+      addTearDown(player.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildDestiladorTheme(),
+          home: TranscriptScreen(
+            readingApi: api,
+            sourceId: 'src-1',
+            sourceTitle: 'Playback e Busca',
+            mediaPlayer: player,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Expande detalhes e foca o campo de tempo manual
+      await tester.tap(find.byKey(const Key('transcript-details-toggle')));
+      await tester.pumpAndSettle();
+      final seekField = find.byKey(const Key('transcript-manual-seek-field'));
+      await tester.tap(seekField);
+      await tester.enterText(seekField, '00:42');
+      await tester.pump();
+
+      // Tick de reprodução não sobrescreve campo focado
+      player._posController.add(const Duration(seconds: 20));
+      await tester.pump();
+      expect(tester.widget<TextField>(seekField).controller?.text, '00:42');
+
+      // Busca sem resultados exibe mensagem específica e botão Limpar busca
+      await tester.enterText(
+        find.byKey(const Key('transcript-search-field')),
+        'termo_inexistente',
+      );
+      await tester.tap(find.byKey(const Key('transcript-search-submit')));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Nenhum trecho encontrado para "termo_inexistente".'),
+        findsOneWidget,
+      );
+      final clearEmptyBtn = find.byKey(
+        const Key('transcript_clear_search_empty_button'),
+      );
+      await tester.ensureVisible(clearEmptyBtn);
+      await tester.tap(clearEmptyBtn);
+      await tester.pumpAndSettle();
+      expect(find.text('Introdução sobre arquitetura local.'), findsOneWidget);
     },
   );
 }

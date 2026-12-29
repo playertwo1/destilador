@@ -175,6 +175,14 @@ class FileClientStateStore implements ClientStateStore {
   final TokenStore _tokenStore;
   String? _sessionToken;
   Map<String, dynamic>? _cachedMap;
+  Future<void> _writeQueue = Future<void>.value();
+  int _tempFileSeq = 0;
+
+  Future<T> _enqueueWrite<T>(Future<T> Function() action) {
+    final result = _writeQueue.then((_) => action());
+    _writeQueue = result.then<void>((_) {}, onError: (_) {});
+    return result;
+  }
 
   static File _defaultStateFile() {
     final env = Platform.environment;
@@ -223,10 +231,19 @@ class FileClientStateStore implements ClientStateStore {
     if (!await parent.exists()) {
       await parent.create(recursive: true);
     }
-    final tmp = File('${_file.path}.tmp');
-    await tmp.writeAsString(jsonEncode(sanitized), flush: true);
-    await tmp.rename(_file.path);
-    _cachedMap = sanitized;
+    final tmp = File('${_file.path}.$pid.${++_tempFileSeq}.tmp');
+    try {
+      await tmp.writeAsString(jsonEncode(sanitized), flush: true);
+      await tmp.rename(_file.path);
+      _cachedMap = sanitized;
+    } catch (_) {
+      try {
+        if (await tmp.exists()) {
+          await tmp.delete();
+        }
+      } catch (_) {}
+      rethrow;
+    }
   }
 
   @override
@@ -237,7 +254,7 @@ class FileClientStateStore implements ClientStateStore {
   }
 
   @override
-  Future<void> saveActiveJobId(String? jobId) async {
+  Future<void> saveActiveJobId(String? jobId) => _enqueueWrite(() async {
     final map = await _readMap();
     final normalized = (jobId == null || jobId.trim().isEmpty)
         ? null
@@ -250,7 +267,7 @@ class FileClientStateStore implements ClientStateStore {
       map['active_job_id'] = normalized;
     }
     await _writeMap(map);
-  }
+  });
 
   @override
   Future<String?> loadBaseUrl() async {
@@ -260,13 +277,13 @@ class FileClientStateStore implements ClientStateStore {
   }
 
   @override
-  Future<void> saveBaseUrl(String url) async {
+  Future<void> saveBaseUrl(String url) => _enqueueWrite(() async {
     final map = await _readMap();
     final normalized = url.trim();
     if (map['base_url']?.toString().trim() == normalized) return;
     map['base_url'] = normalized;
     await _writeMap(map);
-  }
+  });
 
   @override
   Future<String?> loadQaSessionId() async {
@@ -276,7 +293,7 @@ class FileClientStateStore implements ClientStateStore {
   }
 
   @override
-  Future<void> saveQaSessionId(String? sessionId) async {
+  Future<void> saveQaSessionId(String? sessionId) => _enqueueWrite(() async {
     final map = await _readMap();
     final normalized = (sessionId == null || sessionId.trim().isEmpty)
         ? null
@@ -289,7 +306,7 @@ class FileClientStateStore implements ClientStateStore {
       map['qa_session_id'] = normalized;
     }
     await _writeMap(map);
-  }
+  });
 
   @override
   Future<List<String>> loadQueuedJobIds() async {
@@ -305,7 +322,7 @@ class FileClientStateStore implements ClientStateStore {
   }
 
   @override
-  Future<void> saveQueuedJobIds(List<String> jobIds) async {
+  Future<void> saveQueuedJobIds(List<String> jobIds) => _enqueueWrite(() async {
     final map = await _readMap();
     final normalized = jobIds
         .map((e) => e.trim())
@@ -318,7 +335,7 @@ class FileClientStateStore implements ClientStateStore {
       map['queued_job_ids'] = normalized;
     }
     await _writeMap(map);
-  }
+  });
 
   @override
   Future<String?> loadToken() async {

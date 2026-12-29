@@ -1193,12 +1193,15 @@ class _ElapsedDurationText extends StatefulWidget {
   State<_ElapsedDurationText> createState() => _ElapsedDurationTextState();
 }
 
-class _ElapsedDurationTextState extends State<_ElapsedDurationText> {
+class _ElapsedDurationTextState extends State<_ElapsedDurationText>
+    with WidgetsBindingObserver {
   Timer? _timer;
+  bool _pausedForLifecycle = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _syncTimer();
   }
 
@@ -1212,7 +1215,29 @@ class _ElapsedDurationTextState extends State<_ElapsedDurationText> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      if (!_pausedForLifecycle) {
+        _pausedForLifecycle = true;
+        _timer?.cancel();
+        _timer = null;
+      }
+    } else if (state == AppLifecycleState.resumed) {
+      if (_pausedForLifecycle) {
+        _pausedForLifecycle = false;
+        _syncTimer();
+        if (mounted) {
+          setState(() {});
+        }
+      }
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
     super.dispose();
   }
@@ -1220,10 +1245,11 @@ class _ElapsedDurationTextState extends State<_ElapsedDurationText> {
   void _syncTimer() {
     _timer?.cancel();
     _timer = null;
-    if (widget.isTerminal) return;
+    if (widget.isTerminal || _pausedForLifecycle) return;
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!mounted || widget.isTerminal) {
+      if (!mounted || widget.isTerminal || _pausedForLifecycle) {
         _timer?.cancel();
+        _timer = null;
         return;
       }
       setState(() {});

@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import ipaddress
 import os
 import re
 import socket
 import tempfile
+import threading
 import time
 import xml.etree.ElementTree as ET
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
@@ -40,6 +42,7 @@ _RSS_PATH_HINT_RE = re.compile(r"(?:^|/)(?:rss|feed|podcast|atom)(?:/|$|\.)", re
 
 ResolverFn = Callable[[str], list[str]]
 FetcherFn = Callable[[str, float, int], Any]
+AsyncFetcherFn = Callable[[str, float, int], Awaitable[tuple[int, dict[str, str], bytes]]]
 
 
 def _default_resolve(hostname: str) -> list[str]:
@@ -62,26 +65,48 @@ def _default_resolve(hostname: str) -> list[str]:
 
 
 def make_cached_resolver(resolver: ResolverFn | None = None) -> ResolverFn:
-    """Cria um resolver DNS com cache por requisição (memoiza IPs e erros por host)."""
+    """Cria um resolver DNS thread-safe com cache e deduplicação por host."""
     base_resolver = resolver or _default_resolve
     cache: dict[str, tuple[list[str] | None, Exception | None]] = {}
+    in_flight: dict[str, threading.Event] = {}
+    lock = threading.Lock()
 
     def _cached(hostname: str) -> list[str]:
         key = hostname.lower().strip().rstrip(".")
-        if key in cache:
-            ips, err = cache[key]
-            if err is not None:
-                raise err
-            assert ips is not None
-            return list(ips)
-        try:
-            resolved = base_resolver(hostname)
-        except Exception as exc:
-            cache[key] = (None, exc)
-            raise
-        copied = list(resolved)
-        cache[key] = (copied, None)
-        return list(copied)
+        while True:
+            with lock:
+                if key in cache:
+                    ips, err = cache[key]
+                    if err is not None:
+                        raise err
+                    assert ips is not None
+                    return list(ips)
+                event = in_flight.get(key)
+                if event is None:
+                    event = threading.Event()
+                    in_flight[key] = event
+                    is_owner = True
+                else:
+                    is_owner = False
+
+            if not is_owner:
+                event.wait()
+                continue
+
+            try:
+                resolved = list(base_resolver(hostname))
+            except Exception as exc:
+                with lock:
+                    cache[key] = (None, exc)
+                    in_flight.pop(key, None)
+                    event.set()
+                raise
+            else:
+                with lock:
+                    cache[key] = (resolved, None)
+                    in_flight.pop(key, None)
+                    event.set()
+                return list(resolved)
 
     return _cached
 
@@ -409,6 +434,217 @@ def safe_fetch_with_redirects(
         if status_code in _REDIRECT_STATUS_CODES:
             current_url, resolved_ips = _resolve_next_redirect(
                 current_url, headers, redirects, max_redirects, resolver
+            )
+            redirects += 1
+            continue
+
+        _raise_for_http_error(status_code)
+
+        if len(body) > max_bytes:
+            raise DestiladorError(
+                ErrorCode.PAYLOAD_TOO_LARGE,
+                f"Resposta excede o limite máximo de {max_bytes} bytes.",
+                status_code=413,
+            )
+
+        return current_url, body, headers
+
+
+class PinnedAsyncHttpPool:
+    """Pool de `httpx.AsyncClient` isolado por `(hostname, port)` para reuso seguro de TLS/SNI.
+
+    Quando requisições usam IP fixado (`_build_pinned_request`), dois hostnames distintos
+    no mesmo IP de CDN nunca compartilham o mesmo pool de conexões TLS.
+    """
+
+    def __init__(
+        self,
+        *,
+        max_connections: int = 16,
+        max_keepalive_connections: int = 8,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self._limits = httpx.Limits(
+            max_connections=max_connections,
+            max_keepalive_connections=max_keepalive_connections,
+        )
+        self._transport = transport
+        self._clients: dict[tuple[str, int], httpx.AsyncClient] = {}
+
+    def get_client(self, url: str) -> httpx.AsyncClient:
+        parsed = urlsplit(url)
+        host = (parsed.hostname or "").lower().rstrip(".")
+        port = parsed.port or 443
+        key = (host, port)
+        client = self._clients.get(key)
+        if client is None:
+            kwargs: dict[str, Any] = {
+                "follow_redirects": False,
+                "trust_env": False,
+                "limits": self._limits,
+            }
+            if self._transport is not None:
+                kwargs["transport"] = self._transport
+            client = httpx.AsyncClient(**kwargs)
+            self._clients[key] = client
+        return client
+
+    async def aclose(self) -> None:
+        clients = list(self._clients.values())
+        self._clients.clear()
+        for client in clients:
+            await client.aclose()
+
+    async def __aenter__(self) -> PinnedAsyncHttpPool:
+        return self
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        await self.aclose()
+
+
+async def _default_async_fetcher(
+    url: str,
+    timeout_s: float,
+    max_bytes: int,
+    *,
+    pinned_ip: str | None = None,
+    client: httpx.AsyncClient | None = None,
+    pool: PinnedAsyncHttpPool | None = None,
+    deadline: float | None = None,
+) -> tuple[int, dict[str, str], bytes]:
+    """Busca assíncrona via httpx sem redirects, sem proxy de env e com IP fixado."""
+    request_url, headers_out, extensions = _build_pinned_request(url, pinned_ip)
+    owns_client = False
+    active_client = client
+    if active_client is None and pool is not None:
+        active_client = pool.get_client(url)
+    if active_client is None:
+        active_client = httpx.AsyncClient(follow_redirects=False, trust_env=False)
+        owns_client = True
+
+    try:
+        remaining = timeout_s
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise DestiladorError(
+                    ErrorCode.SERVICE_UNAVAILABLE,
+                    "Tempo limite excedido ao buscar recurso remoto.",
+                    status_code=504,
+                    retryable=True,
+                )
+
+        try:
+            async with active_client.stream(
+                "GET",
+                request_url,
+                headers=headers_out,
+                extensions=extensions,
+                timeout=remaining,
+            ) as response:
+                headers = {k.lower(): v for k, v in response.headers.items()}
+                if response.status_code in _REDIRECT_STATUS_CODES:
+                    return response.status_code, headers, b""
+
+                buffer = bytearray()
+                total = 0
+                async for chunk in response.aiter_bytes():
+                    if deadline is not None and time.monotonic() > deadline:
+                        raise DestiladorError(
+                            ErrorCode.SERVICE_UNAVAILABLE,
+                            "Tempo limite excedido ao baixar recurso remoto.",
+                            status_code=504,
+                            retryable=True,
+                        )
+                    total += len(chunk)
+                    if total > max_bytes:
+                        raise DestiladorError(
+                            ErrorCode.PAYLOAD_TOO_LARGE,
+                            f"Resposta excede o limite máximo de {max_bytes} bytes.",
+                            status_code=413,
+                        )
+                    buffer.extend(chunk)
+                return response.status_code, headers, bytes(buffer)
+        except httpx.TimeoutException as exc:
+            raise DestiladorError(
+                ErrorCode.SERVICE_UNAVAILABLE,
+                "Tempo limite excedido ao buscar recurso remoto.",
+                status_code=504,
+                retryable=True,
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise DestiladorError(
+                ErrorCode.SERVICE_UNAVAILABLE,
+                f"Falha de rede ao buscar recurso remoto: {exc}",
+                status_code=503,
+                retryable=True,
+            ) from exc
+    finally:
+        if owns_client:
+            await active_client.aclose()
+
+
+async def safe_fetch_with_redirects_async(
+    url: str,
+    *,
+    async_fetcher: AsyncFetcherFn | None = None,
+    resolver: ResolverFn | None = None,
+    max_redirects: int = 3,
+    max_bytes: int = 5 * 1024 * 1024,
+    timeout_s: float = 10.0,
+    client: httpx.AsyncClient | None = None,
+    pool: PinnedAsyncHttpPool | None = None,
+) -> tuple[str, bytes, dict[str, str]]:
+    """Executa GET assíncrono seguro com orçamento único de timeout entre redirects."""
+    deadline = time.monotonic() + max(0.01, float(timeout_s))
+    current_url, resolved_ips = await asyncio.to_thread(
+        _resolve_and_validate_url, url, resolver=resolver
+    )
+    redirects = 0
+
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise DestiladorError(
+                ErrorCode.SERVICE_UNAVAILABLE,
+                "Tempo limite excedido ao buscar recurso remoto.",
+                status_code=504,
+                retryable=True,
+            )
+
+        if async_fetcher is not None:
+            try:
+                status_code, raw_headers, body = await asyncio.wait_for(
+                    async_fetcher(current_url, remaining, max_bytes),
+                    timeout=remaining,
+                )
+            except TimeoutError as exc:
+                raise DestiladorError(
+                    ErrorCode.SERVICE_UNAVAILABLE,
+                    "Tempo limite excedido ao buscar recurso remoto.",
+                    status_code=504,
+                    retryable=True,
+                ) from exc
+        else:
+            status_code, raw_headers, body = await _default_async_fetcher(
+                current_url,
+                remaining,
+                max_bytes,
+                pinned_ip=resolved_ips[0] if resolved_ips else None,
+                client=client,
+                pool=pool,
+                deadline=deadline,
+            )
+
+        headers = {str(k).lower(): str(v) for k, v in (raw_headers or {}).items()}
+        if status_code in _REDIRECT_STATUS_CODES:
+            current_url, resolved_ips = await asyncio.to_thread(
+                _resolve_next_redirect,
+                current_url,
+                headers,
+                redirects,
+                max_redirects,
+                resolver,
             )
             redirects += 1
             continue

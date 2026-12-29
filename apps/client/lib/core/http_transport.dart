@@ -57,7 +57,7 @@ class DestiladorHttpTransport {
 
   HttpClient get httpClient => _httpClient;
 
-  Uri buildUri(String path, [Map<String, String?>? query]) {
+  Uri buildUri(String path, [Map<String, Object?>? query]) {
     final base = baseUrlProvider();
     final normalizedBase = base.endsWith('/')
         ? base.substring(0, base.length - 1)
@@ -65,11 +65,23 @@ class DestiladorHttpTransport {
     final cleanPath = path.startsWith('/') ? path : '/$path';
     final uri = Uri.parse('$normalizedBase$cleanPath');
     if (query == null) return uri;
-    final filtered = <String, String>{};
+    final filtered = <String, dynamic>{};
     for (final entry in query.entries) {
-      final value = entry.value?.trim();
-      if (value != null && value.isNotEmpty) {
-        filtered[entry.key] = value;
+      final raw = entry.value;
+      if (raw == null) continue;
+      if (raw is Iterable) {
+        final values = raw
+            .map((e) => e?.toString().trim() ?? '')
+            .where((e) => e.isNotEmpty)
+            .toList(growable: false);
+        if (values.isNotEmpty) {
+          filtered[entry.key] = values;
+        }
+      } else {
+        final value = raw.toString().trim();
+        if (value.isNotEmpty) {
+          filtered[entry.key] = value;
+        }
       }
     }
     if (filtered.isEmpty) return uri;
@@ -162,7 +174,7 @@ class DestiladorHttpTransport {
   Future<dynamic> sendJson(
     String method,
     String path, {
-    Map<String, String?>? query,
+    Map<String, Object?>? query,
     Map<String, dynamic>? body,
     Map<String, String>? extraHeaders,
   }) async {
@@ -363,7 +375,7 @@ class DestiladorHttpTransport {
 
   Stream<SseEvent> openSse(
     String path, {
-    Map<String, String?>? query,
+    Map<String, Object?>? query,
     String? lastEventId,
   }) async* {
     HttpClientResponse response;

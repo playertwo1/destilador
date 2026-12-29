@@ -44,6 +44,9 @@ def test_migrations_from_scratch_and_idempotency(tmp_path: Path) -> None:
         "0009_export_sources.sql",
         "0010_highlight_review_state.sql",
         "0011_document_extract_method.sql",
+        "0012_sources_unique_active_indexes.sql",
+        "0013_highlight_query_indexes.sql",
+        "0014_embeddings_source_id.sql",
     ]
     assert db.integrity_check() is True
 
@@ -63,6 +66,9 @@ def test_migrations_from_scratch_and_idempotency(tmp_path: Path) -> None:
         "0009_export_sources.sql",
         "0010_highlight_review_state.sql",
         "0011_document_extract_method.sql",
+        "0012_sources_unique_active_indexes.sql",
+        "0013_highlight_query_indexes.sql",
+        "0014_embeddings_source_id.sql",
     ]
 
     expected_tables = {
@@ -347,6 +353,9 @@ def test_concurrent_migrate_threads_and_processes(tmp_path: Path) -> None:
         "0009_export_sources.sql",
         "0010_highlight_review_state.sql",
         "0011_document_extract_method.sql",
+        "0012_sources_unique_active_indexes.sql",
+        "0013_highlight_query_indexes.sql",
+        "0014_embeddings_source_id.sql",
     ]
     tdb = Database(thread_db_path)
     assert tdb.integrity_check() is True
@@ -387,6 +396,9 @@ def test_concurrent_migrate_threads_and_processes(tmp_path: Path) -> None:
         "0009_export_sources.sql",
         "0010_highlight_review_state.sql",
         "0011_document_extract_method.sql",
+        "0012_sources_unique_active_indexes.sql",
+        "0013_highlight_query_indexes.sql",
+        "0014_embeddings_source_id.sql",
     ]
 
 

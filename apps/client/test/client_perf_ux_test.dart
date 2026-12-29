@@ -223,10 +223,15 @@ class _MinimalExportReadingApi implements DestiladorReadingApi {
   ) async => null;
 
   @override
+  Future<HighlightItem> updateHighlight(String highlightId, {String? note}) =>
+      throw UnimplementedError();
+
+  @override
   Future<HighlightListPage> listAllHighlights({
     String? sourceId,
     String? collectionId,
     List<String>? tagIds,
+    String? reviewStatus,
     int limit = 50,
     int offset = 0,
   }) async => HighlightListPage(

@@ -1743,6 +1743,27 @@
             }
           },
           {
+            "name": "review_status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "active",
+                    "mastered",
+                    "archived"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Review Status"
+            }
+          },
+          {
             "name": "limit",
             "in": "query",
             "required": false,
@@ -2011,6 +2032,53 @@
       }
     },
     "/v1/highlights/{highlight_id}": {
+      "patch": {
+        "summary": "Update Highlight",
+        "operationId": "update_highlight_v1_highlights__highlight_id__patch",
+        "parameters": [
+          {
+            "name": "highlight_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Highlight Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HighlightUpdateIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HighlightOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
       "delete": {
         "summary": "Delete Highlight",
         "operationId": "delete_highlight_v1_highlights__highlight_id__delete",
@@ -3084,6 +3152,7 @@
     "/v1/integrations/{destination}/preview": {
       "post": {
         "summary": "Integration Preview Endpoint",
+        "description": "Indisponível até que um worker de entrega externa seja implementado. Retorna 403 quando integrations_enabled está desativado e 501 quando ativado.",
         "operationId": "integration_preview_endpoint_v1_integrations__destination__preview_post",
         "parameters": [
           {
@@ -3126,6 +3195,12 @@
               }
             }
           },
+          "403": {
+            "description": "Integração desativada por padrão."
+          },
+          "501": {
+            "description": "Integração externa indisponível: conector de entrega ainda não implementado."
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -3142,6 +3217,7 @@
     "/v1/integrations/{destination}/send": {
       "post": {
         "summary": "Integration Send Endpoint",
+        "description": "Indisponível até que um worker de entrega externa seja implementado. Retorna 403 quando integrations_enabled está desativado e 501 quando ativado.",
         "operationId": "integration_send_endpoint_v1_integrations__destination__send_post",
         "parameters": [
           {
@@ -3183,6 +3259,12 @@
                 }
               }
             }
+          },
+          "403": {
+            "description": "Integração desativada por padrão."
+          },
+          "501": {
+            "description": "Integração externa indisponível: conector de entrega ainda não implementado."
           },
           "422": {
             "description": "Validation Error",
@@ -4169,6 +4251,26 @@
         ],
         "title": "HighlightReviewIn",
         "description": "Ação de revisão diária de um destaque."
+      },
+      "HighlightUpdateIn": {
+        "properties": {
+          "note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 10000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "HighlightUpdateIn",
+        "description": "Payload de atualização não destrutiva da nota de um destaque manual."
       },
       "IntegrationPayloadIn": {
         "properties": {

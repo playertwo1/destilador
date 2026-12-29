@@ -4,7 +4,9 @@ import '../../core/api_client.dart';
 import '../../core/api_client_pr08.dart';
 import '../../core/models.dart';
 import '../../core/models_pr08.dart';
+import '../../core/taxonomy_loader.dart';
 import '../../core/theme.dart';
+import '../../shared/filter_chip_dropdown.dart';
 import '../../shared/inline_error_banner.dart';
 
 /// Opções de filtro de lente na Tela 07 — Busca (fallback quando `apiClient` não é fornecido).
@@ -80,32 +82,20 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   Future<void> _loadGroups() async {
-    final client = widget.apiClient;
-    if (client is! DestiladorCollectionsApi) return;
-    final groupsApi = client as DestiladorCollectionsApi;
     if (mounted && _groupsError != null) {
       setState(() => _groupsError = null);
     }
-    try {
-      final results = await Future.wait<Object>(<Future<Object>>[
-        groupsApi.listCollections(),
-        groupsApi.listTags(),
-      ]);
-      if (!mounted) return;
-      setState(() {
-        _collections = results[0] as List<CollectionItem>;
-        _tags = results[1] as List<TagItem>;
-        _groupsError = null;
-      });
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      setState(() => _groupsError = e.message);
-    } catch (e) {
-      if (!mounted) return;
-      setState(
-        () => _groupsError = 'Não foi possível carregar coleções e tags: $e',
-      );
+    final loaded = await loadCollectionsAndTags(widget.apiClient);
+    if (loaded == null || !mounted) return;
+    if (loaded.error != null) {
+      setState(() => _groupsError = loaded.error);
+      return;
     }
+    setState(() {
+      _collections = loaded.collections;
+      _tags = loaded.tags;
+      _groupsError = null;
+    });
   }
 
   Future<void> _loadLenses() async {
@@ -294,7 +284,7 @@ class _SearchScreenState extends State<SearchScreen> {
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             if (_collections.isNotEmpty || _selectedCollectionId.isNotEmpty)
-              _SearchFilterMenu(
+              FilterChipDropdown(
                 key: const Key('search_filter_collection'),
                 label: _collectionLabel(),
                 selected: _selectedCollectionId.isNotEmpty,
@@ -315,7 +305,7 @@ class _SearchScreenState extends State<SearchScreen> {
                 },
               ),
             if (_tags.isNotEmpty || _selectedTagId.isNotEmpty)
-              _SearchFilterMenu(
+              FilterChipDropdown(
                 key: const Key('search_filter_tag'),
                 label: _tagLabel(),
                 selected: _selectedTagId.isNotEmpty,
@@ -335,7 +325,7 @@ class _SearchScreenState extends State<SearchScreen> {
                   }
                 },
               ),
-            _SearchFilterMenu(
+            FilterChipDropdown(
               key: const Key('search_filter_language'),
               label: _selectedLanguage.isEmpty
                   ? 'Idioma: Todos'
@@ -354,7 +344,7 @@ class _SearchScreenState extends State<SearchScreen> {
                 }
               },
             ),
-            _SearchFilterMenu(
+            FilterChipDropdown(
               key: const Key('search_filter_lens'),
               label: _selectedLens.isEmpty
                   ? 'Lente: Todas'
@@ -541,74 +531,6 @@ class _SearchScreenState extends State<SearchScreen> {
             );
           }),
       ],
-    );
-  }
-}
-
-class _SearchFilterMenu extends StatelessWidget {
-  const _SearchFilterMenu({
-    super.key,
-    required this.label,
-    required this.selected,
-    required this.items,
-    required this.onSelected,
-  });
-
-  final String label;
-  final bool selected;
-  final List<PopupMenuEntry<String>> items;
-  final ValueChanged<String> onSelected;
-
-  @override
-  Widget build(BuildContext context) {
-    return PopupMenuButton<String>(
-      onSelected: onSelected,
-      itemBuilder: (_) => items,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(
-          minHeight: DestiladorTokens.minTouchTarget,
-          minWidth: DestiladorTokens.minTouchTarget,
-        ),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          decoration: BoxDecoration(
-            color: selected
-                ? const Color(0xFF284231)
-                : DestiladorColors.surface,
-            borderRadius: BorderRadius.circular(DestiladorTokens.radiusSm),
-            border: Border.all(
-              color: selected
-                  ? DestiladorColors.action
-                  : DestiladorColors.border,
-            ),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Flexible(
-                child: Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                    color: selected
-                        ? DestiladorColors.action
-                        : DestiladorColors.text,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 4),
-              Icon(
-                Icons.arrow_drop_down,
-                size: 18,
-                color: selected
-                    ? DestiladorColors.action
-                    : DestiladorColors.textSecondary,
-              ),
-            ],
-          ),
-        ),
-      ),
     );
   }
 }

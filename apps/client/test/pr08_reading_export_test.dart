@@ -341,6 +341,10 @@ class _FakeReadingApi implements DestiladorReadingApi {
   }
 
   @override
+  Future<HighlightItem> updateHighlight(String highlightId, {String? note}) =>
+      throw UnimplementedError();
+
+  @override
   Future<void> deleteHighlight(String highlightId) async {
     _highlights.removeWhere((h) => h.id == highlightId);
   }
@@ -350,6 +354,7 @@ class _FakeReadingApi implements DestiladorReadingApi {
     String? sourceId,
     String? collectionId,
     List<String>? tagIds,
+    String? reviewStatus,
     int limit = 50,
     int offset = 0,
   }) async => HighlightListPage(
@@ -711,16 +716,20 @@ void main() {
       expect(find.text('57:13–57:21'), findsOneWidget);
       expect(find.text('01:00–01:12'), findsOneWidget);
       expect(find.text('ATIVO'), findsOneWidget);
+
+      // Expande painel de detalhes para verificar precisão, origem e tempo manual
+      await tester.tap(find.byKey(const Key('transcript-details-toggle')));
+      await tester.pumpAndSettle();
       expect(find.text('subtitle_segment'), findsOneWidget);
       expect(find.text('https://example.org/ep1'), findsOneWidget);
       expect(find.text('Ir para tempo'), findsOneWidget);
 
-      // Busca filtra segmentos
+      // Busca filtra segmentos pelo botão inline
       await tester.enterText(
         find.widgetWithText(TextField, 'Buscar na transcrição'),
         'rede',
       );
-      await tester.tap(find.text('Filtrar trechos'));
+      await tester.tap(find.byKey(const Key('transcript-search-submit')));
       await tester.pumpAndSettle();
 
       expect(api.lastSegmentQuery, 'rede');
@@ -856,9 +865,18 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-      final seekButtonSize = tester.getSize(
-        find.widgetWithText(OutlinedButton, 'Ir para tempo'),
-      );
+      final detailsToggle = find.byKey(const Key('transcript-details-toggle'));
+      await tester.ensureVisible(detailsToggle);
+      await tester.pumpAndSettle();
+      final detailsToggleSize = tester.getSize(detailsToggle);
+      expect(detailsToggleSize.height, greaterThanOrEqualTo(48));
+      await tester.tap(detailsToggle);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      final seekButton = find.widgetWithText(OutlinedButton, 'Ir para tempo');
+      await tester.ensureVisible(seekButton);
+      await tester.pumpAndSettle();
+      final seekButtonSize = tester.getSize(seekButton);
       expect(seekButtonSize.height, greaterThanOrEqualTo(48));
 
       // Tela 09
@@ -951,7 +969,7 @@ void main() {
       // Abre resultado na Tela 06 e volta via botão voltar
       await tester.tap(find.text('Sempre valide o schema antes de rodar.'));
       await tester.pumpAndSettle();
-      expect(find.text('Origem e tempo manual'), findsOneWidget);
+      expect(find.byType(TranscriptScreen), findsOneWidget);
 
       await tester.tap(find.byTooltip('Voltar'));
       await tester.pumpAndSettle();
@@ -969,7 +987,7 @@ void main() {
       // Abre novamente e volta via PopScope (didPop)
       await tester.tap(find.text('Sempre valide o schema antes de rodar.'));
       await tester.pumpAndSettle();
-      expect(find.text('Origem e tempo manual'), findsOneWidget);
+      expect(find.byType(TranscriptScreen), findsOneWidget);
 
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
@@ -993,7 +1011,7 @@ void main() {
       await tester.ensureVisible(find.text('01:00–01:12'));
       await tester.tap(find.text('01:00–01:12'));
       await tester.pumpAndSettle();
-      expect(find.text('Origem e tempo manual'), findsOneWidget);
+      expect(find.byType(TranscriptScreen), findsOneWidget);
 
       // Volta pelo sistema (PopScope) para a Tela 05 (não para none!)
       await tester.binding.handlePopRoute();

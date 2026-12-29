@@ -55,3 +55,10 @@ repos:
         entry: python scripts/check_secrets.py
         language: system
         pass_filenames: false
+
+      - id: check-workflows
+        name: verify GitHub Actions workflow hardening
+        entry: python scripts/check_workflows.py
+        language: system
+        files: ^\.github/workflows/.*\.ya?ml$
+        pass_filenames: false

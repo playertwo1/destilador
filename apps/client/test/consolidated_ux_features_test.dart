@@ -372,14 +372,25 @@ class _ConsolidatedReadingApi extends DestiladorReadingApi {
     String? sourceId,
     String? collectionId,
     List<String>? tagIds,
+    String? reviewStatus,
     int limit = 50,
     int offset = 0,
-  }) async => HighlightListPage(
-    items: List<HighlightItem>.unmodifiable(_highlights),
-    total: _highlights.length,
-    limit: limit,
-    offset: offset,
-  );
+  }) async {
+    final filtered = _highlights.where((h) {
+      if (reviewStatus != null &&
+          reviewStatus.isNotEmpty &&
+          h.reviewStatus != reviewStatus) {
+        return false;
+      }
+      return true;
+    }).toList();
+    return HighlightListPage(
+      items: List<HighlightItem>.unmodifiable(filtered),
+      total: filtered.length,
+      limit: limit,
+      offset: offset,
+    );
+  }
 
   @override
   Future<List<HighlightItem>> listHighlightReviewQueue({
@@ -393,9 +404,14 @@ class _ConsolidatedReadingApi extends DestiladorReadingApi {
     String highlightId,
     String action,
   ) async {
+    const allowed = <String>{'reviewed', 'mastered', 'snoozed'};
+    if (!allowed.contains(action)) {
+      throw ApiException(422, 'VALIDATION_ERROR', 'Invalid action: $action');
+    }
     lastReviewedHighlightId = highlightId;
     lastReviewAction = action;
-    final current = _highlights.firstWhere((h) => h.id == highlightId);
+    final idx = _highlights.indexWhere((h) => h.id == highlightId);
+    final current = _highlights[idx];
     final updated = HighlightItem(
       id: current.id,
       sourceId: current.sourceId,
@@ -407,10 +423,11 @@ class _ConsolidatedReadingApi extends DestiladorReadingApi {
       formattedRange: current.formattedRange,
       quote: current.quote,
       note: current.note,
-      reviewStatus: action == 'master' ? 'mastered' : current.reviewStatus,
+      reviewStatus: action == 'mastered' ? 'mastered' : current.reviewStatus,
       reviewCount: current.reviewCount + 1,
       createdAt: current.createdAt,
     );
+    _highlights[idx] = updated;
     _reviewQueue.removeWhere((h) => h.id == highlightId);
     return updated;
   }
@@ -721,7 +738,7 @@ void main() {
       await tester.tap(find.byKey(const Key('review_master_hl-1')));
       await tester.pumpAndSettle();
       expect(readingApi.lastReviewedHighlightId, 'hl-1');
-      expect(readingApi.lastReviewAction, 'master');
+      expect(readingApi.lastReviewAction, 'mastered');
 
       await tester.tap(find.byKey(const Key('global_highlight_card_hl-1')));
       await tester.pumpAndSettle();
@@ -913,6 +930,163 @@ void main() {
 
       expect(find.byType(ProcessingScreen), findsOneWidget);
       expect(find.byKey(const Key('job_source_title')), findsOneWidget);
+    },
+  );
+
+  test('FileClientStateStore serializes concurrent writes safely without temp-file collision', () async {
+    final tmpDir = await Directory.systemTemp.createTemp(
+      'destilador_concurrent_',
+    );
+    addTearDown(() => tmpDir.delete(recursive: true));
+    final file = File('${tmpDir.path}/state.json');
+    final store = FileClientStateStore(file: file);
+
+    await Future.wait<void>(<Future<void>>[
+      for (var i = 0; i < 15; i++) store.saveActiveJobId('job-$i'),
+      store.saveBaseUrl('http://127.0.0.1:8765'),
+      store.saveQueuedJobIds(const <String>['q1', 'q2']),
+    ]);
+
+    expect(await store.loadBaseUrl(), 'http://127.0.0.1:8765');
+    expect(await store.loadQueuedJobIds(), const <String>['q1', 'q2']);
+    expect(await store.loadActiveJobId(), isNotNull);
+  });
+
+  testWidgets(
+    'SettingsScreen disables integrations toggle and keeps it unavailable',
+    (tester) async {
+      final api = _ConsolidatedFakeApi();
+      final readingApi = _ConsolidatedReadingApi();
+      final store = MemoryClientStateStore();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildDestiladorTheme(),
+          home: Scaffold(
+            body: SettingsScreen(
+              apiClient: api,
+              readingApi: readingApi,
+              stateStore: store,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final toggleFinder = find.byKey(
+        const Key('settings_integrations_toggle'),
+      );
+      await tester.ensureVisible(toggleFinder);
+      final toggle = tester.widget<SwitchListTile>(toggleFinder);
+      expect(toggle.value, isFalse);
+      expect(toggle.onChanged, isNull);
+    },
+  );
+
+  testWidgets(
+    'LibraryScreen uses lazy SliverList.builder and does not build offscreen items for 200 sources',
+    (tester) async {
+      final manySources = List<SourceItem>.generate(
+        200,
+        (i) => SourceItem(
+          id: 'src-$i',
+          kind: 'audio',
+          title: 'Episódio $i',
+          language: 'pt-BR',
+          status: 'ready',
+        ),
+      );
+      final api = _ConsolidatedFakeApi(sources: manySources);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildDestiladorTheme(),
+          home: Scaffold(
+            body: LibraryScreen(
+              apiClient: api,
+              onNewContent: () {},
+              onOpenSource: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Episódio 0'), findsOneWidget);
+      expect(find.text('Episódio 199'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'LibraryScreen Highlights filters by collection/tag and re-applies review_status after review',
+    (tester) async {
+      final api = _ConsolidatedFakeApi(
+        collections: const <CollectionItem>[
+          CollectionItem(id: 'col-1', name: 'Pesquisa', sourceCount: 1),
+        ],
+        tags: const <TagItem>[
+          TagItem(id: 'tag-1', name: 'arquitetura', sourceCount: 1),
+        ],
+      );
+      const activeHl = HighlightItem(
+        id: 'hl-active',
+        sourceId: 'src-1',
+        transcriptId: 'tr-1',
+        formattedRange: '00:05–00:12',
+        sourceTitle: 'Aula Local-First',
+        segmentId: 'seg-1',
+        startMs: 5000,
+        endMs: 12000,
+        quote: 'Destaque ativo.',
+        reviewStatus: 'active',
+        createdAt: '2026-12-28T10:00:00Z',
+      );
+      final readingApi = _ConsolidatedReadingApi(
+        highlights: <HighlightItem>[activeHl],
+        reviewQueue: <HighlightItem>[activeHl],
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildDestiladorTheme(),
+          home: Scaffold(
+            body: LibraryScreen(
+              apiClient: api,
+              readingApi: readingApi,
+              onNewContent: () {},
+              onOpenSource: (_) {},
+              onOpenHighlight: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Destaques'));
+      await tester.pumpAndSettle();
+
+      // Filtra por Ativos e domina o destaque -> card sai da lista filtrada e mostra empty state de filtro
+      await tester.tap(find.byKey(const Key('highlights_filter_active')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('global_highlight_card_hl-active')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const Key('review_master_hl-active')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('global_highlight_card_hl-active')),
+        findsNothing,
+      );
+      expect(find.byKey(const Key('highlights_empty_state')), findsOneWidget);
+      expect(
+        find.text('Nenhum destaque corresponde aos filtros'),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('highlights_empty_clear_filters_button')),
+        findsOneWidget,
+      );
     },
   );
 }
