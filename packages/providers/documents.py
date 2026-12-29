@@ -24,9 +24,11 @@ from packages.providers.subtitles import SubtitleSegment
 
 SEGMENT_DURATION_MS = 1000
 MAX_SEGMENT_CHARS = 2000
+MAX_PDF_PAGES = 5000
 
 _MULTI_SPACE_RE = re.compile(r"[ \t\f\v]+")
 _BLANK_LINES_RE = re.compile(r"\n{2,}")
+_XML_ENTITY_RE = re.compile(rb"<!\s*entity\b", re.IGNORECASE)
 _HTML_BLOCK_TAGS: frozenset[str] = frozenset(
     {
         "p",
@@ -108,6 +110,14 @@ def _build_segments(raw_blocks: list[str]) -> list[SubtitleSegment]:
     ]
 
 
+def _parse_xml(xml_bytes: bytes) -> ET.Element:
+    """Faz o parse de XML interno recusando declarações ENTITY (expansão de entidades)."""
+    # Remover NULs cobre também XML em UTF-16.
+    if _XML_ENTITY_RE.search(xml_bytes.replace(b"\x00", b"")):
+        raise _validation_error("XML interno do documento contém ENTITY não permitido.")
+    return ET.fromstring(xml_bytes)
+
+
 def _read_zip_member_limited(
     zf: zipfile.ZipFile,
     info: zipfile.ZipInfo,
@@ -150,8 +160,8 @@ def _open_safe_zip(data: bytes) -> tuple[zipfile.ZipFile, dict[str, zipfile.ZipI
     total_uncompressed = 0
     by_name: dict[str, zipfile.ZipInfo] = {}
     for info in infos:
-        name = info.filename
-        if name.startswith(("/", "\\")) or ".." in PurePosixPath(name).parts:
+        name = info.filename.replace("\\", "/")
+        if name.startswith("/") or ".." in PurePosixPath(name).parts:
             zf.close()
             raise _validation_error("Contêiner ZIP contém caminho interno inválido.")
         if info.file_size > MAX_ZIP_ENTRY_BYTES:
@@ -225,6 +235,8 @@ def extract_pdf_segments(data: bytes) -> list[SubtitleSegment]:
         reader = PdfReader(io.BytesIO(data))
         if reader.is_encrypted:
             raise _validation_error("PDF protegido por senha não é suportado para extração.")
+        if len(reader.pages) > MAX_PDF_PAGES:
+            raise _validation_error(f"PDF excede o limite de {MAX_PDF_PAGES} páginas.")
         raw_blocks: list[str] = []
         for page in reader.pages:
             raw_page_text = page.extract_text() or ""
@@ -264,7 +276,7 @@ def extract_docx_segments(data: bytes) -> list[SubtitleSegment]:
         zf.close()
 
     try:
-        root = ET.fromstring(xml_bytes)
+        root = _parse_xml(xml_bytes)
     except ET.ParseError as exc:
         raise _validation_error("Conteúdo XML interno do DOCX está corrompido.") from exc
 
@@ -304,7 +316,7 @@ def _resolve_epub_content_paths(
     remaining_budget -= len(container_bytes)
 
     try:
-        container_root = ET.fromstring(container_bytes)
+        container_root = _parse_xml(container_bytes)
     except ET.ParseError as exc:
         raise _validation_error("Arquivo 'META-INF/container.xml' do EPUB corrompido.") from exc
 
@@ -322,7 +334,7 @@ def _resolve_epub_content_paths(
         opf_bytes = _read_zip_member_limited(zf, opf_info, remaining_budget)
         remaining_budget -= len(opf_bytes)
         try:
-            opf_root = ET.fromstring(opf_bytes)
+            opf_root = _parse_xml(opf_bytes)
         except ET.ParseError as exc:
             raise _validation_error("Manifesto OPF do EPUB está corrompido.") from exc
 

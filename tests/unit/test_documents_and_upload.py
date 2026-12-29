@@ -253,6 +253,46 @@ def test_zip_bomb_limits_and_path_traversal_rejected() -> None:
     assert exc_trav.value.status_code == 422
 
 
+def test_zip_backslash_traversal_and_xml_entities_rejected() -> None:
+    traversal_zip = _make_plain_zip_bytes(
+        {"word/document.xml": b"<w:document/>", "sub\\..\\..\\evil.txt": b"nope"}
+    )
+    with pytest.raises(DestiladorError):
+        validate_magic_bytes(traversal_zip, ".docx")
+    with pytest.raises(DestiladorError):
+        extract_document_segments(traversal_zip, ".docx")
+
+    xml = (
+        '<?xml version="1.0" encoding="{}"?><!DOCTYPE d [<!ENTITY a "x">]><d><p><t>&a;</t></p></d>'
+    )
+    for encoding in ("utf-8", "utf-16"):
+        payload = _make_plain_zip_bytes(
+            {"word/document.xml": xml.format(encoding).encode(encoding)}
+        )
+        with pytest.raises(DestiladorError, match="ENTITY"):
+            extract_document_segments(payload, ".docx")
+
+
+def test_pdf_page_limit_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("packages.providers.documents.MAX_PDF_PAGES", 0)
+    with pytest.raises(DestiladorError, match="páginas"):
+        extract_document_segments(_make_pdf_bytes(["texto"]), ".pdf")
+
+
+def test_document_upload_has_own_size_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("services.api.routes_ingest.MAX_TEXT_UPLOAD_BYTES", 8)
+    client, _, _ = _build_test_app(tmp_path)
+    response = client.post(
+        "/v1/sources/upload",
+        headers=_auth_headers(),
+        files={"file": ("nota.txt", b"texto maior que oito bytes", "text/plain")},
+        data={"title": "Nota", "permission_confirmed": "true"},
+    )
+    assert response.status_code == 413
+
+
 def test_preflight_documents_supported_without_asr() -> None:
     for filename in ("artigo.pdf", "livro.epub", "relatorio.docx", "notas.md", "texto.txt"):
         res = preflight_check(

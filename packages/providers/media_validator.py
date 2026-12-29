@@ -20,6 +20,9 @@ from packages.providers.url_rss import ResolverFn, SupportedUrlAdapter
 DEFAULT_MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB
 DEFAULT_MAX_DURATION_MS = 10_800_000  # 3 horas
 
+# Documentos e legendas são lidos inteiros em memória; mídia segue só o limite geral.
+MAX_TEXT_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MiB
+
 MAX_ZIP_ENTRIES = 1000
 MAX_ZIP_UNCOMPRESSED_BYTES = 100 * 1024 * 1024  # 100 MiB
 MAX_ZIP_ENTRY_BYTES = 20 * 1024 * 1024  # 20 MiB
@@ -134,8 +137,8 @@ def _validate_zip_document_structure(data: bytes, required_entry: str) -> bool:
             total_uncompressed = 0
             names: set[str] = set()
             for info in infos:
-                name = info.filename
-                if name.startswith(("/", "\\")) or ".." in PurePosixPath(name).parts:
+                name = info.filename.replace("\\", "/")
+                if name.startswith("/") or ".." in PurePosixPath(name).parts:
                     raise DestiladorError(
                         ErrorCode.VALIDATION_ERROR,
                         "Contêiner ZIP contém caminho interno inválido.",

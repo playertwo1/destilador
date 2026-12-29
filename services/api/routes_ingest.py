@@ -17,6 +17,7 @@ from packages.providers.media_validator import (
     DEFAULT_MAX_DURATION_MS,
     DEFAULT_MAX_UPLOAD_BYTES,
     DOCUMENT_EXTENSIONS,
+    MAX_TEXT_UPLOAD_BYTES,
     SUBTITLE_EXTENSIONS,
     preflight_check,
     preflight_check_with_canonical,
@@ -255,6 +256,8 @@ async def _ingest_single_upload_file(
 ) -> tuple[str, dict[str, Any]]:
     """Processa um único UploadFile e retorna `('created'|'duplicate', payload)`."""
     _, ext = validate_filename_and_extension(file.filename)
+    if ext in SUBTITLE_EXTENSIONS or ext in DOCUMENT_EXTENSIONS:
+        max_upload_bytes = min(max_upload_bytes, MAX_TEXT_UPLOAD_BYTES)
     tmp_path, sha256, byte_size, head = await stream_upload_to_tempfile(
         file,
         max_bytes=max_upload_bytes,
