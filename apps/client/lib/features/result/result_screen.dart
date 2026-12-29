@@ -22,16 +22,16 @@ String _supportKindLabel(String raw) {
   }
 }
 
-Color _supportKindColor(String raw) {
+Color _supportKindColor(String raw, DestiladorThemeColors palette) {
   switch (raw.toLowerCase()) {
     case 'direct':
-      return DestiladorColors.action;
+      return palette.action;
     case 'synthesis':
-      return DestiladorColors.warning;
+      return palette.warning;
     case 'inference':
-      return DestiladorColors.textSecondary;
+      return palette.textSecondary;
     default:
-      return DestiladorColors.textSecondary;
+      return palette.textSecondary;
   }
 }
 
@@ -466,9 +466,11 @@ class _ResultScreenState extends State<ResultScreen> {
                                     .clamp(0.08, 1.0)
                                     .toDouble(),
                                 minHeight: 10,
-                                backgroundColor: DestiladorColors.bg,
-                                valueColor: const AlwaysStoppedAnimation<Color>(
-                                  DestiladorColors.action,
+                                backgroundColor: DestiladorThemeColors.of(
+                                  context,
+                                ).surfaceLow,
+                                valueColor: AlwaysStoppedAnimation<Color>(
+                                  DestiladorThemeColors.of(context).action,
                                 ),
                               ),
                             ),
@@ -605,7 +607,8 @@ class _ResultScreenState extends State<ResultScreen> {
   }
 
   Widget _buildInsightCard(InsightItem insight, TextTheme textTheme) {
-    final supportColor = _supportKindColor(insight.supportKind);
+    final palette = DestiladorThemeColors.of(context);
+    final supportColor = _supportKindColor(insight.supportKind, palette);
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(DestiladorTokens.space4),
@@ -640,7 +643,9 @@ class _ResultScreenState extends State<ResultScreen> {
                   ),
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: DestiladorColors.border),
+                    border: Border.all(
+                      color: DestiladorThemeColors.of(context).border,
+                    ),
                   ),
                   child: Text(
                     'Relevância ${insight.relevance}/3',
@@ -681,11 +686,13 @@ class _ResultScreenState extends State<ResultScreen> {
                         width: double.infinity,
                         padding: const EdgeInsets.all(DestiladorTokens.space3),
                         decoration: BoxDecoration(
-                          color: DestiladorColors.bg,
+                          color: DestiladorThemeColors.of(context).surfaceLow,
                           borderRadius: BorderRadius.circular(
                             DestiladorTokens.radiusSm,
                           ),
-                          border: Border.all(color: DestiladorColors.border),
+                          border: Border.all(
+                            color: DestiladorThemeColors.of(context).border,
+                          ),
                         ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -698,7 +705,8 @@ class _ResultScreenState extends State<ResultScreen> {
                                 Text(
                                   ev.formattedRange,
                                   style: textTheme.labelLarge?.copyWith(
-                                    color: DestiladorColors.action,
+                                    color: DestiladorThemeColors.of(context)
+                                        .action,
                                     fontFeatures:
                                         DestiladorTokens.tabularFigures,
                                   ),
@@ -714,7 +722,7 @@ class _ResultScreenState extends State<ResultScreen> {
                               Text(
                                 ev.quote,
                                 style: textTheme.bodySmall?.copyWith(
-                                  color: DestiladorColors.text,
+                                  color: DestiladorThemeColors.of(context).text,
                                 ),
                               ),
                             ],

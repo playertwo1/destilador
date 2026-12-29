@@ -20,6 +20,7 @@ Use Flutter 3.47.9 resolvido via `-FlutterBin`, `$env:FLUTTER_BIN` ou `PATH`. NÃ
   python scripts/check_versions.py
   python scripts/check_openapi.py
   python scripts/check_secrets.py
+  python scripts/check_workflows.py
   pytest -q
   ```
 - Cliente Flutter (`apps/client`, com modo estrito em `analysis_options.yaml`):

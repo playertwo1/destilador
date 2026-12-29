@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import FileResponse, Response
@@ -15,6 +15,7 @@ from packages.domain.models import (
     HighlightListOut,
     HighlightOut,
     HighlightReviewIn,
+    HighlightUpdateIn,
 )
 from packages.storage.blobs import BlobStore
 from packages.storage.db import Database
@@ -39,6 +40,7 @@ def create_highlights_router(
         source_id: Annotated[str | None, Query()] = None,
         collection_id: Annotated[str | None, Query()] = None,
         tag_ids: Annotated[list[str] | None, Query()] = None,
+        review_status: Annotated[Literal["active", "mastered", "archived"] | None, Query()] = None,
         limit: Annotated[int, Query(ge=1, le=200)] = 50,
         offset: Annotated[int, Query(ge=0)] = 0,
     ) -> dict[str, Any]:
@@ -46,6 +48,7 @@ def create_highlights_router(
             source_id=source_id,
             collection_id=collection_id,
             tag_ids=tag_ids,
+            review_status=review_status,
             limit=limit,
             offset=offset,
         )
@@ -106,6 +109,19 @@ def create_highlights_router(
             segment_id=payload.segment_id,
             note=payload.note,
             quote=payload.quote,
+        )
+
+    @router.patch(
+        "/v1/highlights/{highlight_id}",
+        response_model=HighlightOut,
+    )
+    def update_highlight(
+        highlight_id: str,
+        payload: HighlightUpdateIn,
+    ) -> dict[str, Any]:
+        return highlights_repo.update_highlight_note(
+            highlight_id=highlight_id,
+            note=payload.note,
         )
 
     @router.delete(

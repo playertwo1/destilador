@@ -458,7 +458,7 @@ Prioridade de implementação: **valor comprovado > evidência > estabilidade > 
 | AC-18 | P0 | Fluxos das dez telas operam com dados reais de fixture, sem botões inertes; erros, vazio e acessibilidade testados |
 | AC-19 | P0 | Integrações desativadas ou indisponíveis não quebram ingestão, pesquisa, exportação ou Q&A |
 | AC-20 | P1 | Benchmark de precisão/latência conforme metas da seção 3; publicar métricas reais e limitações |
-| AC-21 | P1 | Interface suporta 360 dp, landscape e desktop amplo, tela ampliada, foco e navegação por teclado |
+| AC-21 | P0 | Interface suporta 320–1280 px (compacto, tablet e desktop), landscape, escala até 200% sem overflow, contraste WCAG 2.1 AA, foco visível e navegação por teclado |
 | AC-22 | P1 | Consulta em PT-BR sobre fonte em inglês com evidência preservada no idioma original |
 | AC-23 | P1 | Perfil remoto com orçamento excedido: abortar chamadas seguintes, manter resultados anteriores e exibir custo estimado |
 

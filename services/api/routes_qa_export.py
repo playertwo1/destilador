@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 import os
 from pathlib import Path
 from typing import Any
@@ -15,7 +13,6 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from packages.domain.errors import DestiladorError, ErrorCode
-from packages.domain.models import new_uuid, utc_now_iso
 from packages.providers.exporter import create_export, resolve_export_file
 from packages.providers.llm import DEFAULT_OLLAMA_BASE_URL
 from packages.providers.qa import (
@@ -351,58 +348,60 @@ def create_qa_export_router(
             "message": "Configuração remota validada sem exposição de credenciais.",
         }
 
-    @router.post("/v1/integrations/{destination}/preview")
+    @router.post(
+        "/v1/integrations/{destination}/preview",
+        responses={
+            403: {"description": "Integração desativada por padrão."},
+            501: {
+                "description": (
+                    "Integração externa indisponível: conector de entrega ainda não implementado."
+                )
+            },
+        },
+        description=(
+            "Indisponível até que um worker de entrega externa seja implementado. "
+            "Retorna 403 quando integrations_enabled está desativado e 501 quando ativado."
+        ),
+    )
     def integration_preview_endpoint(
         destination: str,
         payload: IntegrationPayloadIn | None = None,
     ) -> dict[str, Any]:
+        _ = payload
         dest = destination.strip().lower()
         _ensure_integration_enabled(db, dest)
-        body = payload or IntegrationPayloadIn()
-        return {
-            "destination": dest,
-            "mode": "preview",
-            "source_id": body.source_id,
-            "export_id": body.export_id,
-            "status": "ready",
-        }
+        raise DestiladorError(
+            ErrorCode.SERVICE_UNAVAILABLE,
+            "Integração externa indisponível: o conector de entrega ainda não foi implementado.",
+            status_code=501,
+        )
 
-    @router.post("/v1/integrations/{destination}/send")
+    @router.post(
+        "/v1/integrations/{destination}/send",
+        responses={
+            403: {"description": "Integração desativada por padrão."},
+            501: {
+                "description": (
+                    "Integração externa indisponível: conector de entrega ainda não implementado."
+                )
+            },
+        },
+        description=(
+            "Indisponível até que um worker de entrega externa seja implementado. "
+            "Retorna 403 quando integrations_enabled está desativado e 501 quando ativado."
+        ),
+    )
     def integration_send_endpoint(
         destination: str,
         payload: IntegrationPayloadIn | None = None,
     ) -> dict[str, Any]:
+        _ = payload
         dest = destination.strip().lower()
         _ensure_integration_enabled(db, dest)
-        body = payload or IntegrationPayloadIn()
-        if not body.consent:
-            raise DestiladorError(
-                ErrorCode.FORBIDDEN,
-                "Consentimento explícito obrigatório para envio externo.",
-                status_code=403,
-            )
-        event_id = new_uuid()
-        now = utc_now_iso()
-        digest = hashlib.sha256(
-            json.dumps(
-                {"destination": dest, "source_id": body.source_id, "export_id": body.export_id},
-                sort_keys=True,
-            ).encode("utf-8")
-        ).hexdigest()
-        with db.connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO integration_events
-                    (id, destination, payload_hash, consent_at, status, error_code, delivered_at)
-                VALUES (?, ?, ?, ?, 'queued', NULL, NULL)
-                """,
-                (event_id, dest, digest, now),
-            )
-        return {
-            "event_id": event_id,
-            "destination": dest,
-            "payload_hash": digest,
-            "status": "queued",
-        }
+        raise DestiladorError(
+            ErrorCode.SERVICE_UNAVAILABLE,
+            "Integração externa indisponível: o conector de entrega ainda não foi implementado.",
+            status_code=501,
+        )
 
     return router

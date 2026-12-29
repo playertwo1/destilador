@@ -52,7 +52,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   String _selectedProvider = 'local_ollama';
   bool _remoteEnabled = false;
-  bool _integrationsEnabled = false;
 
   bool _loading = true;
   bool _testingProvider = false;
@@ -110,7 +109,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
             _selectedProvider = provider;
           }
           _remoteEnabled = settings['remote_enabled'] == true;
-          _integrationsEnabled = settings['integrations_enabled'] == true;
         });
       }
     } on ApiException catch (e) {
@@ -309,17 +307,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _remoteEnabled = previousRemote;
         _selectedProvider = previousProvider;
       });
-    }
-  }
-
-  Future<void> _toggleIntegrations(bool value) async {
-    final previous = _integrationsEnabled;
-    setState(() => _integrationsEnabled = value);
-    final ok = await _patchSettings(<String, dynamic>{
-      'integrations_enabled': value,
-    });
-    if (!ok && mounted) {
-      setState(() => _integrationsEnabled = previous);
     }
   }
 
@@ -790,13 +777,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
             SwitchListTile(
               key: const Key('settings_integrations_toggle'),
               contentPadding: EdgeInsets.zero,
-              value: _integrationsEnabled,
+              value: false,
               title: const Text('Integrações Lúmen / Segundamente'),
               subtitle: const Text(
-                'Desligadas por padrão. Tokens nunca são exibidos completos '
-                'nesta tela.',
+                'Indisponível nesta versão. A entrega externa ainda não foi '
+                'implementada; use Exportação em Markdown/JSON.',
               ),
-              onChanged: _toggleIntegrations,
+              onChanged: null,
             ),
           ],
         ),

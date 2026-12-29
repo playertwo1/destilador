@@ -130,6 +130,14 @@ class HighlightCreate(BaseModel):
     quote: str | None = Field(default=None, max_length=10_000)
 
 
+class HighlightUpdateIn(BaseModel):
+    """Payload de atualização não destrutiva da nota de um destaque manual."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    note: str | None = Field(default=None, max_length=10_000)
+
+
 class HighlightOut(BaseModel):
     """Representação pública de um destaque manual de transcrição."""
 

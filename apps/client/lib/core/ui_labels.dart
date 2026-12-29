@@ -32,6 +32,8 @@ String formatTranscriptMethodLabel(String method) {
     case 'whisper':
     case 'faster_whisper':
       return 'Transcrição automática';
+    case 'document_extract':
+      return 'Texto extraído';
     default:
       return 'Transcrição';
   }

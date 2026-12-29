@@ -30,7 +30,7 @@ _VTT_TIME_FULL_RE = re.compile(r"^(\d{2,}):([0-5]\d):([0-5]\d)\.(\d{3})$")
 _VTT_TIME_SHORT_RE = re.compile(r"^([0-5]\d):([0-5]\d)\.(\d{3})$")
 _VTT_HEADER_RE = re.compile(r"^WEBVTT(?:[ \t].*)?$")
 _INDEX_LINE_RE = re.compile(r"^\d+$")
-_VALID_METHODS = frozenset({"human_caption", "auto_caption", "asr"})
+_VALID_METHODS = frozenset({"human_caption", "auto_caption", "asr", "document_extract"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -244,7 +244,7 @@ def persist_subtitle_transcript(
     duration_ms = max(seg.end_ms for seg in segments)
     transcript_id = new_uuid()
     created_at = utc_now_iso()
-    asr_skipped = method in ("human_caption", "auto_caption")
+    asr_skipped = method in ("human_caption", "auto_caption", "document_extract")
     quality_flags_json = json.dumps({"asr_skipped": asr_skipped}, ensure_ascii=False)
 
     with db.connect() as conn:

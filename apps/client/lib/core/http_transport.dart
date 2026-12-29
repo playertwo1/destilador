@@ -4,6 +4,15 @@ import 'dart:typed_data';
 
 import 'models.dart';
 
+/// Evento Server-Sent Events (SSE) recebido do motor local.
+class SseEvent {
+  const SseEvent({this.id, this.event, required this.data});
+
+  final String? id;
+  final String? event;
+  final String data;
+}
+
 /// Especificação de arquivo para envio multipart streaming ou por bytes.
 class MultipartFileSpec {
   const MultipartFileSpec({
@@ -48,7 +57,7 @@ class DestiladorHttpTransport {
 
   HttpClient get httpClient => _httpClient;
 
-  Uri buildUri(String path, [Map<String, String?>? query]) {
+  Uri buildUri(String path, [Map<String, Object?>? query]) {
     final base = baseUrlProvider();
     final normalizedBase = base.endsWith('/')
         ? base.substring(0, base.length - 1)
@@ -56,11 +65,23 @@ class DestiladorHttpTransport {
     final cleanPath = path.startsWith('/') ? path : '/$path';
     final uri = Uri.parse('$normalizedBase$cleanPath');
     if (query == null) return uri;
-    final filtered = <String, String>{};
+    final filtered = <String, dynamic>{};
     for (final entry in query.entries) {
-      final value = entry.value?.trim();
-      if (value != null && value.isNotEmpty) {
-        filtered[entry.key] = value;
+      final raw = entry.value;
+      if (raw == null) continue;
+      if (raw is Iterable) {
+        final values = raw
+            .map((e) => e?.toString().trim() ?? '')
+            .where((e) => e.isNotEmpty)
+            .toList(growable: false);
+        if (values.isNotEmpty) {
+          filtered[entry.key] = values;
+        }
+      } else {
+        final value = raw.toString().trim();
+        if (value.isNotEmpty) {
+          filtered[entry.key] = value;
+        }
       }
     }
     if (filtered.isEmpty) return uri;
@@ -153,7 +174,7 @@ class DestiladorHttpTransport {
   Future<dynamic> sendJson(
     String method,
     String path, {
-    Map<String, String?>? query,
+    Map<String, Object?>? query,
     Map<String, dynamic>? body,
     Map<String, String>? extraHeaders,
   }) async {
@@ -350,6 +371,90 @@ class DestiladorHttpTransport {
       return decoded;
     }
     throw parseError(response.statusCode, decoded, raw);
+  }
+
+  Stream<SseEvent> openSse(
+    String path, {
+    Map<String, Object?>? query,
+    String? lastEventId,
+  }) async* {
+    HttpClientResponse response;
+    try {
+      final uri = buildUri(path, query);
+      final request = await _httpClient.openUrl('GET', uri).timeout(timeout);
+      applyHeaders(request, json: false, accept: 'text/event-stream');
+      request.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
+      final trimmedLastId = lastEventId?.trim();
+      if (trimmedLastId != null && trimmedLastId.isNotEmpty) {
+        request.headers.set('Last-Event-ID', trimmedLastId);
+      }
+      response = await request.close().timeout(timeout);
+    } catch (e) {
+      throw _mapTransportError(e, 'Não foi possível abrir stream SSE');
+    }
+
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      final raw = await response
+          .transform(utf8.decoder)
+          .join()
+          .timeout(timeout);
+      throw parseError(response.statusCode, tryDecode(raw), raw);
+    }
+
+    String? currentId;
+    String? currentEvent;
+    final dataLines = <String>[];
+
+    SseEvent? flush() {
+      if (dataLines.isEmpty) {
+        currentId = null;
+        currentEvent = null;
+        return null;
+      }
+      final event = SseEvent(
+        id: currentId,
+        event: currentEvent,
+        data: dataLines.join('\n'),
+      );
+      currentId = null;
+      currentEvent = null;
+      dataLines.clear();
+      return event;
+    }
+
+    try {
+      final lines = response
+          .transform(utf8.decoder)
+          .transform(const LineSplitter());
+      await for (final line in lines) {
+        if (line.isEmpty) {
+          final event = flush();
+          if (event != null) yield event;
+          continue;
+        }
+        if (line.startsWith(':')) {
+          continue;
+        }
+        final colonIdx = line.indexOf(':');
+        final field = colonIdx == -1 ? line : line.substring(0, colonIdx);
+        var value = colonIdx == -1 ? '' : line.substring(colonIdx + 1);
+        if (value.startsWith(' ')) {
+          value = value.substring(1);
+        }
+        switch (field) {
+          case 'id':
+            currentId = value;
+          case 'event':
+            currentEvent = value;
+          case 'data':
+            dataLines.add(value);
+        }
+      }
+      final trailing = flush();
+      if (trailing != null) yield trailing;
+    } catch (e) {
+      throw _mapTransportError(e, 'Stream SSE interrompido');
+    }
   }
 
   void close({bool force = false}) {

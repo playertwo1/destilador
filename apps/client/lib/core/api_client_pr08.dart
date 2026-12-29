@@ -42,12 +42,24 @@ abstract class DestiladorReadingApi {
     String? quote,
   });
 
+  Future<HighlightItem> updateHighlight(
+    String highlightId, {
+    String? note,
+  }) async {
+    throw const ApiException(
+      501,
+      'NOT_IMPLEMENTED',
+      'Edição de destaque indisponível.',
+    );
+  }
+
   Future<void> deleteHighlight(String highlightId);
 
   Future<HighlightListPage> listAllHighlights({
     String? sourceId,
     String? collectionId,
     List<String>? tagIds,
+    String? reviewStatus,
     int limit = 50,
     int offset = 0,
   }) async => HighlightListPage(
@@ -172,7 +184,7 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
   Future<dynamic> _sendJson(
     String method,
     String path, {
-    Map<String, String?>? query,
+    Map<String, Object?>? query,
     Map<String, dynamic>? body,
   }) {
     return _transport.sendJson(method, path, query: query, body: body);
@@ -352,6 +364,25 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
   }
 
   @override
+  Future<HighlightItem> updateHighlight(
+    String highlightId, {
+    String? note,
+  }) async {
+    final trimmed = note?.trim();
+    final res = await _sendJson(
+      'PATCH',
+      '/v1/highlights/$highlightId',
+      body: <String, dynamic>{
+        'note': (trimmed == null || trimmed.isEmpty) ? null : trimmed,
+      },
+    );
+    if (res is Map<String, dynamic>) {
+      return HighlightItem.fromJson(res);
+    }
+    throw const ApiException(500, 'INVALID_RESPONSE', 'Resposta inválida.');
+  }
+
+  @override
   Future<void> deleteHighlight(String highlightId) async {
     await _sendJson('DELETE', '/v1/highlights/$highlightId');
   }
@@ -361,18 +392,26 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
     String? sourceId,
     String? collectionId,
     List<String>? tagIds,
+    String? reviewStatus,
     int limit = 50,
     int offset = 0,
   }) async {
+    final cleanedTags = tagIds
+        ?.map((t) => t.trim())
+        .where((t) => t.isNotEmpty)
+        .toList(growable: false);
     final res = await _sendJson(
       'GET',
       '/v1/highlights',
-      query: <String, String?>{
+      query: <String, Object?>{
         if (sourceId != null && sourceId.trim().isNotEmpty)
           'source_id': sourceId.trim(),
         if (collectionId != null && collectionId.trim().isNotEmpty)
           'collection_id': collectionId.trim(),
-        if (tagIds != null && tagIds.isNotEmpty) 'tag_ids': tagIds.first,
+        if (cleanedTags != null && cleanedTags.isNotEmpty)
+          'tag_ids': cleanedTags,
+        if (reviewStatus != null && reviewStatus.trim().isNotEmpty)
+          'review_status': reviewStatus.trim().toLowerCase(),
         'limit': limit.toString(),
         'offset': offset.toString(),
       },
@@ -394,14 +433,19 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
     String? collectionId,
     List<String>? tagIds,
   }) async {
+    final cleanedTags = tagIds
+        ?.map((t) => t.trim())
+        .where((t) => t.isNotEmpty)
+        .toList(growable: false);
     final res = await _sendJson(
       'GET',
       '/v1/highlights/review',
-      query: <String, String?>{
+      query: <String, Object?>{
         'limit': limit.toString(),
         if (collectionId != null && collectionId.trim().isNotEmpty)
           'collection_id': collectionId.trim(),
-        if (tagIds != null && tagIds.isNotEmpty) 'tag_ids': tagIds.first,
+        if (cleanedTags != null && cleanedTags.isNotEmpty)
+          'tag_ids': cleanedTags,
       },
     );
     if (res is List) {

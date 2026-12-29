@@ -12,9 +12,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from packages.domain.errors import DestiladorError, ErrorCode
 from packages.domain.models import new_uuid, utc_now_iso
+from packages.providers.documents import extract_document_segments
 from packages.providers.media_validator import (
     DEFAULT_MAX_DURATION_MS,
     DEFAULT_MAX_UPLOAD_BYTES,
+    DOCUMENT_EXTENSIONS,
+    MAX_TEXT_UPLOAD_BYTES,
     SUBTITLE_EXTENSIONS,
     preflight_check,
     preflight_check_with_canonical,
@@ -101,8 +104,9 @@ def _finalize_staged_upload_sync(
             )
 
         is_subtitle = ext in SUBTITLE_EXTENSIONS
+        is_document = ext in DOCUMENT_EXTENSIONS
         parsed_segments = None
-        if is_subtitle:
+        if is_subtitle or is_document:
             data = tmp_path.read_bytes()
             mime = validate_magic_bytes(data, ext)
         else:
@@ -119,6 +123,8 @@ def _finalize_staged_upload_sync(
                     status_code=422,
                 ) from exc
             parsed_segments = parse_subtitles(text, ext)
+        elif is_document:
+            parsed_segments = extract_document_segments(data, ext)
 
         stored_sha, safe_rel_path, byte_size = blobs.promote_staged_file(
             tmp_path,
@@ -131,7 +137,7 @@ def _finalize_staged_upload_sync(
     source_id = new_uuid()
     media_asset_id = new_uuid()
     created_at = utc_now_iso()
-    kind = "subtitle" if is_subtitle else "media"
+    kind = "subtitle" if is_subtitle else ("document" if is_document else "media")
     duration_ms = max(s.end_ms for s in parsed_segments) if parsed_segments else None
 
     with db.write_transaction() as conn:
@@ -200,14 +206,14 @@ def _finalize_staged_upload_sync(
             (source_id, source_id, clean_title),
         )
 
-    if is_subtitle and parsed_segments is not None:
+    if (is_subtitle or is_document) and parsed_segments is not None:
         transcript = persist_subtitle_transcript(
             db=db,
             source_id=source_id,
             segments=parsed_segments,
             language=language,
-            method="human_caption",
-            model_name="subtitle-parser",
+            method="human_caption" if is_subtitle else "document_extract",
+            model_name="subtitle-parser" if is_subtitle else "document-parser",
         )
         return (
             "created",
@@ -250,6 +256,8 @@ async def _ingest_single_upload_file(
 ) -> tuple[str, dict[str, Any]]:
     """Processa um único UploadFile e retorna `('created'|'duplicate', payload)`."""
     _, ext = validate_filename_and_extension(file.filename)
+    if ext in SUBTITLE_EXTENSIONS or ext in DOCUMENT_EXTENSIONS:
+        max_upload_bytes = min(max_upload_bytes, MAX_TEXT_UPLOAD_BYTES)
     tmp_path, sha256, byte_size, head = await stream_upload_to_tempfile(
         file,
         max_bytes=max_upload_bytes,

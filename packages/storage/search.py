@@ -143,6 +143,14 @@ def _encode_normalized_vector(vector: list[float]) -> tuple[bytes, float]:
     return arr.tobytes(), norm
 
 
+try:
+    import numpy as _np
+except ImportError:
+    _np = None
+
+_SCORE_BATCH_SIZE = 1024
+
+
 def _decode_float32_blob(blob: bytes | memoryview) -> array[float]:
     arr = array("f")
     arr.frombytes(blob)
@@ -151,23 +159,63 @@ def _decode_float32_blob(blob: bytes | memoryview) -> array[float]:
     return arr
 
 
+_MATH_SUMPROD = getattr(math, "sumprod", None)
+
+
+def _sumprod(vec_a: Any, vec_b: Any) -> float:
+    if _MATH_SUMPROD is not None:
+        return float(_MATH_SUMPROD(vec_a, vec_b))
+    return float(sum(a * b for a, b in zip(vec_a, vec_b, strict=False)))
+
+
 def _dot_product(vec_a: array[float], vec_b: array[float]) -> float:
-    total = 0.0
-    for a, b in zip(vec_a, vec_b, strict=True):
-        total += a * b
-    return total
+    return _sumprod(vec_a, vec_b)
+
+
+def _resolve_entity_source_id(
+    conn: sqlite3.Connection,
+    entity_type: str,
+    entity_id: str,
+) -> str | None:
+    if entity_type == "source":
+        return entity_id
+    if entity_type == "segment":
+        row = conn.execute(
+            """
+            SELECT tr.source_id
+            FROM segments seg
+            JOIN transcripts tr ON tr.id = seg.transcript_id
+            WHERE seg.id = ?
+            """,
+            (entity_id,),
+        ).fetchone()
+        return str(row["source_id"]) if row is not None else None
+    if entity_type == "insight":
+        row = conn.execute(
+            """
+            SELECT r.source_id
+            FROM insights ins
+            JOIN runs r ON r.id = ins.run_id
+            WHERE ins.id = ?
+            """,
+            (entity_id,),
+        ).fetchone()
+        return str(row["source_id"]) if row is not None else None
+    if entity_type == "highlight":
+        row = conn.execute(
+            "SELECT source_id FROM transcript_highlights WHERE id = ?",
+            (entity_id,),
+        ).fetchone()
+        return str(row["source_id"]) if row is not None else None
+    return None
 
 
 def _cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
     if len(vec_a) != len(vec_b) or not vec_a:
         return 0.0
-    dot = 0.0
-    norm_a = 0.0
-    norm_b = 0.0
-    for a, b in zip(vec_a, vec_b, strict=True):
-        dot += a * b
-        norm_a += a * a
-        norm_b += b * b
+    dot = _sumprod(vec_a, vec_b)
+    norm_a = _sumprod(vec_a, vec_a)
+    norm_b = _sumprod(vec_b, vec_b)
     if norm_a == 0.0 or norm_b == 0.0:
         return 0.0
     return dot / (math.sqrt(norm_a) * math.sqrt(norm_b))
@@ -179,6 +227,8 @@ def upsert_embedding(
     entity_id: str,
     model_id: str,
     vector: list[float],
+    *,
+    source_id: str | None = None,
 ) -> None:
     """Insere ou atualiza um embedding associado estritamente a `model_id` (§7)."""
     clean_type = (entity_type or "").strip()
@@ -198,18 +248,24 @@ def upsert_embedding(
     now = utc_now_iso()
 
     with db.connect() as conn:
+        resolved_source_id = (
+            source_id.strip()
+            if isinstance(source_id, str) and source_id.strip()
+            else _resolve_entity_source_id(conn, clean_type, clean_id)
+        )
         conn.execute(
             """
             INSERT INTO embeddings (
                 id, entity_type, entity_id, model_id, dimension,
-                vector_ref, vector_blob, vector_norm, created_at
+                vector_ref, vector_blob, vector_norm, source_id, created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (entity_type, entity_id, model_id) DO UPDATE SET
                 dimension = excluded.dimension,
                 vector_ref = excluded.vector_ref,
                 vector_blob = excluded.vector_blob,
                 vector_norm = excluded.vector_norm,
+                source_id = COALESCE(excluded.source_id, embeddings.source_id),
                 created_at = excluded.created_at
             """,
             (
@@ -221,6 +277,7 @@ def upsert_embedding(
                 vector_ref,
                 vector_blob,
                 vector_norm,
+                resolved_source_id,
                 now,
             ),
         )
@@ -623,6 +680,51 @@ class _VectorCandidateHeapItem:
         return self.entity_id > other.entity_id
 
 
+def _score_blob_batch(
+    batch: list[tuple[str, str, bytes, float | None]],
+    *,
+    target_dim: int,
+    query_unit: array[float] | None,
+    query_np: Any,
+    top_heap: list[_VectorCandidateHeapItem],
+    heap_limit: int,
+) -> None:
+    if not batch:
+        return
+    if query_unit is None:
+        for ent_type, ent_id, _, _ in batch:
+            cand = _VectorCandidateHeapItem(0.0, ent_type, ent_id)
+            if len(top_heap) < heap_limit:
+                heapq.heappush(top_heap, cand)
+            elif top_heap[0] < cand:
+                heapq.heapreplace(top_heap, cand)
+        return
+
+    if _np is not None and query_np is not None:
+        buf = b"".join(item[2] for item in batch)
+        mat = _np.frombuffer(buf, dtype="<f4").reshape(len(batch), target_dim)
+        sims = mat @ query_np
+        for (ent_type, ent_id, _, row_norm), sim_val in zip(batch, sims.tolist(), strict=True):
+            sim = 0.0 if (row_norm is not None and float(row_norm) == 0.0) else float(sim_val)
+            cand = _VectorCandidateHeapItem(sim, ent_type, ent_id)
+            if len(top_heap) < heap_limit:
+                heapq.heappush(top_heap, cand)
+            elif top_heap[0] < cand:
+                heapq.heapreplace(top_heap, cand)
+        return
+
+    for ent_type, ent_id, raw_blob, row_norm in batch:
+        if row_norm is not None and float(row_norm) == 0.0:
+            sim = 0.0
+        else:
+            sim = _dot_product(query_unit, _decode_float32_blob(raw_blob))
+        cand = _VectorCandidateHeapItem(sim, ent_type, ent_id)
+        if len(top_heap) < heap_limit:
+            heapq.heappush(top_heap, cand)
+        elif top_heap[0] < cand:
+            heapq.heapreplace(top_heap, cand)
+
+
 def _retrieve_vector_candidates(
     conn: sqlite3.Connection,
     query: str,
@@ -639,62 +741,137 @@ def _retrieve_vector_candidates(
     """Recupera top-K por cosine similarity isolado estritamente por `model_id` (§7).
 
     Executa busca em dois estágios:
-    1. Varredura em streaming sobre `embeddings` (índice `(model_id, dimension)`) com
-       blob binário `float32` normalizado (fallback para `vector_ref` JSON legado) e
-       heap limitada a `limit` itens.
-    2. Hidratação de metadados das 7 tabelas apenas para as chaves vencedoras do top-K.
+    1. Varredura em passo único sobre `embeddings` (índice `(model_id, dimension, source_id)`),
+       sem join de 7 tabelas, filtrando escopos ativos e pontuando blobs `float32` em lote
+       (com `numpy` opcional ou fallback `math.sumprod`, mais fallback `vector_ref` JSON legado).
+    2. Hidratação e validação final de metadados apenas para os vencedores do top-K.
     """
     target_dim = len(query_vector)
     if target_dim == 0 or limit <= 0:
         return []
 
+    # 1. Resolver conjunto de fontes ativas elegíveis uma única vez por consulta.
+    clean_lang = language.strip().lower() if isinstance(language, str) and language.strip() else ""
+    if clean_lang:
+        active_rows = conn.execute(
+            """
+            SELECT id
+            FROM sources
+            WHERE deleted_at IS NULL
+              AND (LOWER(language) = ? OR LOWER(language) LIKE ? ESCAPE '\\')
+            """,
+            (clean_lang, f"{_escape_like(clean_lang)}-%"),
+        ).fetchall()
+    else:
+        active_rows = conn.execute("SELECT id FROM sources WHERE deleted_at IS NULL").fetchall()
+    active_source_ids = {str(r["id"]) for r in active_rows}
+
+    if scope_source_ids is not None:
+        eligible_source_ids = active_source_ids.intersection(scope_source_ids)
+    else:
+        eligible_source_ids = active_source_ids
+
+    if not eligible_source_ids:
+        return []
+
     query_blob, query_norm = _encode_normalized_vector(query_vector)
     query_unit = _decode_float32_blob(query_blob) if query_norm > 0.0 else None
-
-    clauses, scope_params = _build_scope_clauses(
-        alias_source_id="src.id",
-        alias_entity_type="e.entity_type",
-        scope_source_ids=scope_source_ids,
-        lens_id=lens_id,
-        language=language,
-        kind=kind,
-        entity_type=entity_type,
+    query_np = (
+        _np.frombuffer(query_blob, dtype="<f4").copy()
+        if (_np is not None and query_unit is not None)
+        else None
     )
+
+    stage1_clauses: list[str] = ["e.model_id = ?", "e.dimension = ?"]
+    stage1_params: list[Any] = [embedding_model_id, target_dim]
+    stage1_joins = ""
+
+    filter_in_python = True
+    if scope_source_ids is not None and len(eligible_source_ids) <= SQLITE_IN_CHUNK_SIZE:
+        ordered_ids = sorted(eligible_source_ids)
+        placeholders = ",".join("?" for _ in ordered_ids)
+        stage1_clauses.append(f"e.source_id IN ({placeholders})")
+        stage1_params.extend(ordered_ids)
+        filter_in_python = False
+
+    if entity_type is not None:
+        stage1_clauses.append("e.entity_type = ?")
+        stage1_params.append(entity_type)
+
+    needs_insight_join = lens_id is not None or kind is not None
+    if needs_insight_join:
+        stage1_joins = (
+            "JOIN insights ins ON e.entity_type = 'insight' AND ins.id = e.entity_id "
+            "JOIN runs r ON r.id = ins.run_id "
+            "JOIN lenses l ON l.id = r.lens_id"
+        )
+        stage1_clauses.append("ins.status = 'valid'")
+        if lens_id is not None:
+            clean_lens = lens_id.strip()
+            stage1_clauses.append("(r.lens_id = ? OR l.key = ?)")
+            stage1_params.extend([clean_lens, clean_lens])
+        if kind is not None:
+            stage1_clauses.append("ins.kind = ?")
+            stage1_params.append(kind)
+
+    rejected_insight_ids: set[str] = set()
+    if not needs_insight_join and entity_type in (None, "insight"):
+        rej_rows = conn.execute("SELECT id FROM insights WHERE status != 'valid'").fetchall()
+        rejected_insight_ids = {str(r["id"]) for r in rej_rows}
 
     stage1_sql = f"""
         SELECT
             e.entity_type,
             e.entity_id,
+            e.source_id,
             e.vector_blob,
             e.vector_norm,
             e.vector_ref
         FROM embeddings e
-        LEFT JOIN segments seg ON e.entity_type = 'segment' AND seg.id = e.entity_id
-        LEFT JOIN transcripts tr ON tr.id = seg.transcript_id
-        LEFT JOIN insights ins ON e.entity_type = 'insight' AND ins.id = e.entity_id
-        LEFT JOIN runs r ON r.id = ins.run_id
-        LEFT JOIN lenses l ON l.id = r.lens_id
-        LEFT JOIN transcript_highlights hl ON e.entity_type = 'highlight' AND hl.id = e.entity_id
-        LEFT JOIN sources src_direct ON e.entity_type = 'source' AND src_direct.id = e.entity_id
-        JOIN sources src
-          ON src.id = COALESCE(tr.source_id, r.source_id, hl.source_id, src_direct.id)
-        WHERE e.model_id = ?
-          AND e.dimension = ?
-          AND {" AND ".join(clauses)}
+        {stage1_joins}
+        WHERE {" AND ".join(stage1_clauses)}
     """
-    expected_blob_len = target_dim * 4
-    top_heap: list[_VectorCandidateHeapItem] = []
 
-    cursor = conn.execute(stage1_sql, [embedding_model_id, target_dim, *scope_params])
+    expected_blob_len = target_dim * 4
+    heap_limit = max(limit, min(limit * 2, limit + 50))
+    top_heap: list[_VectorCandidateHeapItem] = []
+    blob_batch: list[tuple[str, str, bytes, float | None]] = []
+
+    cursor = conn.execute(stage1_sql, stage1_params)
     try:
         for row in cursor:
+            ent_type = str(row["entity_type"])
+            ent_id = str(row["entity_id"])
+            row_source_id = row["source_id"]
+
+            if row_source_id is not None:
+                if filter_in_python and str(row_source_id) not in eligible_source_ids:
+                    continue
+            else:
+                # Fallback para linhas legadas sem source_id preenchido.
+                resolved_sid = _resolve_entity_source_id(conn, ent_type, ent_id)
+                if resolved_sid is None or resolved_sid not in eligible_source_ids:
+                    continue
+
+            if ent_type == "insight" and rejected_insight_ids and ent_id in rejected_insight_ids:
+                continue
+
             raw_blob = row["vector_blob"]
             if raw_blob is not None and len(raw_blob) == expected_blob_len:
-                row_norm = row["vector_norm"]
-                if query_unit is None or (row_norm is not None and float(row_norm) == 0.0):
-                    sim = 0.0
-                else:
-                    sim = _dot_product(query_unit, _decode_float32_blob(raw_blob))
+                blob_bytes = bytes(raw_blob) if not isinstance(raw_blob, bytes) else raw_blob
+                row_norm_raw = row["vector_norm"]
+                row_norm = float(row_norm_raw) if row_norm_raw is not None else None
+                blob_batch.append((ent_type, ent_id, blob_bytes, row_norm))
+                if len(blob_batch) >= _SCORE_BATCH_SIZE:
+                    _score_blob_batch(
+                        blob_batch,
+                        target_dim=target_dim,
+                        query_unit=query_unit,
+                        query_np=query_np,
+                        top_heap=top_heap,
+                        heap_limit=heap_limit,
+                    )
+                    blob_batch.clear()
             else:
                 try:
                     vec = json.loads(str(row["vector_ref"]))
@@ -704,16 +881,22 @@ def _retrieve_vector_candidates(
                 except (ValueError, TypeError):
                     continue
                 sim = _cosine_similarity(query_vector, fvec)
+                cand = _VectorCandidateHeapItem(sim, ent_type, ent_id)
+                if len(top_heap) < heap_limit:
+                    heapq.heappush(top_heap, cand)
+                elif top_heap[0] < cand:
+                    heapq.heapreplace(top_heap, cand)
 
-            candidate = _VectorCandidateHeapItem(
-                sim,
-                str(row["entity_type"]),
-                str(row["entity_id"]),
+        if blob_batch:
+            _score_blob_batch(
+                blob_batch,
+                target_dim=target_dim,
+                query_unit=query_unit,
+                query_np=query_np,
+                top_heap=top_heap,
+                heap_limit=heap_limit,
             )
-            if len(top_heap) < limit:
-                heapq.heappush(top_heap, candidate)
-            elif top_heap[0] < candidate:
-                heapq.heapreplace(top_heap, candidate)
+            blob_batch.clear()
     finally:
         cursor.close()
 
@@ -761,6 +944,9 @@ def _retrieve_vector_candidates(
         JOIN sources src
           ON src.id = COALESCE(tr.source_id, r.source_id, hl.source_id, src_direct.id)
         WHERE e.model_id = ?
+          AND src.deleted_at IS NULL
+          AND (e.entity_type != 'insight' OR (ins.id IS NOT NULL AND ins.status = 'valid'))
+          AND (e.entity_type != 'highlight' OR hl.id IS NOT NULL)
           AND ({pair_clauses})
     """
     hydrated_rows = conn.execute(stage2_sql, pair_params).fetchall()
@@ -768,19 +954,23 @@ def _retrieve_vector_candidates(
         (str(r["entity_type"]), str(r["entity_id"])): r for r in hydrated_rows
     }
 
-    insight_ids = [cand.entity_id for cand in top_candidates if cand.entity_type == "insight"]
+    valid_candidates: list[_VectorCandidateHeapItem] = []
+    seen_keys: set[tuple[str, str]] = set()
+    for cand in top_candidates:
+        key = (cand.entity_type, cand.entity_id)
+        if key in seen_keys or key not in rows_by_key:
+            continue
+        seen_keys.add(key)
+        valid_candidates.append(cand)
+        if len(valid_candidates) >= limit:
+            break
+
+    insight_ids = [cand.entity_id for cand in valid_candidates if cand.entity_type == "insight"]
     ev_meta = _load_first_evidence_meta(conn, insight_ids)
 
     hits: list[dict[str, Any]] = []
-    seen: set[tuple[str, str]] = set()
-    for cand in top_candidates:
-        key = (cand.entity_type, cand.entity_id)
-        if key in seen:
-            continue
-        row = rows_by_key.get(key)
-        if row is None:
-            continue
-        seen.add(key)
+    for cand in valid_candidates:
+        row = rows_by_key[(cand.entity_type, cand.entity_id)]
         hit = _format_hit_from_row(row, query=query, evidence_meta=ev_meta)
         hit["vector_similarity"] = round(cand.sim, 6)
         hit["score"] = round(cand.sim, 6)
@@ -951,43 +1141,18 @@ def search_library(
             }
 
         validated_query_vec = _validate_vector(query_vector, field_name="query_vector")
-        if effective_scope_ids is not None and len(effective_scope_ids) > SQLITE_IN_CHUNK_SIZE:
-            merged_vec: dict[tuple[str, str], dict[str, Any]] = {}
-            for scope_chunk in chunked(effective_scope_ids, SQLITE_IN_CHUNK_SIZE):
-                chunk_hits = _retrieve_vector_candidates(
-                    conn,
-                    clean_query,
-                    embedding_model_id=clean_model_id,
-                    query_vector=validated_query_vec,
-                    scope_source_ids=scope_chunk,
-                    lens_id=lens_id,
-                    language=language,
-                    kind=kind,
-                    entity_type=entity_type,
-                    limit=TOP_K_PER_CHANNEL,
-                )
-                for h in chunk_hits:
-                    key = (str(h["entity_type"]), str(h["entity_id"]))
-                    prev = merged_vec.get(key)
-                    if prev is None or float(h["score"]) > float(prev["score"]):
-                        merged_vec[key] = h
-            vector_hits = sorted(
-                merged_vec.values(),
-                key=lambda item: (-float(item["score"]), str(item["entity_id"])),
-            )[:TOP_K_PER_CHANNEL]
-        else:
-            vector_hits = _retrieve_vector_candidates(
-                conn,
-                clean_query,
-                embedding_model_id=clean_model_id,
-                query_vector=validated_query_vec,
-                scope_source_ids=effective_scope_ids,
-                lens_id=lens_id,
-                language=language,
-                kind=kind,
-                entity_type=entity_type,
-                limit=TOP_K_PER_CHANNEL,
-            )
+        vector_hits = _retrieve_vector_candidates(
+            conn,
+            clean_query,
+            embedding_model_id=clean_model_id,
+            query_vector=validated_query_vec,
+            scope_source_ids=effective_scope_ids,
+            lens_id=lens_id,
+            language=language,
+            kind=kind,
+            entity_type=entity_type,
+            limit=TOP_K_PER_CHANNEL,
+        )
 
     if not vector_hits:
         warnings.append(
@@ -1086,12 +1251,19 @@ def purge_deleted_source(
         )
         fts_removed = max(0, cur_fts.rowcount)
 
+        cur_emb_direct = conn.execute(
+            "DELETE FROM embeddings WHERE source_id = ?",
+            (source_id,),
+        )
+        embeddings_removed += max(0, cur_emb_direct.rowcount)
+
         if highlight_ids:
             for id_chunk in chunked(highlight_ids):
                 placeholders = ",".join("?" for _ in id_chunk)
                 cur_emb_hl = conn.execute(
                     "DELETE FROM embeddings "
-                    f"WHERE entity_type = 'highlight' AND entity_id IN ({placeholders})",
+                    "WHERE source_id IS NULL "
+                    f"AND entity_type = 'highlight' AND entity_id IN ({placeholders})",
                     id_chunk,
                 )
                 embeddings_removed += max(0, cur_emb_hl.rowcount)
@@ -1132,7 +1304,8 @@ def purge_deleted_source(
         )
 
         cur_emb_src = conn.execute(
-            "DELETE FROM embeddings WHERE entity_type = 'source' AND entity_id = ?",
+            "DELETE FROM embeddings "
+            "WHERE source_id IS NULL AND entity_type = 'source' AND entity_id = ?",
             (source_id,),
         )
         embeddings_removed += max(0, cur_emb_src.rowcount)
@@ -1142,7 +1315,8 @@ def purge_deleted_source(
                 placeholders = ",".join("?" for _ in id_chunk)
                 cur_emb_seg = conn.execute(
                     "DELETE FROM embeddings "
-                    f"WHERE entity_type = 'segment' AND entity_id IN ({placeholders})",
+                    "WHERE source_id IS NULL "
+                    f"AND entity_type = 'segment' AND entity_id IN ({placeholders})",
                     id_chunk,
                 )
                 embeddings_removed += max(0, cur_emb_seg.rowcount)
@@ -1152,7 +1326,8 @@ def purge_deleted_source(
                 placeholders = ",".join("?" for _ in id_chunk)
                 cur_emb_ins = conn.execute(
                     "DELETE FROM embeddings "
-                    f"WHERE entity_type = 'insight' AND entity_id IN ({placeholders})",
+                    "WHERE source_id IS NULL "
+                    f"AND entity_type = 'insight' AND entity_id IN ({placeholders})",
                     id_chunk,
                 )
                 embeddings_removed += max(0, cur_emb_ins.rowcount)

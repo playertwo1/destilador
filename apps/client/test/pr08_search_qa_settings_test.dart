@@ -221,6 +221,10 @@ class _FakeReadingApi implements DestiladorReadingApi {
   }) => throw UnimplementedError();
 
   @override
+  Future<HighlightItem> updateHighlight(String highlightId, {String? note}) =>
+      throw UnimplementedError();
+
+  @override
   Future<void> deleteHighlight(String highlightId) async {}
 
   @override
@@ -228,6 +232,7 @@ class _FakeReadingApi implements DestiladorReadingApi {
     String? sourceId,
     String? collectionId,
     List<String>? tagIds,
+    String? reviewStatus,
     int limit = 50,
     int offset = 0,
   }) async => HighlightListPage(

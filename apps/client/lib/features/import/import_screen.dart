@@ -51,6 +51,11 @@ class _ImportScreenState extends State<ImportScreen> {
     'mov',
     'srt',
     'vtt',
+    'pdf',
+    'epub',
+    'docx',
+    'md',
+    'txt',
   ];
 
   final TextEditingController _titleController = TextEditingController();
@@ -234,6 +239,13 @@ class _ImportScreenState extends State<ImportScreen> {
     if (_mode == ImportInputMode.file) {
       if (lower.endsWith('.srt') || lower.endsWith('.vtt')) {
         return 'subtitle';
+      }
+      if (lower.endsWith('.pdf') ||
+          lower.endsWith('.epub') ||
+          lower.endsWith('.docx') ||
+          lower.endsWith('.md') ||
+          lower.endsWith('.txt')) {
+        return 'document';
       }
       return 'media';
     }
@@ -589,23 +601,17 @@ class _ImportScreenState extends State<ImportScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Wrap(
-                alignment: WrapAlignment.spaceBetween,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: DestiladorTokens.space2,
-                runSpacing: DestiladorTokens.space2,
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (widget.onBack != null)
-                        IconButton(
-                          tooltip: 'Voltar',
-                          onPressed: widget.onBack,
-                          icon: const Icon(Icons.arrow_back),
-                        ),
-                      Text('Importar', style: textTheme.headlineMedium),
-                    ],
+                  if (widget.onBack != null)
+                    IconButton(
+                      tooltip: 'Voltar',
+                      onPressed: widget.onBack,
+                      icon: const Icon(Icons.arrow_back),
+                    ),
+                  Expanded(
+                    child: Text('Importar', style: textTheme.headlineMedium),
                   ),
                 ],
               ),
@@ -776,16 +782,29 @@ class _ImportScreenState extends State<ImportScreen> {
               DropdownButtonFormField<String>(
                 key: const Key('import_language_field'),
                 initialValue: _language,
+                isExpanded: true,
                 decoration: const InputDecoration(
                   labelText: 'Idioma principal',
                 ),
                 items: const [
                   DropdownMenuItem(
                     value: 'pt-BR',
-                    child: Text('Português (pt-BR)'),
+                    child: Text(
+                      'Português (pt-BR)',
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
-                  DropdownMenuItem(value: 'en', child: Text('Inglês (en)')),
-                  DropdownMenuItem(value: 'es', child: Text('Espanhol (es)')),
+                  DropdownMenuItem(
+                    value: 'en',
+                    child: Text('Inglês (en)', overflow: TextOverflow.ellipsis),
+                  ),
+                  DropdownMenuItem(
+                    value: 'es',
+                    child: Text(
+                      'Espanhol (es)',
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
                 ],
                 onChanged: (val) {
                   if (val != null) setState(() => _language = val);

@@ -43,6 +43,10 @@ def test_migrations_from_scratch_and_idempotency(tmp_path: Path) -> None:
         "0008_job_asr_windows.sql",
         "0009_export_sources.sql",
         "0010_highlight_review_state.sql",
+        "0011_document_extract_method.sql",
+        "0012_sources_unique_active_indexes.sql",
+        "0013_highlight_query_indexes.sql",
+        "0014_embeddings_source_id.sql",
     ]
     assert db.integrity_check() is True
 
@@ -61,6 +65,10 @@ def test_migrations_from_scratch_and_idempotency(tmp_path: Path) -> None:
         "0008_job_asr_windows.sql",
         "0009_export_sources.sql",
         "0010_highlight_review_state.sql",
+        "0011_document_extract_method.sql",
+        "0012_sources_unique_active_indexes.sql",
+        "0013_highlight_query_indexes.sql",
+        "0014_embeddings_source_id.sql",
     ]
 
     expected_tables = {
@@ -344,6 +352,10 @@ def test_concurrent_migrate_threads_and_processes(tmp_path: Path) -> None:
         "0008_job_asr_windows.sql",
         "0009_export_sources.sql",
         "0010_highlight_review_state.sql",
+        "0011_document_extract_method.sql",
+        "0012_sources_unique_active_indexes.sql",
+        "0013_highlight_query_indexes.sql",
+        "0014_embeddings_source_id.sql",
     ]
     tdb = Database(thread_db_path)
     assert tdb.integrity_check() is True
@@ -383,6 +395,10 @@ def test_concurrent_migrate_threads_and_processes(tmp_path: Path) -> None:
         "0008_job_asr_windows.sql",
         "0009_export_sources.sql",
         "0010_highlight_review_state.sql",
+        "0011_document_extract_method.sql",
+        "0012_sources_unique_active_indexes.sql",
+        "0013_highlight_query_indexes.sql",
+        "0014_embeddings_source_id.sql",
     ]
 
 
@@ -402,12 +418,12 @@ def test_migrate_creates_pre_upgrade_backup_when_pending_migration_exists(tmp_pa
     pre_upgrade_dir = db_path.parent / "pre_upgrade_backups"
     assert not pre_upgrade_dir.exists()
 
-    (mig_dir / "0010_add_extra_table.sql").write_text(
+    (mig_dir / "0012_add_extra_table.sql").write_text(
         "CREATE TABLE IF NOT EXISTS extra_upgrade_check (id TEXT PRIMARY KEY);\n",
         encoding="utf-8",
     )
     applied = db.migrate()
-    assert applied == ["0010_add_extra_table.sql"]
+    assert applied == ["0012_add_extra_table.sql"]
 
     backups = list(pre_upgrade_dir.glob("*.sqlite"))
     assert len(backups) == 1
@@ -477,3 +493,120 @@ def test_list_sources_composite_cursor_preserves_ties(tmp_path: Path) -> None:
     assert len(collected) == 5
     assert set(collected) == set(created_ids)
     assert collected == sorted(created_ids, reverse=True)
+
+
+def test_migration_0011_upgrades_existing_db_without_data_loss(tmp_path: Path) -> None:
+    """Migração 0011 estende transcripts.method preservando dados e chaves estrangeiras."""
+    src_mig_dir = Path("packages/storage/migrations").resolve()
+    mig_dir = tmp_path / "migrations"
+    mig_dir.mkdir()
+
+    # Copia apenas 0001..0010 inicialmente.
+    for sql_file in sorted(src_mig_dir.glob("*.sql")):
+        if sql_file.name != "0011_document_extract_method.sql":
+            shutil.copy2(sql_file, mig_dir / sql_file.name)
+
+    db = Database(tmp_path / "upgrade.sqlite", migrations_dir=mig_dir)
+    db.migrate()
+
+    src = SourceRepository(db).create_source(
+        kind="subtitle", title="Legenda Pré-Upgrade", permission_basis="owner"
+    )
+    now = utc_now_iso()
+    tr_id = new_uuid()
+    seg_id = new_uuid()
+    run_id = new_uuid()
+    ins_id = new_uuid()
+    hl_id = new_uuid()
+
+    with db.connect() as conn:
+        lens_id = conn.execute("SELECT id FROM lenses WHERE key = 'technical'").fetchone()["id"]
+        conn.execute(
+            "INSERT INTO transcripts (id, source_id, method, language, content_hash, created_at) "
+            "VALUES (?, ?, 'human_caption', 'pt-BR', 'hash-pre', ?)",
+            (tr_id, src["id"], now),
+        )
+        conn.execute(
+            "INSERT INTO segments (id, transcript_id, ordinal, start_ms, end_ms, text) "
+            "VALUES (?, ?, 0, 0, 1500, 'Segmento existente')",
+            (seg_id, tr_id),
+        )
+        conn.execute(
+            "INSERT INTO runs ("
+            "id, source_id, transcript_id, lens_id, lens_version, provider, model, "
+            "prompt_hash, status, created_at"
+            ") VALUES (?, ?, ?, ?, 1, 'mock', 'mock-1', 'ph', 'succeeded', ?)",
+            (run_id, src["id"], tr_id, lens_id, now),
+        )
+        conn.execute(
+            "INSERT INTO insights "
+            "(id, run_id, title, claim, kind, support_kind, relevance, status, created_at) "
+            "VALUES (?, ?, 'Insight', 'Claim', 'concept', 'direct', 2, 'valid', ?)",
+            (ins_id, run_id, now),
+        )
+        conn.execute(
+            "INSERT INTO evidence (insight_id, segment_id, quote, position) "
+            "VALUES (?, ?, 'Segmento existente', 0)",
+            (ins_id, seg_id),
+        )
+        conn.execute(
+            "INSERT INTO transcript_highlights "
+            "(id, source_id, transcript_id, segment_id, start_ms, end_ms, quote, note, created_at) "
+            "VALUES (?, ?, ?, ?, 0, 1500, 'Segmento existente', 'Nota', ?)",
+            (hl_id, src["id"], tr_id, seg_id, now),
+        )
+
+    # Aplica migração 0011 sobre banco populado.
+    shutil.copy2(
+        src_mig_dir / "0011_document_extract_method.sql",
+        mig_dir / "0011_document_extract_method.sql",
+    )
+    applied = db.migrate()
+    assert applied == ["0011_document_extract_method.sql"]
+    assert db.integrity_check() is True
+
+    doc_src = SourceRepository(db).create_source(
+        kind="document", title="Documento Pós-Upgrade", permission_basis="owner"
+    )
+    doc_tr_id = new_uuid()
+    with db.connect() as conn:
+        assert (
+            conn.execute("SELECT COUNT(*) FROM transcripts WHERE id = ?", (tr_id,)).fetchone()[0]
+            == 1
+        )
+        assert (
+            conn.execute("SELECT COUNT(*) FROM segments WHERE id = ?", (seg_id,)).fetchone()[0] == 1
+        )
+        assert conn.execute("SELECT COUNT(*) FROM runs WHERE id = ?", (run_id,)).fetchone()[0] == 1
+        assert (
+            conn.execute("SELECT COUNT(*) FROM insights WHERE id = ?", (ins_id,)).fetchone()[0] == 1
+        )
+        assert (
+            conn.execute(
+                "SELECT COUNT(*) FROM evidence WHERE insight_id = ?", (ins_id,)
+            ).fetchone()[0]
+            == 1
+        )
+        assert (
+            conn.execute(
+                "SELECT COUNT(*) FROM transcript_highlights WHERE id = ?", (hl_id,)
+            ).fetchone()[0]
+            == 1
+        )
+
+        # Novo método 'document_extract' é aceito.
+        conn.execute(
+            "INSERT INTO transcripts (id, source_id, method, language, content_hash, created_at) "
+            "VALUES (?, ?, 'document_extract', 'pt-BR', 'hash-doc', ?)",
+            (doc_tr_id, doc_src["id"], now),
+        )
+
+    # Método inválido continua rejeitado pela constraint CHECK.
+    with pytest.raises(sqlite3.IntegrityError):
+        with db.connect() as conn:
+            conn.execute(
+                "INSERT INTO transcripts "
+                "(id, source_id, method, language, content_hash, created_at) "
+                "VALUES (?, ?, 'invalid_method', 'pt-BR', 'hash-bad', ?)",
+                (new_uuid(), doc_src["id"], now),
+            )
