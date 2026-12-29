@@ -6,6 +6,10 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e
 
 ## [Unreleased]
 
+## [0.1.0-alpha.2] - 2026-12-28 (pré-lançamento)
+
+- Consolida guardrails de CI/OpenAPI/secrets, hardening SQLite (BEGIN IMMEDIATE e chunked IN), APIs de artigos/highlights e melhorias de UX/polling no Flutter (#10).
+
 ## [0.1.0-alpha.1] - 2026-12-27 (pré-lançamento)
 
 > Publicação autorizada pelo responsável em 2026-12-27. Seguem em aberto o piloto fechado (§17) e as decisões de marca e licença (`DECISOES.md` F4).
