@@ -11,21 +11,31 @@ import '../../core/models_pr08.dart';
 import '../../core/platform_file_service.dart';
 import '../../core/theme.dart';
 
-/// Tela 09 — Exportação segura MD/TXT/JSON/SRT com prévia real e gravação em
+/// Tela 09 — Exportação segura MD/ZIP/TXT/JSON/SRT com prévia real e gravação em
 /// destino local escolhido pelo usuário (sem exibir caminhos do servidor).
 class ExportScreen extends StatefulWidget {
   const ExportScreen({
     super.key,
     required this.readingApi,
-    required this.sourceId,
-    required this.sourceTitle,
+    this.sourceId,
+    this.sourceTitle,
+    this.scopeSourceIds,
+    this.collectionId,
+    this.collectionName,
+    this.tagIds,
+    this.tagLabels,
     this.onBack,
     this.fileService,
   });
 
   final DestiladorReadingApi readingApi;
-  final String sourceId;
-  final String sourceTitle;
+  final String? sourceId;
+  final String? sourceTitle;
+  final List<String>? scopeSourceIds;
+  final String? collectionId;
+  final String? collectionName;
+  final List<String>? tagIds;
+  final List<String>? tagLabels;
   final VoidCallback? onBack;
   final PlatformFileService? fileService;
 
@@ -34,7 +44,13 @@ class ExportScreen extends StatefulWidget {
 }
 
 class _ExportScreenState extends State<ExportScreen> {
-  static const List<String> _formats = <String>['md', 'txt', 'json', 'srt'];
+  static const List<String> _formats = <String>[
+    'md',
+    'zip',
+    'txt',
+    'json',
+    'srt',
+  ];
   static const List<(String, String)> _markdownPresets = <(String, String)>[
     ('default', 'Padrão'),
     ('obsidian', 'Obsidian'),
@@ -66,9 +82,81 @@ class _ExportScreenState extends State<ExportScreen> {
   List<int>? _downloadedBytes;
   String? _previewText;
 
+  bool get _hasCollectionScope =>
+      widget.collectionId != null && widget.collectionId!.trim().isNotEmpty;
+
+  bool get _hasTagScope =>
+      widget.tagIds != null &&
+      widget.tagIds!.any((tag) => tag.trim().isNotEmpty);
+
+  bool get _isMultiSourceScope =>
+      _hasCollectionScope ||
+      _hasTagScope ||
+      (widget.scopeSourceIds != null && widget.scopeSourceIds!.length > 1) ||
+      ((widget.sourceId == null || widget.sourceId!.trim().isEmpty) &&
+          (widget.scopeSourceIds != null && widget.scopeSourceIds!.isNotEmpty));
+
+  bool get _usesMarkdownOptions => _format == 'md' || _format == 'zip';
+
+  String get _resolvedTitle {
+    final explicit = widget.sourceTitle?.trim();
+    if (explicit != null && explicit.isNotEmpty) return explicit;
+    return LibraryExportScope(
+      scopeSourceIds: widget.scopeSourceIds,
+      collectionId: widget.collectionId,
+      collectionName: widget.collectionName,
+      tagIds: widget.tagIds,
+      tagLabels: widget.tagLabels,
+    ).displayTitle;
+  }
+
+  String _scopeSummaryText() {
+    final parts = <String>[];
+    if (_hasCollectionScope) {
+      final colName = widget.collectionName?.trim();
+      parts.add(
+        colName != null && colName.isNotEmpty
+            ? 'Coleção "$colName"'
+            : 'Coleção selecionada',
+      );
+    }
+    if (_hasTagScope) {
+      final labels = (widget.tagLabels ?? widget.tagIds ?? const <String>[])
+          .map((t) => t.trim())
+          .where((t) => t.isNotEmpty)
+          .map((t) => t.startsWith('#') ? t : '#$t')
+          .toList(growable: false);
+      if (labels.isNotEmpty) {
+        parts.add(
+          labels.length == 1
+              ? 'Tag ${labels.first}'
+              : 'Tags ${labels.join(', ')}',
+        );
+      }
+    }
+    if (widget.scopeSourceIds != null && widget.scopeSourceIds!.isNotEmpty) {
+      final count = widget.scopeSourceIds!.length;
+      parts.add(
+        count == 1 ? '1 fonte selecionada' : '$count fontes selecionadas',
+      );
+    }
+    if (parts.isEmpty) {
+      return 'Fonte: $_resolvedTitle';
+    }
+    return parts.join(' • ');
+  }
+
+  String? _decodePreviewIfText(ExportResult result, List<int> bytes) {
+    if (result.format.toLowerCase() == 'zip') {
+      return null;
+    }
+    return utf8.decode(bytes, allowMalformed: true);
+  }
+
   @override
   void initState() {
     super.initState();
+    _format = _isMultiSourceScope ? 'zip' : 'md';
     unawaited(_loadExportPreferences());
   }
 
@@ -137,17 +225,22 @@ class _ExportScreenState extends State<ExportScreen> {
   }
 
   Future<ExportResult> _requestExport() {
+    final cleanSourceId = widget.sourceId?.trim();
+    final hasSingleSource = cleanSourceId != null && cleanSourceId.isNotEmpty;
     return widget.readingApi.createExport(
-      sourceId: widget.sourceId,
+      sourceId: hasSingleSource ? cleanSourceId : null,
+      scopeSourceIds: widget.scopeSourceIds,
+      collectionId: widget.collectionId,
+      tagIds: widget.tagIds,
       format: _format,
       includeTranscript: _includeTranscript,
       includeTimestamps: _includeTimestamps,
       includeInsights: true,
       includeHighlights: _includeHighlights,
       includeNotes: _includeNotes,
-      markdownPreset: _format == 'md' ? _markdownPreset : null,
-      includeFrontmatter: _format == 'md' ? _includeFrontmatter : null,
-      filenamePattern: _format == 'md' ? _filenamePattern : 'export_id',
+      markdownPreset: _usesMarkdownOptions ? _markdownPreset : null,
+      includeFrontmatter: _usesMarkdownOptions ? _includeFrontmatter : null,
+      filenamePattern: _usesMarkdownOptions ? _filenamePattern : 'export_id',
     );
   }
 
@@ -162,7 +255,7 @@ class _ExportScreenState extends State<ExportScreen> {
       final bytes = await widget.readingApi.downloadExportBytes(
         result.exportId,
       );
-      final preview = utf8.decode(bytes, allowMalformed: true);
+      final preview = _decodePreviewIfText(result, bytes);
       if (!mounted) return;
       setState(() {
         _result = result;
@@ -187,7 +280,7 @@ class _ExportScreenState extends State<ExportScreen> {
   }
 
   void _onMarkdownOptionChanged(VoidCallback updateState) {
-    final hadPreview = _previewText != null;
+    final hadPreview = _result != null;
     setState(() {
       updateState();
       _invalidatePreview();
@@ -199,7 +292,7 @@ class _ExportScreenState extends State<ExportScreen> {
   }
 
   void _onExportOptionChanged(VoidCallback updateState) {
-    final hadPreview = _previewText != null;
+    final hadPreview = _result != null;
     setState(() {
       updateState();
       _invalidatePreview();
@@ -237,6 +330,8 @@ class _ExportScreenState extends State<ExportScreen> {
     switch (format.toLowerCase()) {
       case 'md':
         return 'text/markdown';
+      case 'zip':
+        return 'application/zip';
       case 'json':
         return 'application/json';
       case 'srt':
@@ -244,6 +339,14 @@ class _ExportScreenState extends State<ExportScreen> {
       default:
         return 'text/plain';
     }
+  }
+
+  String _fallbackSuggestedFilename() {
+    final cleanId = widget.sourceId?.trim();
+    if (cleanId != null && cleanId.isNotEmpty) {
+      return 'destilador_$cleanId.$_format';
+    }
+    return 'destilador_lote.$_format';
   }
 
   Future<void> _saveOrShareWithNativePicker() async {
@@ -260,12 +363,12 @@ class _ExportScreenState extends State<ExportScreen> {
         );
         _result = result;
         _downloadedBytes = bytes;
-        _previewText = utf8.decode(bytes, allowMalformed: true);
+        _previewText = _decodePreviewIfText(result, bytes);
         _applySuggestedFilename(result);
       }
       final suggested = _result?.suggestedFilename?.trim().isNotEmpty == true
           ? _result!.suggestedFilename!.trim()
-          : 'destilador_${widget.sourceId}.$_format';
+          : _fallbackSuggestedFilename();
       final savedPath = await _fileService.saveOrShareExport(
         suggestedFilename: suggested,
         bytes: _downloadedBytes!,
@@ -342,7 +445,7 @@ class _ExportScreenState extends State<ExportScreen> {
         );
         _result = result;
         _downloadedBytes = bytes;
-        _previewText = utf8.decode(bytes, allowMalformed: true);
+        _previewText = _decodePreviewIfText(result, bytes);
       }
 
       final parent = targetFile.parent;
@@ -377,6 +480,7 @@ class _ExportScreenState extends State<ExportScreen> {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    final palette = DestiladorThemeColors.of(context);
     return Scaffold(
       appBar: AppBar(
         leading: widget.onBack != null
@@ -387,7 +491,7 @@ class _ExportScreenState extends State<ExportScreen> {
               )
             : null,
         title: Text(
-          'Exportar — ${widget.sourceTitle}',
+          'Exportar — $_resolvedTitle',
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
         ),
@@ -396,6 +500,44 @@ class _ExportScreenState extends State<ExportScreen> {
         child: ListView(
           padding: const EdgeInsets.all(DestiladorTokens.space4),
           children: <Widget>[
+            if (_isMultiSourceScope) ...<Widget>[
+              Card(
+                key: const Key('export_scope_summary_card'),
+                child: Padding(
+                  padding: const EdgeInsets.all(DestiladorTokens.space4),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Icon(
+                        Icons.folder_zip_outlined,
+                        color: palette.action,
+                        size: 24,
+                      ),
+                      const SizedBox(width: DestiladorTokens.space3),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              'Escopo da exportação',
+                              style: textTheme.titleSmall,
+                            ),
+                            const SizedBox(height: DestiladorTokens.space1),
+                            Text(
+                              _scopeSummaryText(),
+                              style: textTheme.bodyMedium?.copyWith(
+                                color: palette.text,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: DestiladorTokens.space4),
+            ],
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(DestiladorTokens.space4),
@@ -430,7 +572,16 @@ class _ExportScreenState extends State<ExportScreen> {
                           ),
                       ],
                     ),
-                    if (_format == 'md') ...<Widget>[
+                    if (_format == 'zip') ...<Widget>[
+                      const SizedBox(height: DestiladorTokens.space2),
+                      Text(
+                        'Empacota cada fonte em uma nota Markdown individual (.md) dentro de um único arquivo .zip.',
+                        style: textTheme.bodySmall?.copyWith(
+                          color: palette.textSecondary,
+                        ),
+                      ),
+                    ],
+                    if (_usesMarkdownOptions) ...<Widget>[
                       const SizedBox(height: DestiladorTokens.space3),
                       Text('Preset Markdown', style: textTheme.titleSmall),
                       const SizedBox(height: DestiladorTokens.space2),
@@ -699,10 +850,17 @@ class _ExportScreenState extends State<ExportScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      Text('Prévia real', style: textTheme.titleMedium),
+                      Text(
+                        _result!.format.toLowerCase() == 'zip'
+                            ? 'Conteúdo do arquivo ZIP'
+                            : 'Prévia real',
+                        style: textTheme.titleMedium,
+                      ),
                       const SizedBox(height: DestiladorTokens.space2),
                       Text(
-                        'Formato: ${_result!.format.toUpperCase()} • ${_result!.bytes} bytes',
+                        'Formato: ${_result!.format.toUpperCase()} • '
+                        '${_result!.sourceCount == 1 ? '1 fonte' : '${_result!.sourceCount} fontes'} • '
+                        '${_result!.bytes} bytes',
                         style: textTheme.bodySmall?.copyWith(
                           fontFeatures: DestiladorTokens.tabularFigures,
                         ),
@@ -726,23 +884,89 @@ class _ExportScreenState extends State<ExportScreen> {
                           ),
                         ),
                       const SizedBox(height: DestiladorTokens.space3),
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(DestiladorTokens.space3),
-                        decoration: BoxDecoration(
-                          color: DestiladorColors.bg,
-                          borderRadius: BorderRadius.circular(
-                            DestiladorTokens.radiusSm,
+                      if (_result!.format.toLowerCase() == 'zip')
+                        Container(
+                          key: const Key('export_zip_entries_preview'),
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(
+                            DestiladorTokens.space3,
                           ),
-                          border: Border.all(color: DestiladorColors.border),
-                        ),
-                        child: SelectableText(
-                          _previewText ?? '',
-                          style: textTheme.bodySmall?.copyWith(
-                            color: DestiladorColors.text,
+                          decoration: BoxDecoration(
+                            color: palette.bg,
+                            borderRadius: BorderRadius.circular(
+                              DestiladorTokens.radiusSm,
+                            ),
+                            border: Border.all(color: palette.border),
+                          ),
+                          child: _result!.archiveEntries.isEmpty
+                              ? Text(
+                                  'Arquivo ZIP pronto para salvar ou compartilhar.',
+                                  style: textTheme.bodySmall?.copyWith(
+                                    color: palette.textSecondary,
+                                  ),
+                                )
+                              : Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: <Widget>[
+                                    Text(
+                                      '${_result!.archiveEntries.length == 1 ? '1 nota Markdown incluída' : '${_result!.archiveEntries.length} notas Markdown incluídas'}:',
+                                      style: textTheme.labelMedium?.copyWith(
+                                        color: palette.textSecondary,
+                                      ),
+                                    ),
+                                    const SizedBox(
+                                      height: DestiladorTokens.space2,
+                                    ),
+                                    for (final entry in _result!.archiveEntries)
+                                      Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          vertical: 3,
+                                        ),
+                                        child: Row(
+                                          children: <Widget>[
+                                            Icon(
+                                              Icons.description_outlined,
+                                              size: 16,
+                                              color: palette.action,
+                                            ),
+                                            const SizedBox(
+                                              width: DestiladorTokens.space2,
+                                            ),
+                                            Expanded(
+                                              child: Text(
+                                                entry,
+                                                style: textTheme.bodySmall
+                                                    ?.copyWith(
+                                                      color: palette.text,
+                                                    ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                        )
+                      else
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(
+                            DestiladorTokens.space3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: palette.bg,
+                            borderRadius: BorderRadius.circular(
+                              DestiladorTokens.radiusSm,
+                            ),
+                            border: Border.all(color: palette.border),
+                          ),
+                          child: SelectableText(
+                            _previewText ?? '',
+                            style: textTheme.bodySmall?.copyWith(
+                              color: palette.text,
+                            ),
                           ),
                         ),
-                      ),
                     ],
                   ),
                 ),

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import io
 import json
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +18,14 @@ from packages.providers.exporter import create_export, resolve_export_file
 from packages.providers.llm import LlmResponse
 from packages.providers.qa import answer_question
 from packages.storage.db import Database
-from packages.storage.repositories import SettingsRepository, SourceRepository
+from packages.storage.repositories import (
+    CollectionRepository,
+    HighlightRepository,
+    NoteRepository,
+    SettingsRepository,
+    SourceRepository,
+    TagRepository,
+)
 from services.api.routes_qa_export import create_qa_export_router
 
 _TEST_TOKEN = "qa-export-test-token"
@@ -1464,3 +1473,206 @@ def test_export_includes_manual_highlights_and_notes_across_formats_and_sanitize
         ).content.decode("utf-8")
         assert "## Highlights" not in empty_body
         assert "## Notes" not in empty_body
+
+
+def test_bulk_zip_export_collection_and_tag_filters(tmp_path: Path) -> None:
+    """Exportação ZIP por coleção/tag preserva notas individuais e bloqueia 404 após exclusão."""
+    db = Database(tmp_path / "destilador.sqlite")
+    db.migrate()
+    exports_dir = tmp_path / "exports"
+
+    s1, _, segs1 = _seed_source(
+        db,
+        title="Arquitetura SQLite",
+        language="pt-BR",
+        segments=[(1_000, 6_000, "SQLite WAL garante leituras concorrentes rápidas.")],
+        insight=("WAL local", "Usar WAL melhora concorrência local.", 0),
+    )
+    s2, _, segs2 = _seed_source(
+        db,
+        title="Pipelines Locais",
+        language="pt-BR",
+        segments=[(2_000, 7_000, "Jobs idempotentes sobrevivem a reinícios.")],
+        insight=("Idempotência", "Checkpoints evitam retrabalho.", 0),
+    )
+    s_deleted, _, _ = _seed_source(
+        db,
+        title="Fonte Excluida Na Colecao",
+        language="pt-BR",
+        segments=[(0, 3_000, "Conteúdo já excluído.")],
+        deleted=True,
+    )
+    s_other, _, _ = _seed_source(
+        db,
+        title="Fora Da Colecao",
+        language="en",
+        segments=[(0, 3_000, "Not in collection.")],
+    )
+
+    HighlightRepository(db).create_highlight(
+        source_id=s1,
+        segment_id=segs1[0],
+        quote="SQLite WAL garante leituras",
+        note="Destaque 1",
+    )
+    NoteRepository(db).create_note(
+        source_id=s2,
+        note="Nota pessoal da fonte 2.",
+    )
+
+    col_repo = CollectionRepository(db)
+    tag_repo = TagRepository(db)
+    col = col_repo.create_collection("Estudos de Engenharia")
+    col_repo.attach_sources(col["id"], [s1, s2])
+    with db.connect() as conn:
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO collection_sources (collection_id, source_id, added_at)
+            VALUES (?, ?, ?)
+            """,
+            (col["id"], s_deleted, utc_now_iso()),
+        )
+
+    tag = tag_repo.create_tag("obsidian")
+    tag_repo.attach_sources(tag["id"], [s1, s_other])
+
+    client = _make_client(db, exports_dir)
+    headers = _auth_headers()
+
+    # 1) Exportação ZIP por collection_id (exclui s_deleted automaticamente)
+    resp_col = client.post(
+        "/v1/exports",
+        headers=headers,
+        json={
+            "collection_id": col["id"],
+            "format": "zip",
+            "markdown_preset": "obsidian",
+            "filename_pattern": "title_slug",
+            "include_transcript": True,
+            "include_highlights": True,
+            "include_notes": True,
+        },
+    )
+    assert resp_col.status_code == 201
+    meta_col = resp_col.json()
+    assert meta_col["format"] == "zip"
+    assert meta_col["source_count"] == 2
+    assert meta_col["archive_entries"] == [
+        "arquitetura-sqlite.md",
+        "pipelines-locais.md",
+    ]
+    assert meta_col["suggested_filename"] == "colecao-estudos-de-engenharia.zip"
+
+    dl_col = client.get(f"/v1/exports/{meta_col['export_id']}/download", headers=headers)
+    assert dl_col.status_code == 200
+    assert dl_col.headers["content-type"] == "application/zip"
+    assert 'filename="colecao-estudos-de-engenharia.zip"' in dl_col.headers["content-disposition"]
+
+    with zipfile.ZipFile(io.BytesIO(dl_col.content), "r") as zf:
+        assert zf.namelist() == ["arquitetura-sqlite.md", "pipelines-locais.md"]
+        note1 = zf.read("arquitetura-sqlite.md").decode("utf-8")
+        note2 = zf.read("pipelines-locais.md").decode("utf-8")
+        assert note1.startswith("---\n")
+        assert f'source_id: "{s1}"' in note1
+        assert "SQLite WAL garante leituras" in note1
+        assert "Destaque 1" in note1
+        assert "SQLite WAL garante leituras concorrentes rápidas." in note1
+        assert note2.startswith("---\n")
+        assert f'source_id: "{s2}"' in note2
+        assert "Nota pessoal da fonte 2." in note2
+        assert "Fonte Excluida Na Colecao" not in note1
+        assert "Fonte Excluida Na Colecao" not in note2
+
+    # 2) Exportação ZIP por tag_ids
+    resp_tag = client.post(
+        "/v1/exports",
+        headers=headers,
+        json={
+            "tag_ids": [tag["id"]],
+            "format": "zip",
+            "markdown_preset": "logseq",
+            "filename_pattern": "date_title_slug",
+        },
+    )
+    assert resp_tag.status_code == 201
+    meta_tag = resp_tag.json()
+    assert meta_tag["source_count"] == 2
+    assert len(meta_tag["archive_entries"]) == 2
+    assert all(entry.endswith(".md") for entry in meta_tag["archive_entries"])
+    assert meta_tag["suggested_filename"].endswith(".zip")
+    assert "2-fontes" in meta_tag["suggested_filename"]
+
+    # 3) Escopo vazio -> 422
+    empty_col = col_repo.create_collection("Colecao Vazia")
+    resp_empty = client.post(
+        "/v1/exports",
+        headers=headers,
+        json={"collection_id": empty_col["id"], "format": "zip"},
+    )
+    assert resp_empty.status_code == 422
+
+    # 4) tag_ids acima do limite (100) -> 422
+    resp_too_many_tags = client.post(
+        "/v1/exports",
+        headers=headers,
+        json={"tag_ids": [f"tag-{i}" for i in range(101)], "format": "zip"},
+    )
+    assert resp_too_many_tags.status_code == 422
+
+    # 5) Soft-delete de uma fonte vinculada torna o download do ZIP 404
+    with db.connect() as conn:
+        conn.execute("UPDATE sources SET deleted_at = ? WHERE id = ?", (utc_now_iso(), s2))
+    dl_after_delete = client.get(f"/v1/exports/{meta_col['export_id']}/download", headers=headers)
+    assert dl_after_delete.status_code == 404
+
+
+def test_bulk_zip_export_duplicate_titles_and_unsafe_names(tmp_path: Path) -> None:
+    """Títulos duplicados, reservados e traversal geram entradas ZIP seguras e únicas."""
+    db = Database(tmp_path / "destilador.sqlite")
+    db.migrate()
+    exports_dir = tmp_path / "exports"
+
+    s1, _, _ = _seed_source(
+        db,
+        title="Notas de Revisão",
+        segments=[(0, 2_000, "Conteúdo da primeira nota.")],
+    )
+    s2, _, _ = _seed_source(
+        db,
+        title="Notas de Revisão",
+        segments=[(0, 2_000, "Conteúdo da segunda nota.")],
+    )
+    s3, _, _ = _seed_source(
+        db,
+        title="../../CON",
+        segments=[(0, 2_000, "Conteúdo com título reservado.")],
+    )
+
+    meta = create_export(
+        db,
+        exports_dir,
+        scope_source_ids=[s1, s2, s3],
+        fmt="zip",
+        filename_pattern="title_slug",
+        include_transcript=True,
+    )
+    assert meta["source_count"] == 3
+    entries = meta["archive_entries"]
+    assert len(entries) == 3
+    assert len(set(e.lower() for e in entries)) == 3
+    assert entries[0] == "notas-de-revisao.md"
+    assert entries[1] == "notas-de-revisao-2.md"
+    for entry in entries:
+        assert "/" not in entry
+        assert "\\" not in entry
+        assert ".." not in entry
+        assert not entry.lower().startswith("con.")
+
+    zip_path, safe_name, media_type = resolve_export_file(db, exports_dir, meta["export_id"])
+    assert media_type == "application/zip"
+    assert safe_name.endswith(".zip")
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        assert zf.namelist() == entries
+        assert "Conteúdo da primeira nota." in zf.read(entries[0]).decode("utf-8")
+        assert "Conteúdo da segunda nota." in zf.read(entries[1]).decode("utf-8")
+        assert "Conteúdo com título reservado." in zf.read(entries[2]).decode("utf-8")

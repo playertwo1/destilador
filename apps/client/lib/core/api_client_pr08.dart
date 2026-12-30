@@ -123,6 +123,8 @@ abstract class DestiladorReadingApi {
   Future<ExportResult> createExport({
     String? sourceId,
     List<String>? scopeSourceIds,
+    String? collectionId,
+    List<String>? tagIds,
     String format = 'md',
     bool includeTranscript = false,
     bool includeTimestamps = true,
@@ -619,6 +621,8 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
   Future<ExportResult> createExport({
     String? sourceId,
     List<String>? scopeSourceIds,
+    String? collectionId,
+    List<String>? tagIds,
     String format = 'md',
     bool includeTranscript = false,
     bool includeTimestamps = true,
@@ -629,6 +633,10 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
     bool? includeFrontmatter,
     String? filenamePattern,
   }) async {
+    final cleanedTags = tagIds
+        ?.map((t) => t.trim())
+        .where((t) => t.isNotEmpty)
+        .toList(growable: false);
     final res = await _sendJson(
       'POST',
       '/v1/exports',
@@ -636,6 +644,10 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
         if (sourceId != null && sourceId.trim().isNotEmpty)
           'source_id': sourceId.trim(),
         'scope_source_ids': ?scopeSourceIds,
+        if (collectionId != null && collectionId.trim().isNotEmpty)
+          'collection_id': collectionId.trim(),
+        if (cleanedTags != null && cleanedTags.isNotEmpty)
+          'tag_ids': cleanedTags,
         'format': format,
         'include_transcript': includeTranscript,
         'include_timestamps': includeTimestamps,

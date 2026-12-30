@@ -20,6 +20,7 @@ class LibraryScreen extends StatefulWidget {
     this.readingApi,
     required this.onNewContent,
     required this.onOpenSource,
+    this.onExportScope,
     this.onOpenHighlight,
     this.onOpenActiveJob,
     this.onConnectOrPair,
@@ -32,6 +33,7 @@ class LibraryScreen extends StatefulWidget {
   final DestiladorReadingApi? readingApi;
   final VoidCallback onNewContent;
   final ValueChanged<SourceItem> onOpenSource;
+  final ValueChanged<LibraryExportScope>? onExportScope;
   final ValueChanged<HighlightItem>? onOpenHighlight;
   final ValueChanged<String>? onOpenActiveJob;
   final VoidCallback? onConnectOrPair;
@@ -64,6 +66,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
   String? _resolvedActiveJobTitle;
   String? _deletingId;
   final Set<String> _organizingIds = <String>{};
+  bool _selectionMode = false;
+  final Set<String> _selectedSourceIds = <String>{};
   _LibraryViewMode _viewMode = _LibraryViewMode.sources;
   List<HighlightItem> _highlights = const <HighlightItem>[];
   List<HighlightItem> _reviewQueue = const <HighlightItem>[];
@@ -215,8 +219,13 @@ class _LibraryScreenState extends State<LibraryScreen> {
         tag: _selectedTag.isEmpty ? null : _selectedTag,
       );
       if (!mounted) return;
+      final loadedIds = items.map((s) => s.id).toSet();
       setState(() {
         _sources = items;
+        _selectedSourceIds.removeWhere((id) => !loadedIds.contains(id));
+        if (_sources.isEmpty) {
+          _selectionMode = false;
+        }
         _loading = false;
         _connectionError = null;
         _isUnauthorized = false;
@@ -238,13 +247,118 @@ class _LibraryScreenState extends State<LibraryScreen> {
     }
   }
 
-  bool get _hasActiveFilters =>
+  bool get _hasNonGroupFilters =>
       _searchController.text.trim().isNotEmpty ||
       _selectedLanguage.isNotEmpty ||
       _selectedStatus.isNotEmpty ||
-      _selectedLens.isNotEmpty ||
+      _selectedLens.isNotEmpty;
+
+  bool get _hasActiveFilters =>
+      _hasNonGroupFilters ||
       _selectedCollectionId.isNotEmpty ||
       _selectedTag.isNotEmpty;
+
+  String? _selectedCollectionName() {
+    if (_selectedCollectionId.isEmpty) return null;
+    for (final col in _collections) {
+      if (col.id == _selectedCollectionId) return col.name;
+    }
+    return null;
+  }
+
+  (String, String)? _selectedTagIdAndName() {
+    if (_selectedTag.isEmpty) return null;
+    for (final tag in _tags) {
+      if (tag.id == _selectedTag ||
+          tag.name.toLowerCase() == _selectedTag.toLowerCase()) {
+        return (tag.id, tag.name);
+      }
+    }
+    return (_selectedTag, _selectedTag);
+  }
+
+  String _exportFilteredLabel() {
+    if (_selectedCollectionId.isNotEmpty &&
+        _selectedTag.isEmpty &&
+        !_hasNonGroupFilters) {
+      return 'Exportar coleção';
+    }
+    if (_selectedTag.isNotEmpty &&
+        _selectedCollectionId.isEmpty &&
+        !_hasNonGroupFilters) {
+      return 'Exportar tag';
+    }
+    if (_hasActiveFilters) {
+      return 'Exportar filtro';
+    }
+    return 'Exportar ZIP';
+  }
+
+  void _triggerFilteredExport() {
+    final callback = widget.onExportScope;
+    if (callback == null || _sources.isEmpty) return;
+    final tagPair = _selectedTagIdAndName();
+    final hasGroupOnly =
+        (_selectedCollectionId.isNotEmpty || tagPair != null) &&
+        !_hasNonGroupFilters;
+    callback(
+      LibraryExportScope(
+        collectionId: _selectedCollectionId.isEmpty
+            ? null
+            : _selectedCollectionId,
+        collectionName: _selectedCollectionName(),
+        tagIds: tagPair != null ? <String>[tagPair.$1] : null,
+        tagLabels: tagPair != null ? <String>[tagPair.$2] : null,
+        scopeSourceIds: hasGroupOnly
+            ? null
+            : _sources.map((s) => s.id).toList(growable: false),
+      ),
+    );
+  }
+
+  void _toggleSelectionMode() {
+    setState(() {
+      _selectionMode = !_selectionMode;
+      if (!_selectionMode) {
+        _selectedSourceIds.clear();
+      }
+    });
+  }
+
+  void _toggleSourceSelected(String sourceId) {
+    setState(() {
+      if (!_selectedSourceIds.remove(sourceId)) {
+        _selectedSourceIds.add(sourceId);
+      }
+    });
+  }
+
+  void _toggleSelectAllSources() {
+    setState(() {
+      if (_selectedSourceIds.length == _sources.length) {
+        _selectedSourceIds.clear();
+      } else {
+        _selectedSourceIds
+          ..clear()
+          ..addAll(_sources.map((s) => s.id));
+      }
+    });
+  }
+
+  void _triggerSelectedExport() {
+    final callback = widget.onExportScope;
+    if (callback == null || _selectedSourceIds.isEmpty) return;
+    final orderedIds = _sources
+        .where((s) => _selectedSourceIds.contains(s.id))
+        .map((s) => s.id)
+        .toList(growable: false);
+    if (orderedIds.isEmpty) return;
+    setState(() {
+      _selectionMode = false;
+      _selectedSourceIds.clear();
+    });
+    callback(LibraryExportScope(scopeSourceIds: orderedIds));
+  }
 
   void _clearFilters() {
     setState(() {
@@ -652,6 +766,20 @@ class _LibraryScreenState extends State<LibraryScreen> {
                         spacing: DestiladorTokens.space2,
                         runSpacing: DestiladorTokens.space2,
                         children: [
+                          if (!showingHighlights &&
+                              widget.onExportScope != null &&
+                              !_loading &&
+                              _sources.isNotEmpty &&
+                              !_selectionMode)
+                            OutlinedButton.icon(
+                              key: const Key('library_toggle_selection_button'),
+                              onPressed: _toggleSelectionMode,
+                              icon: const Icon(
+                                Icons.checklist_outlined,
+                                size: 18,
+                              ),
+                              label: const Text('Selecionar'),
+                            ),
                           if (_collectionsApi != null)
                             OutlinedButton.icon(
                               key: const Key('library_manage_groups_button'),
@@ -806,7 +934,27 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   _loadSources();
                 },
                 onClearFilters: _hasActiveFilters ? _clearFilters : null,
+                exportFilteredLabel: _exportFilteredLabel(),
+                onExportFiltered:
+                    widget.onExportScope != null &&
+                        _hasActiveFilters &&
+                        !_loading &&
+                        _sources.isNotEmpty
+                    ? _triggerFilteredExport
+                    : null,
               ),
+              if (_selectionMode && widget.onExportScope != null) ...[
+                const SizedBox(height: DestiladorTokens.space3),
+                _MultiSelectExportToolbar(
+                  selectedCount: _selectedSourceIds.length,
+                  totalCount: _sources.length,
+                  onToggleSelectAll: _toggleSelectAllSources,
+                  onExportSelected: _selectedSourceIds.isNotEmpty
+                      ? _triggerSelectedExport
+                      : null,
+                  onCancel: _toggleSelectionMode,
+                ),
+              ],
               const SizedBox(height: DestiladorTokens.space4),
             ],
           ),
@@ -857,6 +1005,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   statusColor: _statusColor(item.status),
                   isDeleting: _deletingId == item.id,
                   isOrganizing: _organizingIds.contains(item.id),
+                  selectionMode: _selectionMode,
+                  selected: _selectedSourceIds.contains(item.id),
+                  onToggleSelected: () => _toggleSourceSelected(item.id),
                   onTap: () => widget.onOpenSource(item),
                   onOrganize: _collectionsApi != null
                       ? () => _openOrganizeDialog(item)
@@ -1380,6 +1531,8 @@ class _FilterBar extends StatelessWidget {
     required this.onCollectionChanged,
     required this.onTagChanged,
     this.onClearFilters,
+    this.exportFilteredLabel = 'Exportar ZIP',
+    this.onExportFiltered,
   });
 
   final String selectedLanguage;
@@ -1396,6 +1549,8 @@ class _FilterBar extends StatelessWidget {
   final ValueChanged<String> onCollectionChanged;
   final ValueChanged<String> onTagChanged;
   final VoidCallback? onClearFilters;
+  final String exportFilteredLabel;
+  final VoidCallback? onExportFiltered;
 
   String _collectionLabel() {
     if (selectedCollectionId.isEmpty) return 'Coleção';
@@ -1502,7 +1657,84 @@ class _FilterBar extends StatelessWidget {
             onPressed: onClearFilters,
             child: const Text('Limpar filtros'),
           ),
+        if (onExportFiltered != null)
+          OutlinedButton.icon(
+            key: const Key('library_export_filter_button'),
+            onPressed: onExportFiltered,
+            icon: const Icon(Icons.archive_outlined, size: 18),
+            label: Text(exportFilteredLabel),
+          ),
       ],
+    );
+  }
+}
+
+class _MultiSelectExportToolbar extends StatelessWidget {
+  const _MultiSelectExportToolbar({
+    required this.selectedCount,
+    required this.totalCount,
+    required this.onToggleSelectAll,
+    required this.onExportSelected,
+    required this.onCancel,
+  });
+
+  final int selectedCount;
+  final int totalCount;
+  final VoidCallback onToggleSelectAll;
+  final VoidCallback? onExportSelected;
+  final VoidCallback onCancel;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = DestiladorThemeColors.of(context);
+    final textTheme = Theme.of(context).textTheme;
+    final allSelected = totalCount > 0 && selectedCount == totalCount;
+    return Container(
+      key: const Key('library_selection_toolbar'),
+      padding: const EdgeInsets.all(DestiladorTokens.space3),
+      decoration: BoxDecoration(
+        color: palette.surface,
+        borderRadius: BorderRadius.circular(DestiladorTokens.radiusMd),
+        border: Border.all(color: palette.action),
+      ),
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: DestiladorTokens.space2,
+        runSpacing: DestiladorTokens.space2,
+        children: [
+          Text(
+            selectedCount == 1
+                ? '1 fonte selecionada'
+                : '$selectedCount fontes selecionadas',
+            style: textTheme.titleSmall?.copyWith(color: palette.text),
+          ),
+          Wrap(
+            spacing: DestiladorTokens.space2,
+            runSpacing: DestiladorTokens.space2,
+            children: [
+              TextButton(
+                key: const Key('library_select_all_button'),
+                onPressed: onToggleSelectAll,
+                child: Text(
+                  allSelected ? 'Limpar seleção' : 'Selecionar todas',
+                ),
+              ),
+              FilledButton.icon(
+                key: const Key('library_export_selected_button'),
+                onPressed: onExportSelected,
+                icon: const Icon(Icons.archive_outlined, size: 18),
+                label: const Text('Exportar ZIP'),
+              ),
+              TextButton(
+                key: const Key('library_cancel_selection_button'),
+                onPressed: onCancel,
+                child: const Text('Cancelar'),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }
@@ -1580,6 +1812,9 @@ class _SourceTile extends StatelessWidget {
     required this.isDeleting,
     required this.isOrganizing,
     required this.onTap,
+    this.selectionMode = false,
+    this.selected = false,
+    this.onToggleSelected,
     this.onOrganize,
     required this.onDelete,
   });
@@ -1590,6 +1825,9 @@ class _SourceTile extends StatelessWidget {
   final bool isDeleting;
   final bool isOrganizing;
   final VoidCallback onTap;
+  final bool selectionMode;
+  final bool selected;
+  final VoidCallback? onToggleSelected;
   final VoidCallback? onOrganize;
   final VoidCallback onDelete;
 
@@ -1602,12 +1840,16 @@ class _SourceTile extends StatelessWidget {
       color: palette.surface,
       borderRadius: BorderRadius.circular(DestiladorTokens.radiusLg),
       child: InkWell(
-        onTap: isBusy ? null : onTap,
+        onTap: isBusy ? null : (selectionMode ? onToggleSelected : onTap),
         borderRadius: BorderRadius.circular(DestiladorTokens.radiusLg),
         child: Container(
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(DestiladorTokens.radiusLg),
-            border: Border.all(color: palette.border),
+            border: Border.all(
+              color: selectionMode && selected
+                  ? palette.action
+                  : palette.border,
+            ),
           ),
           padding: const EdgeInsets.all(DestiladorTokens.space4),
           child: Column(
@@ -1616,6 +1858,17 @@ class _SourceTile extends StatelessWidget {
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (selectionMode)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 4),
+                      child: Checkbox(
+                        key: Key('source_select_checkbox_${item.id}'),
+                        value: selected,
+                        onChanged: isBusy
+                            ? null
+                            : (_) => onToggleSelected?.call(),
+                      ),
+                    ),
                   Container(
                     width: 4,
                     height: 24,

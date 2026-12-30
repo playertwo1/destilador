@@ -3954,6 +3954,32 @@
             ],
             "title": "Scope Source Ids"
           },
+          "collection_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Collection Id"
+          },
+          "tag_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tag Ids"
+          },
           "format": {
             "type": "string",
             "maxLength": 16,
@@ -4012,7 +4038,7 @@
         "additionalProperties": false,
         "type": "object",
         "title": "ExportCreateIn",
-        "description": "Payload de criação de exportação MD/TXT/JSON/SRT."
+        "description": "Payload de criação de exportação MD/TXT/JSON/SRT/ZIP."
       },
       "HTTPValidationError": {
         "properties": {

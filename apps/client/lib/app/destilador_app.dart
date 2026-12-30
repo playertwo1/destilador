@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../core/api_client.dart';
 import '../core/api_client_pr08.dart';
 import '../core/models.dart';
+import '../core/models_pr08.dart';
 import '../core/platform_file_service.dart';
 import '../core/session_store.dart';
 import '../core/theme.dart';
@@ -238,6 +239,8 @@ class _DestiladorShellState extends State<DestiladorShell> {
   int? _highlightStartMs;
   int? _highlightEndMs;
   int _libraryRefreshToken = 0;
+  LibraryExportScope? _exportScope;
+  _ActivePanel _exportReturnPanel = _ActivePanel.sourceDetail;
   bool _sessionReady = false;
   String _currentBaseUrl = 'http://127.0.0.1:8765';
   bool _hasToken = false;
@@ -698,7 +701,10 @@ class _DestiladorShellState extends State<DestiladorShell> {
     if (_panel == _ActivePanel.transcript) {
       setState(() => _panel = _returnPanel);
     } else if (_panel == _ActivePanel.exportSource) {
-      setState(() => _panel = _ActivePanel.sourceDetail);
+      setState(() {
+        _exportScope = null;
+        _panel = _exportReturnPanel;
+      });
     } else if (_panel != _ActivePanel.none) {
       _closePanel();
     }
@@ -712,6 +718,13 @@ class _DestiladorShellState extends State<DestiladorShell> {
           readingApi: _readingApi,
           onNewContent: _openImport,
           onOpenSource: _onOpenSource,
+          onExportScope: (scope) {
+            setState(() {
+              _exportScope = scope;
+              _exportReturnPanel = _ActivePanel.none;
+              _panel = _ActivePanel.exportSource;
+            });
+          },
           onOpenHighlight: (highlight) {
             _openTranscriptAt(
               sourceId: highlight.sourceId,
@@ -923,7 +936,11 @@ class _DestiladorShellState extends State<DestiladorShell> {
             );
           },
           onOpenExport: () {
-            setState(() => _panel = _ActivePanel.exportSource);
+            setState(() {
+              _exportScope = null;
+              _exportReturnPanel = _ActivePanel.sourceDetail;
+              _panel = _ActivePanel.exportSource;
+            });
           },
           onChooseLenses: () {
             setState(() => _panel = _ActivePanel.lenses);
@@ -951,6 +968,26 @@ class _DestiladorShellState extends State<DestiladorShell> {
           },
         );
       case _ActivePanel.exportSource:
+        final bulkScope = _exportScope;
+        if (bulkScope != null) {
+          return ExportScreen(
+            key: ValueKey<String>('export-${bulkScope.scopeKey}'),
+            readingApi: _readingApi,
+            fileService: widget.fileService,
+            sourceTitle: bulkScope.displayTitle,
+            scopeSourceIds: bulkScope.scopeSourceIds,
+            collectionId: bulkScope.collectionId,
+            collectionName: bulkScope.collectionName,
+            tagIds: bulkScope.tagIds,
+            tagLabels: bulkScope.tagLabels,
+            onBack: () {
+              setState(() {
+                _exportScope = null;
+                _panel = _exportReturnPanel;
+              });
+            },
+          );
+        }
         final sourceId = _selectedSourceId ?? '';
         final title = _selectedSourceTitle ?? _selectedSource?.title ?? 'Fonte';
         return ExportScreen(
@@ -960,7 +997,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
           sourceId: sourceId,
           sourceTitle: title,
           onBack: () {
-            setState(() => _panel = _ActivePanel.sourceDetail);
+            setState(() => _panel = _exportReturnPanel);
           },
         );
     }
