@@ -1,10 +1,13 @@
-// ignore_for_file: deprecated_member_use_from_same_package
-
 import 'package:flutter/material.dart';
 
 /// Paleta editorial escura padrão do Destilador (`design.md` e §6),
 /// com contraste WCAG 2.1 AA para texto (>= 4.5:1) e controles (>= 3.0:1).
-@Deprecated('Use DestiladorThemeColors.of(context) instead.')
+///
+/// Prefira [DestiladorThemeColors.of] para respeitar os modos Claro, Escuro e
+/// Alto Contraste.
+@Deprecated(
+  'Use DestiladorThemeColors.of(context) instead of hardcoded dark colors.',
+)
 abstract final class DestiladorColors {
   static const Color bg = Color(0xFF101713);
   static const Color surface = Color(0xFF202B24);
@@ -109,20 +112,20 @@ class DestiladorThemeColors extends ThemeExtension<DestiladorThemeColors> {
 
   /// Paleta botânica escura padrão.
   static const DestiladorThemeColors dark = DestiladorThemeColors(
-    bg: DestiladorColors.bg,
-    surface: DestiladorColors.surface,
+    bg: Color(0xFF101713),
+    surface: Color(0xFF202B24),
     surfaceLow: Color(0xFF16201A),
     surfaceHigh: Color(0xFF26332B),
-    border: DestiladorColors.border,
-    divider: DestiladorColors.divider,
-    text: DestiladorColors.text,
-    textSecondary: DestiladorColors.textSecondary,
-    action: DestiladorColors.action,
-    onAction: DestiladorColors.onAction,
-    focusRing: DestiladorColors.focusRing,
-    focusHalo: DestiladorColors.focusHalo,
-    danger: DestiladorColors.danger,
-    warning: DestiladorColors.warning,
+    border: Color(0xFF6F8B78),
+    divider: Color(0xFF34463A),
+    text: Color(0xFFEDF4EF),
+    textSecondary: Color(0xFFA4B7AA),
+    action: Color(0xFFA2E4B7),
+    onAction: Color(0xFF101713),
+    focusRing: Color(0xFFF2D06B),
+    focusHalo: Color(0xFF101713),
+    danger: Color(0xFFE57373),
+    warning: Color(0xFFE6B964),
     dangerSurface: Color(0xFF2D1E1E),
     warningSurface: Color(0xFF2B2518),
     accentSurface: Color(0xFF1A2D21),
@@ -147,9 +150,9 @@ class DestiladorThemeColors extends ThemeExtension<DestiladorThemeColors> {
     focusHalo: Color(0xFFFFFFFF),
     danger: Color(0xFFB3261E),
     warning: Color(0xFF8A5300),
-    dangerSurface: Color(0xFFFDECEA),
-    warningSurface: Color(0xFFFEF6E4),
-    accentSurface: Color(0xFFE7F4EC),
+    dangerSurface: Color(0xFFFDECEC),
+    warningSurface: Color(0xFFFEF4E1),
+    accentSurface: Color(0xFFE3F2E8),
     onDanger: Color(0xFFFFFFFF),
     selectedSurface: Color(0xFFE2F1E8),
     navIndicator: Color(0xFFD0E8D9),
@@ -171,8 +174,8 @@ class DestiladorThemeColors extends ThemeExtension<DestiladorThemeColors> {
     focusHalo: Color(0xFF000000),
     danger: Color(0xFFFF9E9E),
     warning: Color(0xFFFFD166),
-    dangerSurface: Color(0xFF260B0B),
-    warningSurface: Color(0xFF241A00),
+    dangerSurface: Color(0xFF2B0B0B),
+    warningSurface: Color(0xFF261D05),
     accentSurface: Color(0xFF0C2416),
     onDanger: Color(0xFF000000),
     selectedSurface: Color(0xFF16291E),
@@ -195,9 +198,9 @@ class DestiladorThemeColors extends ThemeExtension<DestiladorThemeColors> {
     focusHalo: Color(0xFFFFFFFF),
     danger: Color(0xFF8C0009),
     warning: Color(0xFF6B3E00),
-    dangerSurface: Color(0xFFFFF0F1),
-    warningSurface: Color(0xFFFFF8E6),
-    accentSurface: Color(0xFFE6F5EC),
+    dangerSurface: Color(0xFFFFE5E5),
+    warningSurface: Color(0xFFFFF1D1),
+    accentSurface: Color(0xFFDDF2E5),
     onDanger: Color(0xFFFFFFFF),
     selectedSurface: Color(0xFFD8EBDF),
     navIndicator: Color(0xFFC2E0CE),
@@ -367,7 +370,7 @@ ThemeData _buildThemeFromPalette(
           secondary: palette.focusRing,
           onSecondary: palette.focusHalo,
           error: palette.danger,
-          onError: palette.bg,
+          onError: palette.onDanger,
           surface: palette.surface,
           onSurface: palette.text,
           onSurfaceVariant: palette.textSecondary,
@@ -384,7 +387,7 @@ ThemeData _buildThemeFromPalette(
           secondary: palette.focusRing,
           onSecondary: palette.focusHalo,
           error: palette.danger,
-          onError: palette.onAction,
+          onError: palette.onDanger,
           surface: palette.surface,
           onSurface: palette.text,
           onSurfaceVariant: palette.textSecondary,

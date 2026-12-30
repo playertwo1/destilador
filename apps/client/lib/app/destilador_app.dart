@@ -84,11 +84,33 @@ class DestiladorApp extends StatefulWidget {
 
 class _DestiladorAppState extends State<DestiladorApp> {
   late ThemeMode _themeMode;
+  bool _themeModeTouchedByUser = false;
   late DestiladorApiClient _resolvedClient;
   late DestiladorReadingApi _resolvedReading;
   late ClientStateStore _resolvedStateStore;
   HttpDestiladorApiClient? _ownedClient;
   HttpDestiladorApiClient? _ownedFallbackClient;
+
+  static ThemeMode? _parseThemeMode(String? raw) {
+    switch (raw?.trim().toLowerCase()) {
+      case 'dark':
+        return ThemeMode.dark;
+      case 'light':
+        return ThemeMode.light;
+      case 'system':
+        return ThemeMode.system;
+      default:
+        return null;
+    }
+  }
+
+  static String _serializeThemeMode(ThemeMode mode) {
+    return switch (mode) {
+      ThemeMode.dark => 'dark',
+      ThemeMode.light => 'light',
+      ThemeMode.system => 'system',
+    };
+  }
 
   @override
   void initState() {
@@ -99,16 +121,17 @@ class _DestiladorAppState extends State<DestiladorApp> {
   }
 
   Future<void> _loadPersistedThemeMode() async {
-    final stored = await _resolvedStateStore.loadThemeMode();
-    if (!mounted || stored == null || stored.isEmpty) return;
-    final parsed = switch (stored) {
-      'light' => ThemeMode.light,
-      'dark' => ThemeMode.dark,
-      'system' => ThemeMode.system,
-      _ => null,
-    };
-    if (parsed != null && parsed != _themeMode) {
-      setState(() => _themeMode = parsed);
+    try {
+      final saved = await _resolvedStateStore.loadThemeMode();
+      final parsed = _parseThemeMode(saved);
+      if (!mounted || _themeModeTouchedByUser || parsed == null) return;
+      if (parsed != _themeMode) {
+        setState(() {
+          _themeMode = parsed;
+        });
+      }
+    } catch (_) {
+      // Fallback seguro para ThemeMode.dark / initialThemeMode.
     }
   }
 
@@ -147,6 +170,10 @@ class _DestiladorAppState extends State<DestiladorApp> {
         oldWidget.stateStore != widget.stateStore) {
       _disposeOwnedClients();
       _initDependencies();
+      if (oldWidget.stateStore != widget.stateStore) {
+        _themeModeTouchedByUser = false;
+        unawaited(_loadPersistedThemeMode());
+      }
     }
   }
 
@@ -162,10 +189,11 @@ class _DestiladorAppState extends State<DestiladorApp> {
       ThemeMode.light => ThemeMode.system,
       ThemeMode.system => ThemeMode.dark,
     };
+    _themeModeTouchedByUser = true;
     setState(() {
       _themeMode = nextMode;
     });
-    unawaited(_resolvedStateStore.saveThemeMode(nextMode.name));
+    unawaited(_resolvedStateStore.saveThemeMode(_serializeThemeMode(nextMode)));
   }
 
   @override

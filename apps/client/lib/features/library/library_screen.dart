@@ -822,6 +822,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   List<Widget> _buildSourcesSlivers(BuildContext context, TextTheme textTheme) {
+    final palette = DestiladorThemeColors.of(context);
     return <Widget>[
       SliverPadding(
         padding: const EdgeInsets.symmetric(
@@ -970,9 +971,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
           padding: const EdgeInsets.symmetric(vertical: 48),
           sliver: SliverToBoxAdapter(
             child: Center(
-              child: CircularProgressIndicator(
-                color: DestiladorThemeColors.of(context).action,
-              ),
+              child: CircularProgressIndicator(color: palette.action),
             ),
           ),
         )
@@ -1070,7 +1069,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
             key: const Key('highlights_daily_review_section'),
             padding: const EdgeInsets.all(DestiladorTokens.space4),
             decoration: BoxDecoration(
-              color: palette.accentSurface,
+              color: palette.surfaceLow,
               borderRadius: BorderRadius.circular(DestiladorTokens.radiusLg),
               border: Border.all(color: palette.action),
             ),
@@ -2093,6 +2092,7 @@ class _OrganizeGroupsDialogState extends State<_OrganizeGroupsDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final palette = DestiladorThemeColors.of(context);
     return AlertDialog(
       title: Text('Organizar "${widget.sourceTitle}"'),
       content: SizedBox(
@@ -2105,9 +2105,8 @@ class _OrganizeGroupsDialogState extends State<_OrganizeGroupsDialog> {
               if (_error != null) ...[
                 Text(
                   _error!,
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: DestiladorThemeColors.of(context).danger,
-                  ),
+                  style: Theme.of(context).textTheme.bodySmall
+                      ?.copyWith(color: palette.danger),
                 ),
                 const SizedBox(height: DestiladorTokens.space2),
               ],
@@ -2421,6 +2420,7 @@ class _ManageGroupsDialogState extends State<_ManageGroupsDialog> {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    final palette = DestiladorThemeColors.of(context);
     return AlertDialog(
       key: const Key('manage_groups_dialog'),
       title: const Text('Gerenciar coleções e tags'),
@@ -2434,9 +2434,7 @@ class _ManageGroupsDialogState extends State<_ManageGroupsDialog> {
               if (_error != null) ...[
                 Text(
                   _error!,
-                  style: textTheme.bodySmall?.copyWith(
-                    color: DestiladorThemeColors.of(context).danger,
-                  ),
+                  style: textTheme.bodySmall?.copyWith(color: palette.danger),
                 ),
                 const SizedBox(height: DestiladorTokens.space2),
               ],
@@ -2474,7 +2472,7 @@ class _ManageGroupsDialogState extends State<_ManageGroupsDialog> {
                           icon: Icon(
                             Icons.delete_outline,
                             size: 20,
-                            color: DestiladorThemeColors.of(context).danger,
+                            color: palette.danger,
                           ),
                         ),
                       ],
@@ -2512,7 +2510,7 @@ class _ManageGroupsDialogState extends State<_ManageGroupsDialog> {
                           icon: Icon(
                             Icons.delete_outline,
                             size: 20,
-                            color: DestiladorThemeColors.of(context).danger,
+                            color: palette.danger,
                           ),
                         ),
                       ],

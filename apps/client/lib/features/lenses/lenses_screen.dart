@@ -368,7 +368,6 @@ class _LensesScreenState extends State<LensesScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final palette = DestiladorThemeColors.of(context);
 
     return Scaffold(
       body: SafeArea(
@@ -409,8 +408,8 @@ class _LensesScreenState extends State<LensesScreen> {
                   key: const Key('lenses_source_summary'),
                   style: theme.textTheme.bodyMedium?.copyWith(
                     color: _hasValidSource
-                        ? palette.textSecondary
-                        : palette.warning,
+                        ? DestiladorThemeColors.of(context).textSecondary
+                        : DestiladorThemeColors.of(context).warning,
                   ),
                 ),
                 const SizedBox(height: DestiladorTokens.space4),
@@ -441,13 +440,11 @@ class _LensesScreenState extends State<LensesScreen> {
                     child: Center(child: CircularProgressIndicator()),
                   )
                 else if (_loadError != null)
-                  _buildLoadError(theme, palette)
+                  _buildLoadError(theme)
                 else if (_lenses.isEmpty)
                   _buildEmptyLenses(theme)
                 else
-                  ..._lenses.map(
-                    (lens) => _buildLensTile(theme, palette, lens),
-                  ),
+                  ..._lenses.map((lens) => _buildLensTile(theme, lens)),
                 const SizedBox(height: DestiladorTokens.space4),
                 TextField(
                   key: const Key('distill_objective_field'),
@@ -460,24 +457,26 @@ class _LensesScreenState extends State<LensesScreen> {
                   ),
                 ),
                 const SizedBox(height: DestiladorTokens.space4),
-                _buildModelProfileSection(theme, palette),
+                _buildModelProfileSection(theme),
                 if (_actionError != null) ...<Widget>[
                   const SizedBox(height: DestiladorTokens.space3),
                   Container(
                     padding: const EdgeInsets.all(DestiladorTokens.space3),
                     decoration: BoxDecoration(
-                      color: palette.dangerSurface,
+                      color: DestiladorThemeColors.of(context).dangerSurface,
                       borderRadius: BorderRadius.circular(
                         DestiladorTokens.radiusSm,
                       ),
-                      border: Border.all(color: palette.danger),
+                      border: Border.all(
+                        color: DestiladorThemeColors.of(context).danger,
+                      ),
                     ),
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
                         Icon(
                           Icons.error_outline,
-                          color: palette.danger,
+                          color: DestiladorThemeColors.of(context).danger,
                           size: 18,
                         ),
                         const SizedBox(width: DestiladorTokens.space2),
@@ -485,7 +484,7 @@ class _LensesScreenState extends State<LensesScreen> {
                           child: Text(
                             _actionError!,
                             style: theme.textTheme.bodySmall?.copyWith(
-                              color: palette.text,
+                              color: DestiladorThemeColors.of(context).text,
                             ),
                           ),
                         ),
@@ -505,7 +504,7 @@ class _LensesScreenState extends State<LensesScreen> {
                         Icon(
                           Icons.info_outline,
                           size: 18,
-                          color: palette.warning,
+                          color: DestiladorThemeColors.of(context).warning,
                         ),
                         const SizedBox(width: DestiladorTokens.space2),
                         Expanded(
@@ -513,7 +512,8 @@ class _LensesScreenState extends State<LensesScreen> {
                             _blockedReason(),
                             key: const Key('start_distill_blocked_reason'),
                             style: theme.textTheme.bodySmall?.copyWith(
-                              color: palette.textSecondary,
+                              color: DestiladorThemeColors.of(context)
+                                  .textSecondary,
                             ),
                           ),
                         ),
@@ -531,7 +531,7 @@ class _LensesScreenState extends State<LensesScreen> {
                             height: 18,
                             child: CircularProgressIndicator(
                               strokeWidth: 2,
-                              color: palette.onAction,
+                              color: DestiladorThemeColors.of(context).onAction,
                             ),
                           )
                         : const Icon(Icons.play_arrow_rounded),
@@ -552,7 +552,8 @@ class _LensesScreenState extends State<LensesScreen> {
     );
   }
 
-  Widget _buildLoadError(ThemeData theme, DestiladorThemeColors palette) {
+  Widget _buildLoadError(ThemeData theme) {
+    final palette = DestiladorThemeColors.of(context);
     return Container(
       padding: const EdgeInsets.all(DestiladorTokens.space4),
       decoration: BoxDecoration(
@@ -600,11 +601,8 @@ class _LensesScreenState extends State<LensesScreen> {
     );
   }
 
-  Widget _buildLensTile(
-    ThemeData theme,
-    DestiladorThemeColors palette,
-    LensItem lens,
-  ) {
+  Widget _buildLensTile(ThemeData theme, LensItem lens) {
+    final palette = DestiladorThemeColors.of(context);
     final selected = _selectedLensIds.contains(lens.id);
     final example = _exampleFor(lens);
 
@@ -615,7 +613,7 @@ class _LensesScreenState extends State<LensesScreen> {
         label: '${lens.title}. ${lens.description}',
         button: true,
         child: Material(
-          color: selected ? palette.accentSurface : palette.surface,
+          color: selected ? palette.selectedSurface : palette.surface,
           borderRadius: BorderRadius.circular(DestiladorTokens.radiusMd),
           child: InkWell(
             key: Key('lens_item_${lens.id}'),
@@ -693,10 +691,7 @@ class _LensesScreenState extends State<LensesScreen> {
     );
   }
 
-  Widget _buildModelProfileSection(
-    ThemeData theme,
-    DestiladorThemeColors palette,
-  ) {
+  Widget _buildModelProfileSection(ThemeData theme) {
     final active = _activeProfile;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -732,16 +727,18 @@ class _LensesScreenState extends State<LensesScreen> {
             key: const Key('remote_profile_warning'),
             padding: const EdgeInsets.all(DestiladorTokens.space3),
             decoration: BoxDecoration(
-              color: palette.warningSurface,
+              color: DestiladorThemeColors.of(context).warningSurface,
               borderRadius: BorderRadius.circular(DestiladorTokens.radiusSm),
-              border: Border.all(color: palette.warning),
+              border: Border.all(
+                color: DestiladorThemeColors.of(context).warning,
+              ),
             ),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 Icon(
                   Icons.warning_amber_rounded,
-                  color: palette.warning,
+                  color: DestiladorThemeColors.of(context).warning,
                   size: 18,
                 ),
                 const SizedBox(width: DestiladorTokens.space2),
@@ -754,7 +751,7 @@ class _LensesScreenState extends State<LensesScreen> {
                         'da transcrição para fora do dispositivo. Exige consentimento '
                         'explícito.',
                         style: theme.textTheme.bodySmall?.copyWith(
-                          color: palette.text,
+                          color: DestiladorThemeColors.of(context).text,
                         ),
                       ),
                       if (_needsRemoteConsent) ...<Widget>[
