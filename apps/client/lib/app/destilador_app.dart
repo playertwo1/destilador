@@ -493,15 +493,54 @@ class _DestiladorShellState extends State<DestiladorShell> {
   }
 
   void _onOpenExistingSource(String sourceId) {
+    final alreadyLoadedTitle =
+        (_selectedSource?.id == sourceId &&
+            _selectedSource!.title.trim().isNotEmpty)
+        ? _selectedSource!.title
+        : null;
     setState(() {
       if (sourceId != _selectedSourceId) {
         _selectedResultLensKey = null;
         _selectedSource = null;
       }
       _selectedSourceId = sourceId;
-      _selectedSourceTitle = sourceId;
+      _selectedSourceTitle = alreadyLoadedTitle ?? 'Carregando fonte...';
       _panel = _ActivePanel.sourceDetail;
     });
+    if (alreadyLoadedTitle == null) {
+      unawaited(_resolveExistingSourceTitle(sourceId));
+    }
+  }
+
+  Future<void> _resolveExistingSourceTitle(String sourceId) async {
+    try {
+      final sources = await widget.apiClient.listSources();
+      if (!mounted || _selectedSourceId != sourceId) return;
+      SourceItem? match;
+      for (final item in sources) {
+        if (item.id == sourceId) {
+          match = item;
+          break;
+        }
+      }
+      setState(() {
+        if (match != null) {
+          _selectedSource = match;
+          _selectedSourceTitle = match.title.trim().isNotEmpty
+              ? match.title
+              : 'Fonte';
+        } else if (_selectedSourceTitle == 'Carregando fonte...') {
+          _selectedSourceTitle = 'Fonte';
+        }
+      });
+    } catch (_) {
+      if (!mounted || _selectedSourceId != sourceId) return;
+      if (_selectedSourceTitle == 'Carregando fonte...') {
+        setState(() {
+          _selectedSourceTitle = 'Fonte';
+        });
+      }
+    }
   }
 
   Future<void> _onJobStarted(String jobId) async {
@@ -795,7 +834,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
         );
       case _ActivePanel.lenses:
         final sourceId = _selectedSourceId ?? '';
-        final title = _selectedSourceTitle ?? sourceId;
+        final title = _selectedSourceTitle ?? _selectedSource?.title ?? 'Fonte';
         if (widget.lensesBuilder != null) {
           return widget.lensesBuilder!(context, sourceId, title, _onJobStarted);
         }

@@ -755,7 +755,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            '${result.profile} — ${result.status}',
+            '${formatProviderProfileLabel(result.profile)} — '
+            '${formatProviderStatusLabel(result.status)}',
             style: textTheme.labelLarge?.copyWith(
               color: result.available
                   ? DestiladorColors.action
@@ -1156,15 +1157,36 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           style: textTheme.bodySmall,
                         ),
                       ],
-                      if (backup.dbSha256.isNotEmpty) ...[
-                        const SizedBox(height: DestiladorTokens.space1),
-                        Text(
-                          'SHA-256: ${backup.dbSha256}',
-                          style: textTheme.bodySmall?.copyWith(
-                            fontFeatures: DestiladorTokens.tabularFigures,
+                      if (backup.dbSha256.isNotEmpty)
+                        ExpansionTile(
+                          key: backup.filename == _lastBackup?.filename
+                              ? const Key('settings_backup_technical_details')
+                              : Key(
+                                  'settings_backup_technical_details_${backup.filename}',
+                                ),
+                          tilePadding: EdgeInsets.zero,
+                          childrenPadding: const EdgeInsets.only(
+                            top: DestiladorTokens.space1,
                           ),
+                          shape: const Border(),
+                          collapsedShape: const Border(),
+                          initiallyExpanded: false,
+                          title: Text(
+                            'Detalhes técnicos',
+                            style: textTheme.bodySmall,
+                          ),
+                          children: [
+                            Align(
+                              alignment: Alignment.centerLeft,
+                              child: SelectableText(
+                                'SHA-256: ${backup.dbSha256}',
+                                style: textTheme.bodySmall?.copyWith(
+                                  fontFeatures: DestiladorTokens.tabularFigures,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
-                      ],
                     ],
                   ),
                 ),
