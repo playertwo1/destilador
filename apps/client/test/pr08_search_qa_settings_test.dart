@@ -150,6 +150,7 @@ class _FakeReadingApi implements DestiladorReadingApi {
     this.searchResponse,
     this.qaResponses = const <QaResponse>[],
     this.sessions = const <SessionRecord>[],
+    this.backups = const <BackupInfo>[],
     String initialProviderProfile = 'mock',
   }) : settings = <String, dynamic>{
          'provider_profile': initialProviderProfile,
@@ -162,7 +163,13 @@ class _FakeReadingApi implements DestiladorReadingApi {
   int _qaIndex = 0;
   Map<String, dynamic> settings;
   List<SessionRecord> sessions;
+  List<BackupInfo> backups;
   bool failPatchSettings = false;
+  bool failGetSettings = false;
+  bool failListBackups = false;
+  int getSettingsCalls = 0;
+  int listSessionsCalls = 0;
+  int listBackupsCalls = 0;
 
   String? lastSearchQuery;
   String? lastSearchLanguage;
@@ -265,7 +272,17 @@ class _FakeReadingApi implements DestiladorReadingApi {
   ) async => null;
 
   @override
-  Future<List<BackupInfo>> listBackups() async => const <BackupInfo>[];
+  Future<List<BackupInfo>> listBackups() async {
+    listBackupsCalls++;
+    if (failListBackups) {
+      throw const ApiException(
+        503,
+        'BACKUP_LIST_ERROR',
+        'Falha ao listar backups.',
+      );
+    }
+    return backups;
+  }
 
   @override
   Future<SearchResponse> searchLibrary({
@@ -349,8 +366,17 @@ class _FakeReadingApi implements DestiladorReadingApi {
       throw UnimplementedError();
 
   @override
-  Future<Map<String, dynamic>> getSettings() async =>
-      Map<String, dynamic>.from(settings);
+  Future<Map<String, dynamic>> getSettings() async {
+    getSettingsCalls++;
+    if (failGetSettings) {
+      throw const ApiException(
+        503,
+        'ENGINE_OFFLINE',
+        'Motor indisponível no novo endereço.',
+      );
+    }
+    return Map<String, dynamic>.from(settings);
+  }
 
   @override
   Future<Map<String, dynamic>> patchSettings(
@@ -401,7 +427,10 @@ class _FakeReadingApi implements DestiladorReadingApi {
   }
 
   @override
-  Future<List<SessionRecord>> listSessions() async => sessions;
+  Future<List<SessionRecord>> listSessions() async {
+    listSessionsCalls++;
+    return sessions;
+  }
 
   @override
   Future<void> revokeSession(String sessionId) async {
@@ -955,6 +984,562 @@ void main() {
         expect(find.text('Falha ao gravar.'), findsOneWidget);
       },
     );
+
+    testWidgets(
+      'desconectar dispositivo local exige confirmação com botão danger e respeita cancelamento/aceite',
+      (tester) async {
+        final apiClient = _FakeApiClient();
+        final readingApi = _FakeReadingApi();
+        final stateStore = MemoryClientStateStore(
+          baseUrl: 'http://192.168.1.24:8765',
+          token: 'paired-token-123',
+        );
+        var authUpdatedCalls = 0;
+
+        await tester.pumpWidget(
+          _wrapScreen(
+            SettingsScreen(
+              apiClient: apiClient,
+              readingApi: readingApi,
+              stateStore: stateStore,
+              isMobileCompanion: true,
+              onAuthUpdated: () => authUpdatedCalls++,
+            ),
+            size: const Size(420, 900),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final disconnectBtn = tester.widget<OutlinedButton>(
+          find.byKey(const Key('settings_disconnect_local_button')),
+        );
+        expect(
+          disconnectBtn.style?.foregroundColor?.resolve(<WidgetState>{}),
+          DestiladorColors.danger,
+        );
+        expect(
+          disconnectBtn.style?.side?.resolve(<WidgetState>{})?.color,
+          DestiladorColors.danger,
+        );
+
+        // Cancelar mantém o token e não chama onAuthUpdated
+        await tester.tap(
+          find.byKey(const Key('settings_disconnect_local_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('destructive_confirm_dialog')),
+          findsOneWidget,
+        );
+        await tester.tap(find.byKey(const Key('destructive_confirm_cancel')));
+        await tester.pumpAndSettle();
+        expect(await stateStore.loadToken(), 'paired-token-123');
+        expect(authUpdatedCalls, 0);
+
+        // Aceitar remove o token e chama onAuthUpdated
+        await tester.tap(
+          find.byKey(const Key('settings_disconnect_local_button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('destructive_confirm_accept')));
+        await tester.pumpAndSettle();
+        expect(await stateStore.loadToken(), isNull);
+        expect(authUpdatedCalls, 1);
+        expect(
+          find.text('Dispositivo desconectado localmente.'),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'restaurar backup usa estilo danger, valida campo vazio, sincroniza ChoiceChip e recarrega estado',
+      (tester) async {
+        final apiClient = _FakeApiClient();
+        final readingApi = _FakeReadingApi(
+          backups: const <BackupInfo>[
+            BackupInfo(
+              backupId: 'bkp-old',
+              filename: 'destilador-2026-12-20.sqlite3',
+              dbSha256: 'sha-old-123',
+              bytes: 4096,
+              createdAt: '2026-12-20T10:00:00Z',
+            ),
+          ],
+        );
+        var authUpdatedCalls = 0;
+
+        await tester.pumpWidget(
+          _wrapScreen(
+            SettingsScreen(
+              apiClient: apiClient,
+              readingApi: readingApi,
+              stateStore: MemoryClientStateStore(),
+              onAuthUpdated: () => authUpdatedCalls++,
+            ),
+            size: const Size(800, 1800),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final initialSettingsCalls = readingApi.getSettingsCalls;
+        final initialSessionsCalls = readingApi.listSessionsCalls;
+        final initialBackupsCalls = readingApi.listBackupsCalls;
+
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('settings_restore_backup_button')),
+          300.0,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const Key('settings_restore_backup_button')),
+        );
+        await tester.pumpAndSettle();
+
+        // Estilo danger no botão de confirmação
+        final confirmBtn = tester.widget<FilledButton>(
+          find.byKey(const Key('settings_restore_confirm_button')),
+        );
+        expect(
+          confirmBtn.style?.backgroundColor?.resolve(<WidgetState>{}),
+          DestiladorColors.danger,
+        );
+        expect(
+          confirmBtn.style?.foregroundColor?.resolve(<WidgetState>{}),
+          DestiladorColors.bg,
+        );
+
+        // ChoiceChip inicialmente selecionado, desmarca ao editar campo
+        expect(
+          tester
+              .widget<ChoiceChip>(
+                find.byKey(
+                  const Key(
+                    'settings_backup_choice_destilador-2026-12-20.sqlite3',
+                  ),
+                ),
+              )
+              .selected,
+          isTrue,
+        );
+
+        await tester.enterText(
+          find.byKey(const Key('settings_restore_filename_field')),
+          '',
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<ChoiceChip>(
+                find.byKey(
+                  const Key(
+                    'settings_backup_choice_destilador-2026-12-20.sqlite3',
+                  ),
+                ),
+              )
+              .selected,
+          isFalse,
+        );
+
+        // Tentar confirmar vazio exibe erro inline e não fecha o diálogo
+        await tester.tap(
+          find.byKey(const Key('settings_restore_confirm_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.text('Informe o nome do arquivo de backup.'),
+          findsOneWidget,
+        );
+        expect(readingApi.lastRestoredFilename, isNull);
+
+        // Selecionar chip novamente e confirmar restauração
+        await tester.tap(
+          find.byKey(
+            const Key('settings_backup_choice_destilador-2026-12-20.sqlite3'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const Key('settings_restore_confirm_button')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          readingApi.lastRestoredFilename,
+          'destilador-2026-12-20.sqlite3',
+        );
+        expect(readingApi.lastRestoredExpectedSha256, 'sha-old-123');
+        expect(readingApi.getSettingsCalls, greaterThan(initialSettingsCalls));
+        expect(readingApi.listSessionsCalls, greaterThan(initialSessionsCalls));
+        expect(readingApi.listBackupsCalls, greaterThan(initialBackupsCalls));
+        expect(authUpdatedCalls, 1);
+        expect(
+          find.text('Backup restaurado: destilador-2026-12-20.sqlite3'),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'feedback fixo com liveRegion permanece visível ao rolar e pode ser dispensado (>= 48 dp)',
+      (tester) async {
+        final apiClient = _FakeApiClient();
+        final readingApi = _FakeReadingApi();
+
+        await tester.pumpWidget(
+          _wrapScreen(
+            SettingsScreen(
+              apiClient: apiClient,
+              readingApi: readingApi,
+              stateStore: MemoryClientStateStore(),
+            ),
+            size: const Size(420, 640),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Rolar até Criar backup lá embaixo e acionar
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('settings_create_backup_button')),
+          300.0,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const Key('settings_create_backup_button')),
+        );
+        await tester.pumpAndSettle();
+
+        // Banner de status está fixo no topo e visível sem precisar rolar para cima
+        final statusFinder = find.byKey(const Key('settings_status_banner'));
+        expect(statusFinder, findsOneWidget);
+        expect(tester.getTopLeft(statusFinder).dy, lessThan(200));
+
+        // Envolvido por Semantics(liveRegion: true)
+        final liveRegionFinder = find.ancestor(
+          of: statusFinder,
+          matching: find.byWidgetPredicate(
+            (w) => w is Semantics && w.properties.liveRegion == true,
+          ),
+        );
+        expect(liveRegionFinder, findsOneWidget);
+
+        // Botão de dispensar >= 48 dp remove o banner
+        final dismissFinder = find.byKey(
+          const Key('settings_status_dismiss_button'),
+        );
+        final dismissSize = tester.getSize(dismissFinder);
+        expect(dismissSize.width, greaterThanOrEqualTo(48));
+        expect(dismissSize.height, greaterThanOrEqualTo(48));
+        await tester.tap(dismissFinder);
+        await tester.pumpAndSettle();
+        expect(statusFinder, findsNothing);
+      },
+    );
+
+    testWidgets(
+      'valida URL com esquema http/https e host, recarrega após salvar e chama onAuthUpdated uma vez mesmo se reload falhar',
+      (tester) async {
+        final apiClient = _FakeApiClient();
+        final readingApi = _FakeReadingApi();
+        final stateStore = MemoryClientStateStore(
+          baseUrl: 'http://127.0.0.1:8765',
+        );
+        var authUpdatedCalls = 0;
+
+        await tester.pumpWidget(
+          _wrapScreen(
+            SettingsScreen(
+              apiClient: apiClient,
+              readingApi: readingApi,
+              stateStore: stateStore,
+              onAuthUpdated: () => authUpdatedCalls++,
+            ),
+            size: const Size(800, 1200),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Esquema inválido
+        await tester.enterText(
+          find.byKey(const Key('settings_base_url_field')),
+          'ftp://192.168.1.24:8765',
+        );
+        await tester.tap(find.byKey(const Key('settings_save_url_button')));
+        await tester.pumpAndSettle();
+        expect(
+          find.text('Informe uma URL válida com http:// ou https:// e host.'),
+          findsOneWidget,
+        );
+        expect(await stateStore.loadBaseUrl(), 'http://127.0.0.1:8765');
+        expect(authUpdatedCalls, 0);
+
+        // Host vazio
+        await tester.enterText(
+          find.byKey(const Key('settings_base_url_field')),
+          'http://',
+        );
+        await tester.tap(find.byKey(const Key('settings_save_url_button')));
+        await tester.pumpAndSettle();
+        expect(
+          find.text('Informe uma URL válida com http:// ou https:// e host.'),
+          findsOneWidget,
+        );
+        expect(authUpdatedCalls, 0);
+
+        // URL válida com falha de reload: salva, tenta recarregar e chama onAuthUpdated apenas uma vez
+        readingApi.failGetSettings = true;
+        final beforeReloadCalls = readingApi.getSettingsCalls;
+        await tester.enterText(
+          find.byKey(const Key('settings_base_url_field')),
+          'https://meu-pc.local:8765',
+        );
+        await tester.tap(find.byKey(const Key('settings_save_url_button')));
+        await tester.pumpAndSettle();
+        expect(await stateStore.loadBaseUrl(), 'https://meu-pc.local:8765');
+        expect(readingApi.getSettingsCalls, beforeReloadCalls + 1);
+        expect(authUpdatedCalls, 1);
+        expect(
+          find.text('Motor indisponível no novo endereço.'),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'código de pareamento usa SelectableText e botão Copiar código envia para área de transferência',
+      (tester) async {
+        String? clipboardText;
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+              if (call.method == 'Clipboard.setData') {
+                final args = call.arguments as Map<dynamic, dynamic>;
+                clipboardText = args['text']?.toString();
+              }
+              return null;
+            });
+        addTearDown(() {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(SystemChannels.platform, null);
+        });
+
+        await tester.pumpWidget(
+          _wrapScreen(
+            SettingsScreen(
+              apiClient: _FakeApiClient(),
+              readingApi: _FakeReadingApi(),
+              stateStore: MemoryClientStateStore(),
+            ),
+            size: const Size(800, 1800),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('settings_generate_pairing_button')),
+          300.0,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const Key('settings_generate_pairing_button')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('settings_pairing_code_value')),
+          findsOneWidget,
+        );
+        expect(
+          tester.widget(find.byKey(const Key('settings_pairing_code_value'))),
+          isA<SelectableText>(),
+        );
+
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('settings_copy_pairing_code_button')),
+          200.0,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const Key('settings_copy_pairing_code_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(clipboardText, '482913');
+        expect(find.text('Código de pareamento copiado.'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'falha ao listar backups é não bloqueante, exibe retry e lista backups inline após recuperação',
+      (tester) async {
+        final readingApi = _FakeReadingApi(
+          backups: const <BackupInfo>[
+            BackupInfo(
+              backupId: 'bkp-1',
+              filename: 'destilador-2026-12-22.sqlite3',
+              dbSha256: 'deadbeef',
+              bytes: 16384,
+              createdAt: '2026-12-22T09:00:00Z',
+            ),
+          ],
+        )..failListBackups = true;
+
+        await tester.pumpWidget(
+          _wrapScreen(
+            SettingsScreen(
+              apiClient: _FakeApiClient(),
+              readingApi: readingApi,
+              stateStore: MemoryClientStateStore(),
+            ),
+            size: const Size(800, 1800),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Erro no bloco de backups, sem bloquear o restante da tela
+        expect(find.byKey(const Key('settings_error_banner')), findsNothing);
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('settings_backups_error')),
+          300.0,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('settings_backups_error')), findsOneWidget);
+        expect(
+          find.byKey(const Key('settings_backups_retry_button')),
+          findsOneWidget,
+        );
+
+        // Retry após motor responder lista os backups inline
+        readingApi.failListBackups = false;
+        await tester.tap(
+          find.byKey(const Key('settings_backups_retry_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('settings_backups_error')), findsNothing);
+        expect(
+          find.byKey(
+            const Key('settings_backup_item_destilador-2026-12-22.sqlite3'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('destilador-2026-12-22.sqlite3'),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'modo companheiro móvel promove pareamento, exibe detalhes somente leitura e oculta controles desktop',
+      (tester) async {
+        final readingApi = _FakeReadingApi(
+          initialProviderProfile: 'local_ollama',
+          sessions: const <SessionRecord>[
+            SessionRecord(
+              id: 'sess-phone',
+              label: 'Pixel 9 Pro',
+              createdAt: '2026-12-25 05:00',
+              expiresAt: '2026-12-26 05:00',
+            ),
+          ],
+        );
+        var pairTapped = false;
+
+        await tester.pumpWidget(
+          _wrapScreen(
+            SettingsScreen(
+              apiClient: _FakeApiClient(),
+              readingApi: readingApi,
+              stateStore: MemoryClientStateStore(
+                baseUrl: 'http://192.168.1.24:8765',
+                token: 'tok-mobile',
+              ),
+              isMobileCompanion: true,
+              onConnectOrPair: () => pairTapped = true,
+            ),
+            size: const Size(420, 1200),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Cartão de pareamento no topo com Conectar / Parear, Testar conexão e Desconectar
+        expect(find.text('Pareamento com o computador'), findsOneWidget);
+        expect(
+          find.text('Computador conectado: 192.168.1.24:8765'),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('settings_connect_pair_button')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('settings_test_provider_button')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('settings_disconnect_local_button')),
+          findsOneWidget,
+        );
+
+        // Detalhes somente leitura do motor pareado
+        expect(
+          find.byKey(const Key('settings_paired_host_details_card')),
+          findsOneWidget,
+        );
+        expect(find.text('Detalhes do motor pareado'), findsOneWidget);
+        expect(find.text('Local neste computador (padrão)'), findsOneWidget);
+        expect(find.text('Desativado'), findsOneWidget);
+
+        // Sessões mantidas
+        await tester.scrollUntilVisible(
+          find.text('Pixel 9 Pro'),
+          300.0,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Sessões'), findsOneWidget);
+        expect(find.text('Pixel 9 Pro'), findsOneWidget);
+
+        // Controles exclusivos de desktop ocultos no modo companheiro
+        expect(find.byKey(const Key('settings_base_url_field')), findsNothing);
+        expect(
+          find.byKey(const Key('settings_provider_local_ollama')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const Key('settings_create_backup_button')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const Key('settings_restore_backup_button')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const Key('settings_generate_pairing_button')),
+          findsNothing,
+        );
+
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('settings_connect_pair_button')),
+          -300.0,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('settings_connect_pair_button')));
+        await tester.pumpAndSettle();
+        expect(pairTapped, isTrue);
+
+        await tester.tap(
+          find.byKey(const Key('settings_test_provider_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(readingApi.lastTestedProfile, 'ollama');
+        expect(find.text('Conexão com o motor confirmada.'), findsOneWidget);
+      },
+    );
   });
 
   group('Acessibilidade 360x800 com TextScaler 2.0', () {
@@ -1029,5 +1614,55 @@ void main() {
       );
       expect(saveBtn.height, greaterThanOrEqualTo(48));
     });
+
+    testWidgets(
+      'Tela 10 modo companheiro móvel sem overflow e botões >= 48 dp em 360x800 com TextScaler 2.0',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(360, 800));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        await tester.pumpWidget(
+          _wrapScreen(
+            SettingsScreen(
+              apiClient: _FakeApiClient(),
+              readingApi: _FakeReadingApi(
+                initialProviderProfile: 'local_ollama',
+                sessions: const <SessionRecord>[
+                  SessionRecord(
+                    id: 'sess-1',
+                    label: 'Pixel 9 Pro',
+                    createdAt: '2026-12-25 05:00',
+                    expiresAt: '2026-12-26 05:00',
+                  ),
+                ],
+              ),
+              stateStore: MemoryClientStateStore(
+                baseUrl: 'http://192.168.1.24:8765',
+                token: 'tok-mobile',
+              ),
+              isMobileCompanion: true,
+              onConnectOrPair: () {},
+            ),
+            size: const Size(360, 800),
+            textScale: 2.0,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        final pairBtn = tester.getSize(
+          find.byKey(const Key('settings_connect_pair_button')),
+        );
+        final testBtn = tester.getSize(
+          find.byKey(const Key('settings_test_provider_button')),
+        );
+        final disconnectBtn = tester.getSize(
+          find.byKey(const Key('settings_disconnect_local_button')),
+        );
+        expect(pairBtn.height, greaterThanOrEqualTo(48));
+        expect(testBtn.height, greaterThanOrEqualTo(48));
+        expect(disconnectBtn.height, greaterThanOrEqualTo(48));
+      },
+    );
   });
 }
