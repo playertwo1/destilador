@@ -230,8 +230,8 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
               return TranscriptInfo.fromJson(raw);
             }
             return TranscriptInfo.fromJson(<String, dynamic>{
-              if (topSourceKind != null) 'source_kind': topSourceKind,
-              if (topIsTimed != null) 'is_timed': topIsTimed,
+              'source_kind': ?topSourceKind,
+              'is_timed': ?topIsTimed,
               ...raw,
             });
           })
