@@ -91,13 +91,6 @@ class _StubReadingApi implements DestiladorReadingApi {
       const <HighlightItem>[];
 
   @override
-  Future<List<CollectionItem>> listCollections() async =>
-      const <CollectionItem>[];
-
-  @override
-  Future<List<TagItem>> listTags() async => const <TagItem>[];
-
-  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
