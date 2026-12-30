@@ -22,15 +22,16 @@ class InlineErrorBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    final palette = DestiladorThemeColors.of(context);
     return Semantics(
       liveRegion: true,
       child: Container(
         width: double.infinity,
         padding: const EdgeInsets.all(DestiladorTokens.space3),
         decoration: BoxDecoration(
-          color: const Color(0xFF2D1E1E),
+          color: palette.dangerSurface,
           borderRadius: BorderRadius.circular(DestiladorTokens.radiusSm),
-          border: Border.all(color: DestiladorColors.danger),
+          border: Border.all(color: palette.danger),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -39,11 +40,11 @@ class InlineErrorBanner extends StatelessWidget {
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                const Padding(
-                  padding: EdgeInsets.only(top: 1),
+                Padding(
+                  padding: const EdgeInsets.only(top: 1),
                   child: Icon(
                     Icons.error_outline,
-                    color: DestiladorColors.danger,
+                    color: palette.danger,
                     size: 20,
                   ),
                 ),
@@ -57,7 +58,7 @@ class InlineErrorBanner extends StatelessWidget {
                         Text(
                           title!,
                           style: textTheme.titleSmall?.copyWith(
-                            color: DestiladorColors.danger,
+                            color: palette.danger,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
@@ -66,7 +67,7 @@ class InlineErrorBanner extends StatelessWidget {
                       Text(
                         message,
                         style: textTheme.bodyMedium?.copyWith(
-                          color: DestiladorColors.danger,
+                          color: palette.danger,
                         ),
                       ),
                     ],

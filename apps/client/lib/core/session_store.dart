@@ -86,6 +86,9 @@ abstract class ClientStateStore {
 
   Future<List<String>> loadQueuedJobIds() async => const <String>[];
   Future<void> saveQueuedJobIds(List<String> jobIds) async {}
+
+  Future<String?> loadThemeMode() async => null;
+  Future<void> saveThemeMode(String? mode) async {}
 }
 
 /// Implementação em memória para testes e sessões efêmeras.
@@ -96,17 +99,20 @@ class MemoryClientStateStore implements ClientStateStore {
     String? token,
     String? qaSessionId,
     List<String> queuedJobIds = const <String>[],
+    String? themeMode,
   }) : _activeJobId = activeJobId, // ignore: prefer_initializing_formals
        _baseUrl = baseUrl, // ignore: prefer_initializing_formals
        _token = token, // ignore: prefer_initializing_formals
        _qaSessionId = qaSessionId, // ignore: prefer_initializing_formals
-       _queuedJobIds = List<String>.from(queuedJobIds);
+       _queuedJobIds = List<String>.from(queuedJobIds),
+       _themeMode = themeMode; // ignore: prefer_initializing_formals
 
   String? _activeJobId;
   String? _baseUrl;
   String? _token;
   String? _qaSessionId;
   List<String> _queuedJobIds;
+  String? _themeMode;
 
   @override
   Future<String?> loadActiveJobId() async => _activeJobId;
@@ -152,6 +158,15 @@ class MemoryClientStateStore implements ClientStateStore {
         .where((e) => e.isNotEmpty)
         .toSet()
         .toList(growable: false);
+  }
+
+  @override
+  Future<String?> loadThemeMode() async => _themeMode;
+
+  @override
+  Future<void> saveThemeMode(String? mode) async {
+    final trimmed = mode?.trim().toLowerCase();
+    _themeMode = (trimmed == null || trimmed.isEmpty) ? null : trimmed;
   }
 }
 
@@ -333,6 +348,29 @@ class FileClientStateStore implements ClientStateStore {
       map.remove('queued_job_ids');
     } else {
       map['queued_job_ids'] = normalized;
+    }
+    await _writeMap(map);
+  });
+
+  @override
+  Future<String?> loadThemeMode() async {
+    final map = await _readMap();
+    final value = map['theme_mode']?.toString().trim().toLowerCase();
+    return (value == null || value.isEmpty) ? null : value;
+  }
+
+  @override
+  Future<void> saveThemeMode(String? mode) => _enqueueWrite(() async {
+    final map = await _readMap();
+    final normalized = (mode == null || mode.trim().isEmpty)
+        ? null
+        : mode.trim().toLowerCase();
+    final current = map['theme_mode']?.toString().trim().toLowerCase();
+    if (current == normalized) return;
+    if (normalized == null) {
+      map.remove('theme_mode');
+    } else {
+      map['theme_mode'] = normalized;
     }
     await _writeMap(map);
   });
