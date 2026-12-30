@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:destilador_client/core/api_client.dart';
@@ -145,6 +146,18 @@ class _FakeApiClient implements DestiladorApiClient {
   }) => throw UnimplementedError();
 }
 
+class _CreatedNoteCall {
+  const _CreatedNoteCall({
+    required this.sourceId,
+    required this.note,
+    this.insightId,
+  });
+
+  final String sourceId;
+  final String note;
+  final String? insightId;
+}
+
 class _FakeReadingApi implements DestiladorReadingApi {
   _FakeReadingApi({
     this.searchResponse,
@@ -175,6 +188,9 @@ class _FakeReadingApi implements DestiladorReadingApi {
   String? lastRestoredExpectedSha256;
   String? lastRevokedSessionId;
   final List<Map<String, dynamic>> patchedSettings = <Map<String, dynamic>>[];
+  final List<_CreatedNoteCall> createdNotes = <_CreatedNoteCall>[];
+  Completer<NoteItem>? createNoteCompleter;
+  ApiException? createNoteError;
 
   @override
   Future<SourceInsightsResponse> getSourceInsights(
@@ -203,7 +219,26 @@ class _FakeReadingApi implements DestiladorReadingApi {
     String sourceId, {
     required String note,
     String? insightId,
-  }) => throw UnimplementedError();
+  }) async {
+    createdNotes.add(
+      _CreatedNoteCall(sourceId: sourceId, note: note, insightId: insightId),
+    );
+    final error = createNoteError;
+    if (error != null) {
+      throw error;
+    }
+    final completer = createNoteCompleter;
+    if (completer != null) {
+      return completer.future;
+    }
+    return NoteItem(
+      id: 'note-${createdNotes.length}',
+      sourceId: sourceId,
+      insightId: insightId,
+      note: note,
+      createdAt: '2026-12-30T10:00:00Z',
+    );
+  }
 
   @override
   Future<void> deleteNote(String noteId) async {}
@@ -741,6 +776,484 @@ void main() {
         expect(clipboardText, contains('Sempre valide antes de executar.'));
       },
     );
+
+    testWidgets(
+      'salva resposta de fonte única diretamente como nota com confirmação e estado salvo',
+      (tester) async {
+        final apiClient = _FakeApiClient(
+          sources: const <SourceItem>[
+            SourceItem(
+              id: 'src-1',
+              kind: 'media',
+              title: 'Aula Arquitetura',
+              language: 'pt',
+            ),
+          ],
+        );
+        final readingApi = _FakeReadingApi(
+          qaResponses: const <QaResponse>[
+            QaResponse(
+              sessionId: 'qa-sess-save-1',
+              messageId: 'm-save-1',
+              status: 'answered',
+              answer: 'A validação ocorre antes da execução.',
+              searchMode: 'lexical',
+              references: <QaReference>[
+                QaReference(
+                  segmentId: 'seg-7',
+                  sourceId: 'src-1',
+                  sourceTitle: 'Aula Arquitetura',
+                  sourceLanguage: 'pt',
+                  startMs: 3433000,
+                  endMs: 3441000,
+                  formattedRange: '57:13–57:21',
+                  quote: 'Sempre valide antes de executar.',
+                  timestampPrecision: 'segment',
+                ),
+                QaReference(
+                  segmentId: 'seg-8',
+                  sourceId: 'src-1',
+                  sourceTitle: 'Aula Arquitetura',
+                  sourceLanguage: 'pt',
+                  startMs: 3442000,
+                  endMs: 3449000,
+                  formattedRange: '57:22–57:29',
+                  quote: 'Falhe cedo se o contrato for inválido.',
+                  timestampPrecision: 'segment',
+                ),
+              ],
+            ),
+          ],
+        );
+
+        await tester.pumpWidget(
+          _wrapScreen(
+            QaScreen(
+              apiClient: apiClient,
+              readingApi: readingApi,
+              onOpenReference: (_, _, _, _, _) {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const Key('qa_question_field')),
+          'Quando ocorre a validação?',
+        );
+        await tester.tap(find.byKey(const Key('qa_send_button')));
+        await tester.pumpAndSettle();
+
+        final saveButton = find.byKey(const Key('qa_save_note_button'));
+        expect(saveButton, findsOneWidget);
+        expect(find.text('Salvar como nota'), findsOneWidget);
+
+        await tester.ensureVisible(saveButton);
+        await tester.pumpAndSettle();
+        await tester.tap(saveButton);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('qa_save_note_source_picker_dialog')),
+          findsNothing,
+        );
+        expect(readingApi.createdNotes, hasLength(1));
+        expect(readingApi.createdNotes.single.sourceId, 'src-1');
+        expect(
+          readingApi.createdNotes.single.note,
+          contains('Pergunta: Quando ocorre a validação?'),
+        );
+        expect(
+          readingApi.createdNotes.single.note,
+          contains('A validação ocorre antes da execução.'),
+        );
+        expect(
+          readingApi.createdNotes.single.note,
+          contains('[57:13–57:21] Aula Arquitetura'),
+        );
+        expect(find.text('Salvo como nota'), findsOneWidget);
+        expect(find.text('Nota salva em "Aula Arquitetura".'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'abre seletor de fonte quando resposta cita múltiplas fontes e salva na escolhida',
+      (tester) async {
+        final apiClient = _FakeApiClient(
+          sources: const <SourceItem>[
+            SourceItem(
+              id: 'src-1',
+              kind: 'media',
+              title: 'Aula Arquitetura',
+              language: 'pt',
+            ),
+            SourceItem(
+              id: 'src-2',
+              kind: 'media',
+              title: 'Workshop Testes',
+              language: 'pt',
+            ),
+          ],
+        );
+        final readingApi = _FakeReadingApi(
+          qaResponses: const <QaResponse>[
+            QaResponse(
+              sessionId: 'qa-sess-multi',
+              messageId: 'm-multi-1',
+              status: 'answered',
+              answer: 'Combine validação estática com testes de contrato.',
+              searchMode: 'lexical',
+              references: <QaReference>[
+                QaReference(
+                  segmentId: 'seg-1',
+                  sourceId: 'src-1',
+                  sourceTitle: 'Aula Arquitetura',
+                  sourceLanguage: 'pt',
+                  startMs: 1000,
+                  endMs: 5000,
+                  formattedRange: '00:01–00:05',
+                  quote: 'Valide contratos no limite.',
+                  timestampPrecision: 'segment',
+                ),
+                QaReference(
+                  segmentId: 'seg-2',
+                  sourceId: 'src-2',
+                  sourceTitle: 'Workshop Testes',
+                  sourceLanguage: 'pt',
+                  startMs: 6000,
+                  endMs: 12000,
+                  formattedRange: '00:06–00:12',
+                  quote: 'Testes de contrato evitam regressões.',
+                  timestampPrecision: 'segment',
+                ),
+                QaReference(
+                  segmentId: 'seg-3',
+                  sourceId: 'src-1',
+                  sourceTitle: 'Aula Arquitetura',
+                  sourceLanguage: 'pt',
+                  startMs: 13000,
+                  endMs: 18000,
+                  formattedRange: '00:13–00:18',
+                  quote: 'Repita a checagem no CI.',
+                  timestampPrecision: 'segment',
+                ),
+              ],
+            ),
+          ],
+        );
+
+        await tester.pumpWidget(
+          _wrapScreen(
+            QaScreen(
+              apiClient: apiClient,
+              readingApi: readingApi,
+              onOpenReference: (_, _, _, _, _) {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const Key('qa_question_field')),
+          'Como evitar regressões de contrato?',
+        );
+        await tester.tap(find.byKey(const Key('qa_send_button')));
+        await tester.pumpAndSettle();
+
+        await tester.ensureVisible(
+          find.byKey(const Key('qa_save_note_button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('qa_save_note_button')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('qa_save_note_source_picker_dialog')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('qa_save_note_source_item_src-1')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('qa_save_note_source_item_src-2')),
+          findsOneWidget,
+        );
+
+        await tester.tap(
+          find.byKey(const Key('qa_save_note_source_item_src-2')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(readingApi.createdNotes, hasLength(1));
+        expect(readingApi.createdNotes.single.sourceId, 'src-2');
+        expect(find.text('Nota salva em "Workshop Testes".'), findsOneWidget);
+        expect(find.text('Salvo como nota'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'ignora segundo toque enquanto salvamento da nota está em andamento',
+      (tester) async {
+        final completer = Completer<NoteItem>();
+        final readingApi = _FakeReadingApi(
+          qaResponses: const <QaResponse>[
+            QaResponse(
+              sessionId: 'qa-sess-dup',
+              messageId: 'm-dup-1',
+              status: 'answered',
+              answer: 'Resposta com citação.',
+              searchMode: 'lexical',
+              references: <QaReference>[
+                QaReference(
+                  segmentId: 'seg-1',
+                  sourceId: 'src-1',
+                  sourceTitle: 'Fonte Única',
+                  sourceLanguage: 'pt',
+                  startMs: 0,
+                  endMs: 4000,
+                  formattedRange: '00:00–00:04',
+                  quote: 'Trecho citado.',
+                  timestampPrecision: 'segment',
+                ),
+              ],
+            ),
+          ],
+        )..createNoteCompleter = completer;
+
+        await tester.pumpWidget(
+          _wrapScreen(
+            QaScreen(
+              apiClient: _FakeApiClient(),
+              readingApi: readingApi,
+              onOpenReference: (_, _, _, _, _) {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const Key('qa_question_field')),
+          'Teste de duplo toque?',
+        );
+        await tester.tap(find.byKey(const Key('qa_send_button')));
+        await tester.pumpAndSettle();
+
+        final saveBtn = find.byKey(const Key('qa_save_note_button'));
+        await tester.ensureVisible(saveBtn);
+        await tester.pumpAndSettle();
+
+        await tester.tap(saveBtn);
+        await tester.pump();
+        expect(find.text('Salvando…'), findsOneWidget);
+
+        // Segundo toque enquanto requisição ainda está em andamento deve ser ignorado
+        await tester.tap(saveBtn, warnIfMissed: false);
+        await tester.pump();
+        expect(readingApi.createdNotes, hasLength(1));
+
+        completer.complete(
+          const NoteItem(
+            id: 'note-1',
+            sourceId: 'src-1',
+            note: 'ok',
+            createdAt: '2026-12-30T10:00:00Z',
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Salvo como nota'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'exibe erro de ApiException ao salvar nota sem limpar histórico de Q&A',
+      (tester) async {
+        final readingApi =
+            _FakeReadingApi(
+                qaResponses: const <QaResponse>[
+                  QaResponse(
+                    sessionId: 'qa-sess-err',
+                    messageId: 'm-err-1',
+                    status: 'answered',
+                    answer: 'Resposta que deve permanecer visível.',
+                    searchMode: 'lexical',
+                    references: <QaReference>[
+                      QaReference(
+                        segmentId: 'seg-1',
+                        sourceId: 'src-1',
+                        sourceTitle: 'Fonte Principal',
+                        sourceLanguage: 'pt',
+                        startMs: 0,
+                        endMs: 4000,
+                        formattedRange: '00:00–00:04',
+                        quote: 'Trecho importante.',
+                        timestampPrecision: 'segment',
+                      ),
+                    ],
+                  ),
+                ],
+              )
+              ..createNoteError = const ApiException(
+                500,
+                'NOTE_SAVE_FAILED',
+                'Falha ao persistir nota na fonte.',
+              );
+
+        await tester.pumpWidget(
+          _wrapScreen(
+            QaScreen(
+              apiClient: _FakeApiClient(),
+              readingApi: readingApi,
+              onOpenReference: (_, _, _, _, _) {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const Key('qa_question_field')),
+          'Pergunta preservada?',
+        );
+        await tester.tap(find.byKey(const Key('qa_send_button')));
+        await tester.pumpAndSettle();
+
+        await tester.ensureVisible(
+          find.byKey(const Key('qa_save_note_button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('qa_save_note_button')));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('qa_error_banner')), findsOneWidget);
+        expect(find.text('Falha ao persistir nota na fonte.'), findsOneWidget);
+        expect(
+          find.text('Resposta que deve permanecer visível.'),
+          findsOneWidget,
+        );
+        expect(find.text('Salvar como nota'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'trunca nota acima de 10.000 caracteres e usa fallback quando não há referências',
+      (tester) async {
+        final longAnswer = 'A' * 10500;
+        final readingApi = _FakeReadingApi(
+          qaResponses: <QaResponse>[
+            QaResponse(
+              sessionId: 'qa-sess-long',
+              messageId: 'm-long-1',
+              status: 'answered',
+              answer: longAnswer,
+              searchMode: 'lexical',
+              references: const <QaReference>[],
+            ),
+          ],
+        );
+        final apiClient = _FakeApiClient(
+          sources: const <SourceItem>[
+            SourceItem(
+              id: 'src-fallback',
+              kind: 'media',
+              title: 'Fonte Fallback',
+              language: 'pt',
+            ),
+          ],
+        );
+
+        await tester.pumpWidget(
+          _wrapScreen(
+            QaScreen(
+              apiClient: apiClient,
+              readingApi: readingApi,
+              onOpenReference: (_, _, _, _, _) {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const Key('qa_question_field')),
+          'Resumo longo?',
+        );
+        await tester.tap(find.byKey(const Key('qa_send_button')));
+        await tester.pumpAndSettle();
+
+        await tester.ensureVisible(
+          find.byKey(const Key('qa_save_note_button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('qa_save_note_button')));
+        await tester.pumpAndSettle();
+
+        // Sem referências: abre seletor com fallback para _sources
+        expect(
+          find.byKey(const Key('qa_save_note_source_picker_dialog')),
+          findsOneWidget,
+        );
+        await tester.tap(
+          find.byKey(const Key('qa_save_note_source_item_src-fallback')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(readingApi.createdNotes, hasLength(1));
+        expect(readingApi.createdNotes.single.sourceId, 'src-fallback');
+        expect(
+          readingApi.createdNotes.single.note.length,
+          lessThanOrEqualTo(10000),
+        );
+        expect(readingApi.createdNotes.single.note.endsWith('…'), isTrue);
+      },
+    );
+
+    testWidgets(
+      'mostra mensagem útil quando resposta não tem referências nem fontes cadastradas',
+      (tester) async {
+        final readingApi = _FakeReadingApi(
+          qaResponses: const <QaResponse>[
+            QaResponse(
+              sessionId: 'qa-sess-empty-src',
+              messageId: 'm-empty-src',
+              status: 'answered',
+              answer: 'Resposta sem fontes.',
+              searchMode: 'lexical',
+              references: <QaReference>[],
+            ),
+          ],
+        );
+
+        await tester.pumpWidget(
+          _wrapScreen(
+            QaScreen(
+              apiClient: _FakeApiClient(),
+              readingApi: readingApi,
+              onOpenReference: (_, _, _, _, _) {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const Key('qa_question_field')),
+          'Sem fontes?',
+        );
+        await tester.tap(find.byKey(const Key('qa_send_button')));
+        await tester.pumpAndSettle();
+
+        await tester.ensureVisible(
+          find.byKey(const Key('qa_save_note_button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('qa_save_note_button')));
+        await tester.pumpAndSettle();
+
+        expect(readingApi.createdNotes, isEmpty);
+        expect(
+          find.text('Nenhuma fonte disponível para salvar a nota.'),
+          findsOneWidget,
+        );
+      },
+    );
   });
 
   group('Tela 10 — Ajustes, Backup e Pareamento', () {
@@ -1012,6 +1525,67 @@ void main() {
       expect(scopeBtn.height, greaterThanOrEqualTo(48));
       expect(sendBtn.height, greaterThanOrEqualTo(48));
     });
+
+    testWidgets(
+      'Tela 08 com resposta e botão Salvar como nota sem overflow e >= 48 dp',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(360, 800));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final readingApi = _FakeReadingApi(
+          qaResponses: const <QaResponse>[
+            QaResponse(
+              sessionId: 'qa-a11y',
+              messageId: 'm-a11y',
+              status: 'answered',
+              answer: 'Resposta verificada para acessibilidade.',
+              searchMode: 'lexical',
+              references: <QaReference>[
+                QaReference(
+                  segmentId: 'seg-1',
+                  sourceId: 'src-1',
+                  sourceTitle: 'Aula Acessibilidade',
+                  sourceLanguage: 'pt',
+                  startMs: 1000,
+                  endMs: 5000,
+                  formattedRange: '00:01–00:05',
+                  quote: 'Botões acessíveis têm altura mínima de 48 dp.',
+                  timestampPrecision: 'segment',
+                ),
+              ],
+            ),
+          ],
+        );
+
+        await tester.pumpWidget(
+          _wrapScreen(
+            QaScreen(
+              apiClient: _FakeApiClient(),
+              readingApi: readingApi,
+              onOpenReference: (_, _, _, _, _) {},
+            ),
+            size: const Size(360, 800),
+            textScale: 2.0,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const Key('qa_question_field')),
+          'Como garantir acessibilidade?',
+        );
+        await tester.tap(find.byKey(const Key('qa_send_button')));
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        final saveBtn = find.byKey(const Key('qa_save_note_button'));
+        final copyBtn = find.byKey(const Key('qa_copy_citations_button'));
+        await tester.ensureVisible(saveBtn);
+        await tester.pumpAndSettle();
+        expect(tester.getSize(saveBtn).height, greaterThanOrEqualTo(48));
+        expect(tester.getSize(copyBtn).height, greaterThanOrEqualTo(48));
+      },
+    );
 
     testWidgets('Tela 10 sem overflow e botões >= 48 dp', (tester) async {
       await tester.binding.setSurfaceSize(const Size(360, 800));

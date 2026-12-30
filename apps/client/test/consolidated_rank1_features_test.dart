@@ -991,7 +991,7 @@ void main() {
         readingApi.createdNotes.first.note,
         contains('A arquitetura separa motor local'),
       );
-      expect(find.text('Salva como nota'), findsOneWidget);
+      expect(find.text('Salvo como nota'), findsOneWidget);
     });
 
     testWidgets('opens source picker when answer cites multiple sources', (
@@ -1055,10 +1055,10 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(
-        find.byKey(const Key('qa_save_note_source_picker')),
+        find.byKey(const Key('qa_save_note_source_picker_dialog')),
         findsOneWidget,
       );
-      await tester.tap(find.byKey(const Key('qa_save_note_source_src-b')));
+      await tester.tap(find.byKey(const Key('qa_save_note_source_item_src-b')));
       await tester.pumpAndSettle();
 
       expect(readingApi.createdNotes, hasLength(1));
