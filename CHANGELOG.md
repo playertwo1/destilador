@@ -6,6 +6,20 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e
 
 ## [Unreleased]
 
+## [0.1.0-alpha.3] - 2026-12-30 (pré-lançamento)
+
+### Adicionado
+- Ação "Salvar como nota" nos cartões de resposta da Consulta Citada (#16).
+- Modo de leitura de texto para documentos e artigos, sem marcas de tempo, com selo de tipo de fonte na Biblioteca (#20).
+- Persistência do tema escolhido (claro, escuro ou sistema) entre execuções (#22).
+
+### Alterado
+- Rótulos em português simples e importação de documentos e artigos mais visível; o campo manual de tamanho em bytes foi removido (#19).
+- Telas usam os tokens semânticos de tema nos modos claro, escuro e alto contraste (#22).
+
+### Corrigido
+- Artigos web passam a ser gravados como `document_extract` e textos deixam de registrar duração (#20).
+
 ## [0.1.0-alpha.2] - 2026-12-28 (pré-lançamento)
 
 - Consolida guardrails de CI/OpenAPI/secrets, hardening SQLite (BEGIN IMMEDIATE e chunked IN), APIs de artigos/highlights e melhorias de UX/polling no Flutter (#10).

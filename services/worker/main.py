@@ -286,6 +286,64 @@ def _build_ingesting_handler(db: Database, data_dir: Path) -> StageHandler:
             has_media = True
             has_transcript = True
 
+        if not has_transcript and not has_media and source_kind == "youtube":
+            canonical_url = str(source_row["canonical_url"] or "").strip()
+            if not canonical_url:
+                raise DestiladorError(
+                    ErrorCode.VALIDATION_ERROR,
+                    "Fonte do YouTube sem canonical_url para ingestão.",
+                    status_code=422,
+                )
+            from packages.providers.youtube_captions import (
+                fetch_youtube_captions,
+                youtube_transcript_to_snapshot_bytes,
+            )
+            from packages.storage.repositories import SettingsRepository
+
+            settings = SettingsRepository(db).get_settings()
+            raw_prefs = settings.get("youtube_preferred_languages")
+            preferred_languages = (
+                [str(lang) for lang in raw_prefs if str(lang).strip()]
+                if isinstance(raw_prefs, list) and raw_prefs
+                else None
+            )
+            extracted = fetch_youtube_captions(
+                canonical_url,
+                preferred_languages=preferred_languages,
+                resolver=make_cached_resolver(),
+            )
+            snapshot_bytes = youtube_transcript_to_snapshot_bytes(extracted)
+            sha256, safe_rel_path, byte_size = blob_store.put_bytes(snapshot_bytes, ext=".txt")
+            created_at = utc_now_iso()
+            with db.connect() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO media_assets (
+                        id, source_id, sha256, safe_relative_path, mime, bytes, retained, created_at
+                    )
+                    VALUES (?, ?, ?, ?, 'text/plain', ?, 1, ?)
+                    """,
+                    (
+                        new_uuid(),
+                        ctx.source_id,
+                        sha256,
+                        safe_rel_path,
+                        byte_size,
+                        created_at,
+                    ),
+                )
+            persist_subtitle_transcript(
+                db=db,
+                source_id=ctx.source_id,
+                segments=extracted.segments,
+                language=extracted.language,
+                method=extracted.method,
+                model_name="youtube-captions",
+            )
+            language = extracted.language
+            has_media = True
+            has_transcript = True
+
         if not has_transcript and not has_media and source_kind in ("url", "rss"):
             canonical_url = str(source_row["canonical_url"] or "").strip()
             if not canonical_url:
