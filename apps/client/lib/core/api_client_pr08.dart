@@ -646,6 +646,10 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
     bool? includeFrontmatter,
     String? filenamePattern,
   }) async {
+    final cleanedTags = tagIds
+        ?.map((t) => t.trim())
+        .where((t) => t.isNotEmpty)
+        .toList(growable: false);
     final res = await _sendJson(
       'POST',
       '/v1/exports',
@@ -655,7 +659,8 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
         'scope_source_ids': ?scopeSourceIds,
         if (collectionId != null && collectionId.trim().isNotEmpty)
           'collection_id': collectionId.trim(),
-        if (tagIds != null && tagIds.isNotEmpty) 'tag_ids': tagIds,
+        if (cleanedTags != null && cleanedTags.isNotEmpty)
+          'tag_ids': cleanedTags,
         'format': format,
         'include_transcript': includeTranscript,
         'include_timestamps': includeTimestamps,

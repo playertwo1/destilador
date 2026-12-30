@@ -786,7 +786,65 @@ class QaSessionDetail {
   }
 }
 
-/// Resultado da criação de exportação MD/TXT/JSON/SRT (Tela 09).
+/// Escopo de exportação em lote acionado a partir da Biblioteca (coleção, tag ou seleção).
+class LibraryExportScope {
+  const LibraryExportScope({
+    this.scopeSourceIds,
+    this.collectionId,
+    this.collectionName,
+    this.tagIds,
+    this.tagLabels,
+    this.label,
+  });
+
+  final List<String>? scopeSourceIds;
+  final String? collectionId;
+  final String? collectionName;
+  final List<String>? tagIds;
+  final List<String>? tagLabels;
+  final String? label;
+
+  String get displayTitle {
+    final explicit = label?.trim();
+    if (explicit != null && explicit.isNotEmpty) return explicit;
+    final parts = <String>[];
+    final col = collectionName?.trim();
+    if (col != null && col.isNotEmpty) {
+      parts.add('Coleção: $col');
+    } else if (collectionId != null && collectionId!.trim().isNotEmpty) {
+      parts.add('Coleção selecionada');
+    }
+    final tags = (tagLabels ?? tagIds ?? const <String>[])
+        .map((t) => t.trim())
+        .where((t) => t.isNotEmpty)
+        .toList(growable: false);
+    if (tags.isNotEmpty) {
+      parts.add(tags.map((t) => t.startsWith('#') ? t : '#$t').join(', '));
+    }
+    if (parts.isNotEmpty) {
+      if (scopeSourceIds != null && scopeSourceIds!.isNotEmpty) {
+        parts.add(
+          scopeSourceIds!.length == 1
+              ? '1 fonte'
+              : '${scopeSourceIds!.length} fontes',
+        );
+      }
+      return parts.join(' • ');
+    }
+    final count = scopeSourceIds?.length ?? 0;
+    if (count == 1) return '1 fonte selecionada';
+    if (count > 1) return '$count fontes selecionadas';
+    return 'Exportação em lote';
+  }
+
+  String get scopeKey {
+    final ids = (scopeSourceIds ?? const <String>[]).join(',');
+    final tags = (tagIds ?? const <String>[]).join(',');
+    return 'bulk:${collectionId ?? ""}:$tags:$ids';
+  }
+}
+
+/// Resultado da criação de exportação MD/TXT/JSON/SRT/ZIP (Tela 09).
 class ExportResult {
   const ExportResult({
     required this.exportId,
@@ -794,6 +852,8 @@ class ExportResult {
     required this.contentHash,
     required this.bytes,
     required this.includeTranscript,
+    this.sourceCount = 1,
+    this.archiveEntries = const <String>[],
     this.includeHighlights,
     this.includeNotes,
     this.subtitleOrigin,
@@ -801,8 +861,6 @@ class ExportResult {
     this.markdownPreset,
     this.includeFrontmatter,
     this.filenamePattern,
-    this.sourceCount,
-    this.archiveEntries = const <String>[],
   });
 
   final String exportId;
@@ -810,6 +868,8 @@ class ExportResult {
   final String contentHash;
   final int bytes;
   final bool includeTranscript;
+  final int sourceCount;
+  final List<String> archiveEntries;
   final bool? includeHighlights;
   final bool? includeNotes;
   final String? subtitleOrigin;
@@ -817,8 +877,6 @@ class ExportResult {
   final String? markdownPreset;
   final bool? includeFrontmatter;
   final String? filenamePattern;
-  final int? sourceCount;
-  final List<String> archiveEntries;
 
   factory ExportResult.fromJson(Map<String, dynamic> json) {
     final rawFrontmatter =
@@ -826,6 +884,15 @@ class ExportResult {
     final rawHighlights =
         json['include_highlights'] ?? json['includeHighlights'];
     final rawNotes = json['include_notes'] ?? json['includeNotes'];
+    final rawEntries = json['archive_entries'] ?? json['archiveEntries'];
+    final entries = rawEntries is List
+        ? rawEntries
+              .map((entry) => entry.toString().trim())
+              .where((entry) => entry.isNotEmpty)
+              .toList(growable: false)
+        : const <String>[];
+    final parsedCount = _asInt(json['source_count'] ?? json['sourceCount']);
+    final fallbackCount = entries.isNotEmpty ? entries.length : 1;
     return ExportResult(
       exportId: (json['export_id'] ?? json['exportId'] ?? '').toString(),
       format: (json['format'] ?? 'md').toString(),
@@ -835,6 +902,8 @@ class ExportResult {
       includeTranscript: _asBool(
         json['include_transcript'] ?? json['includeTranscript'],
       ),
+      sourceCount: parsedCount ?? fallbackCount,
+      archiveEntries: List<String>.unmodifiable(entries),
       includeHighlights: rawHighlights == null ? null : _asBool(rawHighlights),
       includeNotes: rawNotes == null ? null : _asBool(rawNotes),
       subtitleOrigin: (json['subtitle_origin'] ?? json['subtitleOrigin'])
@@ -848,10 +917,6 @@ class ExportResult {
           : _asBool(rawFrontmatter),
       filenamePattern: (json['filename_pattern'] ?? json['filenamePattern'])
           ?.toString(),
-      sourceCount: _asInt(json['source_count'] ?? json['sourceCount']),
-      archiveEntries: _asStringList(
-        json['archive_entries'] ?? json['archiveEntries'],
-      ),
     );
   }
 }

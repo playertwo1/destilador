@@ -1071,7 +1071,7 @@ void main() {
 
   group('Solution 7 — Bulk ZIP export', () {
     testWidgets(
-      'LibraryScreen multi-select triggers onBulkExport with selected source IDs',
+      'LibraryScreen multi-select triggers onExportScope with selected source IDs',
       (tester) async {
         final api = _Rank1FakeApiClient(
           sources: const <SourceItem>[
@@ -1095,32 +1095,25 @@ void main() {
             ),
           ],
         );
-        List<String>? capturedIds;
+        LibraryExportScope? capturedScope;
         await tester.pumpWidget(
           _wrap(
             LibraryScreen(
               apiClient: api,
               onNewContent: () {},
               onOpenSource: (_) {},
-              onBulkExport:
-                  ({
-                    scopeSourceIds,
-                    collectionId,
-                    collectionName,
-                    tagIds,
-                    tagNames,
-                  }) {
-                    capturedIds = scopeSourceIds;
-                  },
+              onExportScope: (scope) => capturedScope = scope,
             ),
           ),
         );
         await tester.pumpAndSettle();
 
-        await tester.tap(find.byKey(const Key('library_select_mode_button')));
+        await tester.tap(
+          find.byKey(const Key('library_toggle_selection_button')),
+        );
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const Key('source_select_src-1')));
-        await tester.tap(find.byKey(const Key('source_select_src-2')));
+        await tester.tap(find.byKey(const Key('source_select_checkbox_src-1')));
+        await tester.tap(find.byKey(const Key('source_select_checkbox_src-2')));
         await tester.pumpAndSettle();
 
         await tester.tap(
@@ -1128,7 +1121,7 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(capturedIds, <String>['src-1', 'src-2']);
+        expect(capturedScope?.scopeSourceIds, <String>['src-1', 'src-2']);
       },
     );
 
@@ -1148,9 +1141,10 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(
-          find.text('Escopo em lote: Coleção: Pesquisa IA'),
+          find.byKey(const Key('export_scope_summary_card')),
           findsOneWidget,
         );
+        expect(find.textContaining('Coleção "Pesquisa IA"'), findsOneWidget);
         await tester.scrollUntilVisible(
           find.text('Gerar prévia'),
           300,

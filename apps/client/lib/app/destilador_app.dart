@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../core/api_client.dart';
 import '../core/api_client_pr08.dart';
 import '../core/models.dart';
+import '../core/models_pr08.dart';
 import '../core/platform_file_service.dart';
 import '../core/session_store.dart';
 import '../core/theme.dart';
@@ -280,16 +281,12 @@ class _DestiladorShellState extends State<DestiladorShell> {
   String? _selectedSourceKind;
   SourceItem? _selectedSource;
   String? _selectedResultLensKey;
-  List<String>? _bulkExportSourceIds;
-  String? _bulkExportCollectionId;
-  String? _bulkExportCollectionName;
-  List<String>? _bulkExportTagIds;
-  List<String>? _bulkExportTagNames;
-  bool _isBulkExport = false;
   String? _highlightSegmentId;
   int? _highlightStartMs;
   int? _highlightEndMs;
   int _libraryRefreshToken = 0;
+  LibraryExportScope? _exportScope;
+  _ActivePanel _exportReturnPanel = _ActivePanel.sourceDetail;
   bool _sessionReady = false;
   String _currentBaseUrl = 'http://127.0.0.1:8765';
   bool _hasToken = false;
@@ -599,23 +596,13 @@ class _DestiladorShellState extends State<DestiladorShell> {
     }
   }
 
-  void _onBulkExport({
-    List<String>? scopeSourceIds,
-    String? collectionId,
-    String? collectionName,
-    List<String>? tagIds,
-    List<String>? tagNames,
-  }) {
+  void _onExportScope(LibraryExportScope scope) {
     if (_tabletScaffoldKey.currentState?.isDrawerOpen ?? false) {
-      Navigator.of(context).maybePop();
+      _tabletScaffoldKey.currentState?.closeDrawer();
     }
     setState(() {
-      _isBulkExport = true;
-      _bulkExportSourceIds = scopeSourceIds;
-      _bulkExportCollectionId = collectionId;
-      _bulkExportCollectionName = collectionName;
-      _bulkExportTagIds = tagIds;
-      _bulkExportTagNames = tagNames;
+      _exportScope = scope;
+      _exportReturnPanel = _ActivePanel.none;
       _panel = _ActivePanel.exportSource;
     });
   }
@@ -815,8 +802,8 @@ class _DestiladorShellState extends State<DestiladorShell> {
       setState(() => _panel = _returnPanel);
     } else if (_panel == _ActivePanel.exportSource) {
       setState(() {
-        _panel = _isBulkExport ? _ActivePanel.none : _ActivePanel.sourceDetail;
-        _isBulkExport = false;
+        _exportScope = null;
+        _panel = _exportReturnPanel;
       });
     } else if (_panel != _ActivePanel.none) {
       _closePanel();
@@ -831,6 +818,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
           readingApi: _readingApi,
           onNewContent: _openImport,
           onOpenSource: _onOpenSource,
+          onExportScope: _onExportScope,
           onOpenHighlight: (highlight) {
             _openTranscriptAt(
               sourceId: highlight.sourceId,
@@ -842,7 +830,6 @@ class _DestiladorShellState extends State<DestiladorShell> {
             );
           },
           onConnectOrPair: _showConnectPairDialog,
-          onBulkExport: _onBulkExport,
           activeJobId: _activeJobId,
           activeJobTitle: _activeJobId != null
               ? _jobSnapshotsById[_activeJobId!]?.sourceTitle
@@ -1044,7 +1031,8 @@ class _DestiladorShellState extends State<DestiladorShell> {
           },
           onOpenExport: () {
             setState(() {
-              _isBulkExport = false;
+              _exportScope = null;
+              _exportReturnPanel = _ActivePanel.sourceDetail;
               _panel = _ActivePanel.exportSource;
             });
           },
@@ -1075,22 +1063,22 @@ class _DestiladorShellState extends State<DestiladorShell> {
           },
         );
       case _ActivePanel.exportSource:
-        if (_isBulkExport) {
+        final bulkScope = _exportScope;
+        if (bulkScope != null) {
           return ExportScreen(
-            key: ValueKey<String>(
-              'export-bulk-${_bulkExportCollectionId ?? ""}-${_bulkExportTagIds?.join(",") ?? ""}-${_bulkExportSourceIds?.join(",") ?? ""}',
-            ),
+            key: ValueKey<String>('export-${bulkScope.scopeKey}'),
             readingApi: _readingApi,
             fileService: widget.fileService,
-            scopeSourceIds: _bulkExportSourceIds,
-            collectionId: _bulkExportCollectionId,
-            collectionName: _bulkExportCollectionName,
-            tagIds: _bulkExportTagIds,
-            tagNames: _bulkExportTagNames,
+            sourceTitle: bulkScope.displayTitle,
+            scopeSourceIds: bulkScope.scopeSourceIds,
+            collectionId: bulkScope.collectionId,
+            collectionName: bulkScope.collectionName,
+            tagIds: bulkScope.tagIds,
+            tagLabels: bulkScope.tagLabels,
             onBack: () {
               setState(() {
-                _isBulkExport = false;
-                _panel = _ActivePanel.none;
+                _exportScope = null;
+                _panel = _exportReturnPanel;
               });
             },
           );
@@ -1104,7 +1092,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
           sourceId: sourceId,
           sourceTitle: title,
           onBack: () {
-            setState(() => _panel = _ActivePanel.sourceDetail);
+            setState(() => _panel = _exportReturnPanel);
           },
         );
     }
@@ -1703,8 +1691,8 @@ class _DestiladorShellState extends State<DestiladorShell> {
                               _openImport();
                             },
                             onOpenSource: _onOpenSource,
+                            onExportScope: _onExportScope,
                             onConnectOrPair: _showConnectPairDialog,
-                            onBulkExport: _onBulkExport,
                             activeJobId: _activeJobId,
                             onOpenActiveJob: (jobId) {
                               _tabletScaffoldKey.currentState?.closeDrawer();

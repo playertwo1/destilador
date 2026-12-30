@@ -12,7 +12,7 @@ import '../../core/platform_file_service.dart';
 import '../../core/theme.dart';
 import '../../core/ui_labels.dart';
 
-/// Tela 09 — Exportação segura MD/TXT/JSON/SRT/ZIP com prévia real e gravação em
+/// Tela 09 — Exportação segura MD/ZIP/TXT/JSON/SRT com prévia real e gravação em
 /// destino local escolhido pelo usuário (sem exibir caminhos do servidor).
 class ExportScreen extends StatefulWidget {
   const ExportScreen({
@@ -24,7 +24,7 @@ class ExportScreen extends StatefulWidget {
     this.collectionId,
     this.collectionName,
     this.tagIds,
-    this.tagNames,
+    this.tagLabels,
     this.onBack,
     this.fileService,
   });
@@ -36,7 +36,7 @@ class ExportScreen extends StatefulWidget {
   final String? collectionId;
   final String? collectionName;
   final List<String>? tagIds;
-  final List<String>? tagNames;
+  final List<String>? tagLabels;
   final VoidCallback? onBack;
   final PlatformFileService? fileService;
 
@@ -47,10 +47,10 @@ class ExportScreen extends StatefulWidget {
 class _ExportScreenState extends State<ExportScreen> {
   static const List<String> _formats = <String>[
     'md',
+    'zip',
     'txt',
     'json',
     'srt',
-    'zip',
   ];
   static const List<(String, String)> _markdownPresets = <(String, String)>[
     ('default', 'Padrão'),
@@ -83,44 +83,81 @@ class _ExportScreenState extends State<ExportScreen> {
   List<int>? _downloadedBytes;
   String? _previewText;
 
-  bool get _isBulkScope =>
-      (widget.collectionId != null && widget.collectionId!.trim().isNotEmpty) ||
-      (widget.tagIds != null && widget.tagIds!.isNotEmpty) ||
+  bool get _hasCollectionScope =>
+      widget.collectionId != null && widget.collectionId!.trim().isNotEmpty;
+
+  bool get _hasTagScope =>
+      widget.tagIds != null &&
+      widget.tagIds!.any((tag) => tag.trim().isNotEmpty);
+
+  bool get _isMultiSourceScope =>
+      _hasCollectionScope ||
+      _hasTagScope ||
       (widget.scopeSourceIds != null && widget.scopeSourceIds!.length > 1) ||
       ((widget.sourceId == null || widget.sourceId!.trim().isEmpty) &&
-          widget.scopeSourceIds != null &&
-          widget.scopeSourceIds!.isNotEmpty);
+          (widget.scopeSourceIds != null && widget.scopeSourceIds!.isNotEmpty));
 
-  String get _resolvedScopeTitle {
-    if (widget.sourceTitle != null && widget.sourceTitle!.trim().isNotEmpty) {
-      return widget.sourceTitle!.trim();
-    }
+  bool get _usesMarkdownOptions => _format == 'md' || _format == 'zip';
+
+  String get _resolvedTitle {
+    final explicit = widget.sourceTitle?.trim();
+    if (explicit != null && explicit.isNotEmpty) return explicit;
+    return LibraryExportScope(
+      scopeSourceIds: widget.scopeSourceIds,
+      collectionId: widget.collectionId,
+      collectionName: widget.collectionName,
+      tagIds: widget.tagIds,
+      tagLabels: widget.tagLabels,
+    ).displayTitle;
+  }
+
+  String _scopeSummaryText() {
     final parts = <String>[];
-    if (widget.collectionName != null &&
-        widget.collectionName!.trim().isNotEmpty) {
-      parts.add('Coleção: ${widget.collectionName!.trim()}');
-    } else if (widget.collectionId != null &&
-        widget.collectionId!.trim().isNotEmpty) {
-      parts.add('Coleção selecionada');
+    if (_hasCollectionScope) {
+      final colName = widget.collectionName?.trim();
+      parts.add(
+        colName != null && colName.isNotEmpty
+            ? 'Coleção "$colName"'
+            : 'Coleção selecionada',
+      );
     }
-    if (widget.tagNames != null && widget.tagNames!.isNotEmpty) {
-      parts.add(widget.tagNames!.map((t) => '#$t').join(', '));
-    } else if (widget.tagIds != null && widget.tagIds!.isNotEmpty) {
-      parts.add('${widget.tagIds!.length} tag(s)');
+    if (_hasTagScope) {
+      final labels = (widget.tagLabels ?? widget.tagIds ?? const <String>[])
+          .map((t) => t.trim())
+          .where((t) => t.isNotEmpty)
+          .map((t) => t.startsWith('#') ? t : '#$t')
+          .toList(growable: false);
+      if (labels.isNotEmpty) {
+        parts.add(
+          labels.length == 1
+              ? 'Tag ${labels.first}'
+              : 'Tags ${labels.join(', ')}',
+        );
+      }
     }
     if (widget.scopeSourceIds != null && widget.scopeSourceIds!.isNotEmpty) {
       final count = widget.scopeSourceIds!.length;
-      parts.add('$count ${count == 1 ? 'fonte' : 'fontes'}');
+      parts.add(
+        count == 1 ? '1 fonte selecionada' : '$count fontes selecionadas',
+      );
     }
-    return parts.isEmpty ? 'Biblioteca' : parts.join(' · ');
+    if (parts.isEmpty) {
+      return 'Fonte: $_resolvedTitle';
+    }
+    return parts.join(' • ');
+  }
+
+  String? _decodePreviewIfText(ExportResult result, List<int> bytes) {
+    if (result.format.toLowerCase() == 'zip') {
+      return null;
+    }
+    return utf8.decode(bytes, allowMalformed: true);
   }
 
   @override
   void initState() {
     super.initState();
-    if (_isBulkScope) {
-      _format = 'zip';
-    }
+    _format = _isMultiSourceScope ? 'zip' : 'md';
     unawaited(_loadExportPreferences());
   }
 
@@ -189,9 +226,10 @@ class _ExportScreenState extends State<ExportScreen> {
   }
 
   Future<ExportResult> _requestExport() {
-    final usesMarkdownOptions = _format == 'md' || _format == 'zip';
+    final cleanSourceId = widget.sourceId?.trim();
+    final hasSingleSource = cleanSourceId != null && cleanSourceId.isNotEmpty;
     return widget.readingApi.createExport(
-      sourceId: _isBulkScope ? null : widget.sourceId,
+      sourceId: hasSingleSource ? cleanSourceId : null,
       scopeSourceIds: widget.scopeSourceIds,
       collectionId: widget.collectionId,
       tagIds: widget.tagIds,
@@ -201,9 +239,9 @@ class _ExportScreenState extends State<ExportScreen> {
       includeInsights: true,
       includeHighlights: _includeHighlights,
       includeNotes: _includeNotes,
-      markdownPreset: usesMarkdownOptions ? _markdownPreset : null,
-      includeFrontmatter: usesMarkdownOptions ? _includeFrontmatter : null,
-      filenamePattern: usesMarkdownOptions ? _filenamePattern : 'export_id',
+      markdownPreset: _usesMarkdownOptions ? _markdownPreset : null,
+      includeFrontmatter: _usesMarkdownOptions ? _includeFrontmatter : null,
+      filenamePattern: _usesMarkdownOptions ? _filenamePattern : 'export_id',
     );
   }
 
@@ -218,8 +256,7 @@ class _ExportScreenState extends State<ExportScreen> {
       final bytes = await widget.readingApi.downloadExportBytes(
         result.exportId,
       );
-      final isZip = result.format.toLowerCase() == 'zip';
-      final preview = isZip ? null : utf8.decode(bytes, allowMalformed: true);
+      final preview = _decodePreviewIfText(result, bytes);
       if (!mounted) return;
       setState(() {
         _result = result;
@@ -244,7 +281,7 @@ class _ExportScreenState extends State<ExportScreen> {
   }
 
   void _onMarkdownOptionChanged(VoidCallback updateState) {
-    final hadPreview = _previewText != null;
+    final hadPreview = _result != null;
     setState(() {
       updateState();
       _invalidatePreview();
@@ -256,7 +293,7 @@ class _ExportScreenState extends State<ExportScreen> {
   }
 
   void _onExportOptionChanged(VoidCallback updateState) {
-    final hadPreview = _previewText != null;
+    final hadPreview = _result != null;
     setState(() {
       updateState();
       _invalidatePreview();
@@ -294,15 +331,23 @@ class _ExportScreenState extends State<ExportScreen> {
     switch (format.toLowerCase()) {
       case 'md':
         return 'text/markdown';
+      case 'zip':
+        return 'application/zip';
       case 'json':
         return 'application/json';
       case 'srt':
         return 'application/x-subrip';
-      case 'zip':
-        return 'application/zip';
       default:
         return 'text/plain';
     }
+  }
+
+  String _fallbackSuggestedFilename() {
+    final cleanId = widget.sourceId?.trim();
+    if (cleanId != null && cleanId.isNotEmpty) {
+      return 'destilador_$cleanId.$_format';
+    }
+    return 'destilador_lote.$_format';
   }
 
   Future<void> _saveOrShareWithNativePicker() async {
@@ -317,18 +362,14 @@ class _ExportScreenState extends State<ExportScreen> {
         final bytes = await widget.readingApi.downloadExportBytes(
           result.exportId,
         );
-        final isZip = result.format.toLowerCase() == 'zip';
         _result = result;
         _downloadedBytes = bytes;
-        _previewText = isZip ? null : utf8.decode(bytes, allowMalformed: true);
+        _previewText = _decodePreviewIfText(result, bytes);
         _applySuggestedFilename(result);
       }
-      final fallbackName = _isBulkScope
-          ? 'destilador_lote.$_format'
-          : 'destilador_${widget.sourceId ?? 'export'}.$_format';
       final suggested = _result?.suggestedFilename?.trim().isNotEmpty == true
           ? _result!.suggestedFilename!.trim()
-          : fallbackName;
+          : _fallbackSuggestedFilename();
       final savedPath = await _fileService.saveOrShareExport(
         suggestedFilename: suggested,
         bytes: _downloadedBytes!,
@@ -405,8 +446,7 @@ class _ExportScreenState extends State<ExportScreen> {
         );
         _result = result;
         _downloadedBytes = bytes;
-        final isZip = result.format.toLowerCase() == 'zip';
-        _previewText = isZip ? null : utf8.decode(bytes, allowMalformed: true);
+        _previewText = _decodePreviewIfText(result, bytes);
       }
 
       final parent = targetFile.parent;
@@ -442,7 +482,6 @@ class _ExportScreenState extends State<ExportScreen> {
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
     final palette = DestiladorThemeColors.of(context);
-    final usesMarkdownOptions = _format == 'md' || _format == 'zip';
     return Scaffold(
       appBar: AppBar(
         leading: widget.onBack != null
@@ -453,7 +492,7 @@ class _ExportScreenState extends State<ExportScreen> {
               )
             : null,
         title: Text(
-          'Exportar — $_resolvedScopeTitle',
+          'Exportar — $_resolvedTitle',
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
         ),
@@ -462,26 +501,43 @@ class _ExportScreenState extends State<ExportScreen> {
         child: ListView(
           padding: const EdgeInsets.all(DestiladorTokens.space4),
           children: <Widget>[
-            if (_isBulkScope) ...<Widget>[
+            if (_isMultiSourceScope) ...<Widget>[
               Card(
                 key: const Key('export_scope_summary_card'),
                 child: Padding(
-                  padding: const EdgeInsets.all(DestiladorTokens.space3),
+                  padding: const EdgeInsets.all(DestiladorTokens.space4),
                   child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      Icon(Icons.archive_outlined, color: palette.action),
-                      const SizedBox(width: DestiladorTokens.space2),
+                      Icon(
+                        Icons.folder_zip_outlined,
+                        color: palette.action,
+                        size: 24,
+                      ),
+                      const SizedBox(width: DestiladorTokens.space3),
                       Expanded(
-                        child: Text(
-                          'Escopo em lote: $_resolvedScopeTitle',
-                          style: textTheme.bodyMedium,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              'Escopo da exportação',
+                              style: textTheme.titleSmall,
+                            ),
+                            const SizedBox(height: DestiladorTokens.space1),
+                            Text(
+                              _scopeSummaryText(),
+                              style: textTheme.bodyMedium?.copyWith(
+                                color: palette.text,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ],
                   ),
                 ),
               ),
-              const SizedBox(height: DestiladorTokens.space3),
+              const SizedBox(height: DestiladorTokens.space4),
             ],
             Card(
               child: Padding(
@@ -517,7 +573,16 @@ class _ExportScreenState extends State<ExportScreen> {
                           ),
                       ],
                     ),
-                    if (usesMarkdownOptions) ...<Widget>[
+                    if (_format == 'zip') ...<Widget>[
+                      const SizedBox(height: DestiladorTokens.space2),
+                      Text(
+                        'Empacota cada fonte em uma nota Markdown individual (.md) dentro de um único arquivo .zip.',
+                        style: textTheme.bodySmall?.copyWith(
+                          color: palette.textSecondary,
+                        ),
+                      ),
+                    ],
+                    if (_usesMarkdownOptions) ...<Widget>[
                       const SizedBox(height: DestiladorTokens.space3),
                       Text('Preset Markdown', style: textTheme.titleSmall),
                       const SizedBox(height: DestiladorTokens.space2),
@@ -784,10 +849,17 @@ class _ExportScreenState extends State<ExportScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      Text('Prévia real', style: textTheme.titleMedium),
+                      Text(
+                        _result!.format.toLowerCase() == 'zip'
+                            ? 'Conteúdo do arquivo ZIP'
+                            : 'Prévia real',
+                        style: textTheme.titleMedium,
+                      ),
                       const SizedBox(height: DestiladorTokens.space2),
                       Text(
-                        'Formato: ${_result!.format.toUpperCase()} • ${_result!.bytes} bytes',
+                        'Formato: ${_result!.format.toUpperCase()} • '
+                        '${_result!.sourceCount == 1 ? '1 fonte' : '${_result!.sourceCount} fontes'} • '
+                        '${_result!.bytes} bytes',
                         style: textTheme.bodySmall?.copyWith(
                           fontFeatures: DestiladorTokens.tabularFigures,
                         ),
@@ -833,10 +905,10 @@ class _ExportScreenState extends State<ExportScreen> {
                           ),
                         ],
                       ),
-                      const SizedBox(height: DestiladorTokens.space2),
+                      const SizedBox(height: DestiladorTokens.space3),
                       if (_result!.format.toLowerCase() == 'zip')
                         Container(
-                          key: const Key('export_zip_entries_list'),
+                          key: const Key('export_zip_entries_preview'),
                           width: double.infinity,
                           padding: const EdgeInsets.all(
                             DestiladorTokens.space3,
@@ -848,34 +920,54 @@ class _ExportScreenState extends State<ExportScreen> {
                             ),
                             border: Border.all(color: palette.border),
                           ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: <Widget>[
-                              Text(
-                                'Pacote ZIP com ${_result!.sourceCount ?? _result!.archiveEntries.length} arquivo(s):',
-                                style: textTheme.labelLarge,
-                              ),
-                              const SizedBox(height: DestiladorTokens.space2),
-                              if (_result!.archiveEntries.isEmpty)
-                                Text(
-                                  'Arquivo ZIP pronto para salvar.',
-                                  style: textTheme.bodySmall,
+                          child: _result!.archiveEntries.isEmpty
+                              ? Text(
+                                  'Arquivo ZIP pronto para salvar ou compartilhar.',
+                                  style: textTheme.bodySmall?.copyWith(
+                                    color: palette.textSecondary,
+                                  ),
                                 )
-                              else
-                                for (final entry in _result!.archiveEntries)
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      vertical: 2,
-                                    ),
-                                    child: Text(
-                                      '• $entry',
-                                      style: textTheme.bodySmall?.copyWith(
-                                        color: palette.text,
+                              : Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: <Widget>[
+                                    Text(
+                                      '${_result!.archiveEntries.length == 1 ? '1 nota Markdown incluída' : '${_result!.archiveEntries.length} notas Markdown incluídas'}:',
+                                      style: textTheme.labelMedium?.copyWith(
+                                        color: palette.textSecondary,
                                       ),
                                     ),
-                                  ),
-                            ],
-                          ),
+                                    const SizedBox(
+                                      height: DestiladorTokens.space2,
+                                    ),
+                                    for (final entry in _result!.archiveEntries)
+                                      Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          vertical: 3,
+                                        ),
+                                        child: Row(
+                                          children: <Widget>[
+                                            Icon(
+                                              Icons.description_outlined,
+                                              size: 16,
+                                              color: palette.action,
+                                            ),
+                                            const SizedBox(
+                                              width: DestiladorTokens.space2,
+                                            ),
+                                            Expanded(
+                                              child: Text(
+                                                entry,
+                                                style: textTheme.bodySmall
+                                                    ?.copyWith(
+                                                      color: palette.text,
+                                                    ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                  ],
+                                ),
                         )
                       else
                         Container(
