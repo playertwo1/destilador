@@ -620,13 +620,14 @@ class _LibraryScreenState extends State<LibraryScreen> {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    final palette = DestiladorThemeColors.of(context);
     final showingHighlights =
         _viewMode == _LibraryViewMode.highlights && widget.readingApi != null;
 
     return RefreshIndicator(
       onRefresh: _refreshActiveView,
-      color: DestiladorColors.action,
-      backgroundColor: DestiladorColors.surface,
+      color: palette.action,
+      backgroundColor: palette.surface,
       child: CustomScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
         slivers: [
@@ -724,6 +725,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   List<Widget> _buildSourcesSlivers(BuildContext context, TextTheme textTheme) {
+    final palette = DestiladorThemeColors.of(context);
     return <Widget>[
       SliverPadding(
         padding: const EdgeInsets.symmetric(
@@ -813,11 +815,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
         ),
       ),
       if (_loading)
-        const SliverPadding(
-          padding: EdgeInsets.symmetric(vertical: 48),
+        SliverPadding(
+          padding: const EdgeInsets.symmetric(vertical: 48),
           sliver: SliverToBoxAdapter(
             child: Center(
-              child: CircularProgressIndicator(color: DestiladorColors.action),
+              child: CircularProgressIndicator(color: palette.action),
             ),
           ),
         )
@@ -874,6 +876,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     BuildContext context,
     TextTheme textTheme,
   ) {
+    final palette = DestiladorThemeColors.of(context);
     final headerChildren = <Widget>[
       if (_highlightsError != null) ...[
         InlineErrorBanner(
@@ -890,18 +893,16 @@ class _LibraryScreenState extends State<LibraryScreen> {
             key: const Key('highlights_daily_review_section'),
             padding: const EdgeInsets.all(DestiladorTokens.space4),
             decoration: BoxDecoration(
-              color: const Color(0xFF16241C),
+              color: palette.surfaceLow,
               borderRadius: BorderRadius.circular(DestiladorTokens.radiusLg),
-              border: Border.all(color: DestiladorColors.action),
+              border: Border.all(color: palette.action),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
                   'Revisão rápida (${_reviewQueue.length})',
-                  style: textTheme.titleMedium?.copyWith(
-                    color: DestiladorColors.action,
-                  ),
+                  style: textTheme.titleMedium?.copyWith(color: palette.action),
                 ),
                 const SizedBox(height: DestiladorTokens.space2),
                 ..._reviewQueue.map((item) {
@@ -913,11 +914,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
                     ),
                     padding: const EdgeInsets.all(DestiladorTokens.space3),
                     decoration: BoxDecoration(
-                      color: DestiladorColors.surface,
+                      color: palette.surface,
                       borderRadius: BorderRadius.circular(
                         DestiladorTokens.radiusSm,
                       ),
-                      border: Border.all(color: DestiladorColors.border),
+                      border: Border.all(color: palette.border),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -927,7 +928,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                           Text(
                             item.sourceTitle!,
                             style: textTheme.labelMedium?.copyWith(
-                              color: DestiladorColors.textSecondary,
+                              color: palette.textSecondary,
                             ),
                           ),
                         const SizedBox(height: DestiladorTokens.space1),
@@ -938,7 +939,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                           Text(
                             item.note!.trim(),
                             style: textTheme.bodySmall?.copyWith(
-                              color: DestiladorColors.textSecondary,
+                              color: palette.textSecondary,
                             ),
                           ),
                         ],
@@ -1102,11 +1103,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
         ),
       ),
       if (_loadingHighlights)
-        const SliverPadding(
-          padding: EdgeInsets.symmetric(vertical: 40),
+        SliverPadding(
+          padding: const EdgeInsets.symmetric(vertical: 40),
           sliver: SliverToBoxAdapter(
             child: Center(
-              child: CircularProgressIndicator(color: DestiladorColors.action),
+              child: CircularProgressIndicator(color: palette.action),
             ),
           ),
         )
@@ -1123,16 +1124,16 @@ class _LibraryScreenState extends State<LibraryScreen> {
               key: const Key('highlights_empty_state'),
               padding: const EdgeInsets.all(DestiladorTokens.space6),
               decoration: BoxDecoration(
-                color: DestiladorColors.surface,
+                color: palette.surface,
                 borderRadius: BorderRadius.circular(DestiladorTokens.radiusLg),
-                border: Border.all(color: DestiladorColors.border),
+                border: Border.all(color: palette.border),
               ),
               child: Column(
                 children: [
-                  const Icon(
+                  Icon(
                     Icons.bookmark_border,
                     size: 36,
-                    color: DestiladorColors.textSecondary,
+                    color: palette.textSecondary,
                   ),
                   const SizedBox(height: DestiladorTokens.space2),
                   Text(
@@ -1179,7 +1180,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 padding: const EdgeInsets.only(bottom: DestiladorTokens.space2),
                 child: Material(
                   key: Key('global_highlight_card_${item.id}'),
-                  color: DestiladorColors.surface,
+                  color: palette.surface,
                   borderRadius: BorderRadius.circular(
                     DestiladorTokens.radiusMd,
                   ),
@@ -1196,7 +1197,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                         borderRadius: BorderRadius.circular(
                           DestiladorTokens.radiusMd,
                         ),
-                        border: Border.all(color: DestiladorColors.border),
+                        border: Border.all(color: palette.border),
                       ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1209,7 +1210,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                                       ? item.sourceTitle!
                                       : 'Fonte',
                                   style: textTheme.labelLarge?.copyWith(
-                                    color: DestiladorColors.action,
+                                    color: palette.action,
                                   ),
                                 ),
                               ),
@@ -1229,7 +1230,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                             Text(
                               item.note!.trim(),
                               style: textTheme.bodySmall?.copyWith(
-                                color: DestiladorColors.textSecondary,
+                                color: palette.textSecondary,
                               ),
                             ),
                           ],
@@ -1254,6 +1255,7 @@ class _ActiveJobBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = DestiladorThemeColors.of(context);
     final trimmed = sourceTitle?.trim();
     final label = (trimmed != null && trimmed.isNotEmpty)
         ? 'Processando: $trimmed'
@@ -1262,9 +1264,9 @@ class _ActiveJobBanner extends StatelessWidget {
       key: const Key('library_active_job_banner'),
       padding: const EdgeInsets.all(DestiladorTokens.space3),
       decoration: BoxDecoration(
-        color: const Color(0xFF1A2D21),
+        color: palette.accentSurface,
         borderRadius: BorderRadius.circular(DestiladorTokens.radiusSm),
-        border: Border.all(color: DestiladorColors.action),
+        border: Border.all(color: palette.action),
       ),
       child: Wrap(
         alignment: WrapAlignment.spaceBetween,
@@ -1275,7 +1277,7 @@ class _ActiveJobBanner extends StatelessWidget {
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(Icons.sync, color: DestiladorColors.action, size: 20),
+              Icon(Icons.sync, color: palette.action, size: 20),
               const SizedBox(width: DestiladorTokens.space2),
               Flexible(
                 child: Text(
@@ -1307,13 +1309,14 @@ class _ConnectionBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = DestiladorThemeColors.of(context);
     return Container(
       key: const Key('library_connection_banner'),
       padding: const EdgeInsets.all(DestiladorTokens.space3),
       decoration: BoxDecoration(
-        color: const Color(0xFF2D1E1E),
+        color: palette.dangerSurface,
         borderRadius: BorderRadius.circular(DestiladorTokens.radiusSm),
-        border: Border.all(color: DestiladorColors.danger),
+        border: Border.all(color: palette.danger),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1322,7 +1325,7 @@ class _ConnectionBanner extends StatelessWidget {
             children: [
               Icon(
                 isUnauthorized ? Icons.lock_outline : Icons.cloud_off,
-                color: DestiladorColors.danger,
+                color: palette.danger,
               ),
               const SizedBox(width: DestiladorTokens.space2),
               Expanded(
@@ -1331,7 +1334,7 @@ class _ConnectionBanner extends StatelessWidget {
                       ? 'Autenticação necessária'
                       : 'Sem conexão ao motor local',
                   style: Theme.of(context).textTheme.titleMedium
-                      ?.copyWith(color: DestiladorColors.danger),
+                      ?.copyWith(color: palette.danger),
                 ),
               ),
             ],
@@ -1671,13 +1674,33 @@ class _SourceTile extends StatelessWidget {
                 runSpacing: DestiladorTokens.space1,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Text(
-                    item.formattedDuration,
-                    style: textTheme.bodySmall?.copyWith(
-                      fontFeatures: DestiladorTokens.tabularFigures,
-                      color: palette.text,
+                  Container(
+                    key: Key('source_kind_badge_${item.id}'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: palette.surfaceLow,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: palette.border),
+                    ),
+                    child: Text(
+                      item.kindLabel,
+                      style: textTheme.labelSmall?.copyWith(
+                        color: palette.textSecondary,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
+                  if (item.isTimed)
+                    Text(
+                      item.formattedDuration,
+                      style: textTheme.bodySmall?.copyWith(
+                        fontFeatures: DestiladorTokens.tabularFigures,
+                        color: palette.text,
+                      ),
+                    ),
                   Text(
                     '${item.insightsCount} insights',
                     style: textTheme.bodySmall,
@@ -1723,19 +1746,19 @@ class _SourceTile extends StatelessWidget {
                 Row(
                   key: Key('source_organizing_indicator_${item.id}'),
                   children: [
-                    const SizedBox(
+                    SizedBox(
                       width: 14,
                       height: 14,
                       child: CircularProgressIndicator(
                         strokeWidth: 2,
-                        color: DestiladorColors.action,
+                        color: palette.action,
                       ),
                     ),
                     const SizedBox(width: DestiladorTokens.space2),
                     Text(
                       'Atualizando vínculos…',
                       style: textTheme.bodySmall?.copyWith(
-                        color: DestiladorColors.action,
+                        color: palette.action,
                       ),
                     ),
                   ],
@@ -1747,8 +1770,8 @@ class _SourceTile extends StatelessWidget {
                 const SizedBox(height: DestiladorTokens.space3),
                 LinearProgressIndicator(
                   value: item.progress!.clamp(0.0, 1.0),
-                  color: DestiladorColors.action,
-                  backgroundColor: DestiladorColors.border,
+                  color: palette.action,
+                  backgroundColor: palette.border,
                   borderRadius: BorderRadius.circular(4),
                 ),
               ],
@@ -1872,6 +1895,7 @@ class _OrganizeGroupsDialogState extends State<_OrganizeGroupsDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final palette = DestiladorThemeColors.of(context);
     return AlertDialog(
       title: Text('Organizar "${widget.sourceTitle}"'),
       content: SizedBox(
@@ -1885,7 +1909,7 @@ class _OrganizeGroupsDialogState extends State<_OrganizeGroupsDialog> {
                 Text(
                   _error!,
                   style: Theme.of(context).textTheme.bodySmall
-                      ?.copyWith(color: DestiladorColors.danger),
+                      ?.copyWith(color: palette.danger),
                 ),
                 const SizedBox(height: DestiladorTokens.space2),
               ],
@@ -2199,6 +2223,7 @@ class _ManageGroupsDialogState extends State<_ManageGroupsDialog> {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    final palette = DestiladorThemeColors.of(context);
     return AlertDialog(
       key: const Key('manage_groups_dialog'),
       title: const Text('Gerenciar coleções e tags'),
@@ -2212,9 +2237,7 @@ class _ManageGroupsDialogState extends State<_ManageGroupsDialog> {
               if (_error != null) ...[
                 Text(
                   _error!,
-                  style: textTheme.bodySmall?.copyWith(
-                    color: DestiladorColors.danger,
-                  ),
+                  style: textTheme.bodySmall?.copyWith(color: palette.danger),
                 ),
                 const SizedBox(height: DestiladorTokens.space2),
               ],
@@ -2249,10 +2272,10 @@ class _ManageGroupsDialogState extends State<_ManageGroupsDialog> {
                           onPressed: _busy
                               ? null
                               : () => _deleteCollection(col),
-                          icon: const Icon(
+                          icon: Icon(
                             Icons.delete_outline,
                             size: 20,
-                            color: DestiladorColors.danger,
+                            color: palette.danger,
                           ),
                         ),
                       ],
@@ -2287,10 +2310,10 @@ class _ManageGroupsDialogState extends State<_ManageGroupsDialog> {
                           key: Key('manage_delete_tag_${tag.id}'),
                           tooltip: 'Excluir tag',
                           onPressed: _busy ? null : () => _deleteTag(tag),
-                          icon: const Icon(
+                          icon: Icon(
                             Icons.delete_outline,
                             size: 20,
-                            color: DestiladorColors.danger,
+                            color: palette.danger,
                           ),
                         ),
                       ],

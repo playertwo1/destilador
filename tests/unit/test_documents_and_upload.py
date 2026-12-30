@@ -399,10 +399,11 @@ def test_single_and_batch_document_uploads_fts_dedup_and_rejections(tmp_path: Pa
 
         with db.connect() as conn:
             src_row = conn.execute(
-                "SELECT kind FROM sources WHERE id = ?", (body["source_id"],)
+                "SELECT kind, duration_ms FROM sources WHERE id = ?", (body["source_id"],)
             ).fetchone()
             assert src_row is not None
             assert src_row["kind"] == "document"
+            assert src_row["duration_ms"] is None
 
             tr_row = conn.execute(
                 "SELECT method FROM transcripts WHERE id = ?", (body["transcript_id"],)
@@ -418,6 +419,19 @@ def test_single_and_batch_document_uploads_fts_dedup_and_rejections(tmp_path: Pa
                 r["entity_type"] == "segment" and r["source_id"] == body["source_id"]
                 for r in fts_rows
             )
+
+        tr_list_resp = client.get(
+            f"/v1/sources/{body['source_id']}/transcripts",
+            headers=_auth_headers(),
+        )
+        assert tr_list_resp.status_code == 200
+        tr_list_body = tr_list_resp.json()
+        assert tr_list_body["source_kind"] == "document"
+        assert tr_list_body["is_timed"] is False
+        assert len(tr_list_body["items"]) == 1
+        assert tr_list_body["items"][0]["method"] == "document_extract"
+        assert tr_list_body["items"][0]["source_kind"] == "document"
+        assert tr_list_body["items"][0]["is_timed"] is False
 
     # Deduplicação SHA-256 -> 409 com existing_source_id.
     dup_pdf = client.post(
@@ -542,3 +556,36 @@ def test_worker_pipeline_processes_document_and_skips_transcribing(tmp_path: Pat
         ).fetchone()[0]
     assert chunk_count >= 1
     assert run_count >= 1
+
+
+def test_relevance_map_groups_non_timed_by_ordinal_ranges_and_keeps_timed_windows() -> None:
+    from services.api.routes_insights import _build_relevance_map
+
+    items = [
+        {
+            "status": "valid",
+            "relevance": 3,
+            "evidence": [
+                {"segment_ordinal": 0, "start_ms": 0, "end_ms": 1_000},
+                {"segment_ordinal": 4, "start_ms": 4_000, "end_ms": 5_000},
+            ],
+        },
+        {
+            "status": "valid",
+            "relevance": 2,
+            "evidence": [
+                {"segment_ordinal": 12, "start_ms": 65_000, "end_ms": 70_000},
+            ],
+        },
+    ]
+
+    non_timed_map = _build_relevance_map(items, is_timed=False)
+    assert [b["formatted_range"] for b in non_timed_map] == ["Trechos 1–10", "Trechos 11–20"]
+    assert non_timed_map[0]["window_start_ms"] == 0
+    assert non_timed_map[0]["window_end_ms"] == 5_000
+    assert non_timed_map[0]["insight_count"] == 1
+    assert non_timed_map[1]["window_start_ms"] == 65_000
+    assert non_timed_map[1]["window_end_ms"] == 70_000
+
+    timed_map = _build_relevance_map(items, is_timed=True)
+    assert [b["formatted_range"] for b in timed_map] == ["00:00–01:00", "01:00–02:00"]

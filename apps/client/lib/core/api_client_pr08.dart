@@ -219,9 +219,22 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
   Future<List<TranscriptInfo>> listTranscripts(String sourceId) async {
     final res = await _sendJson('GET', '/v1/sources/$sourceId/transcripts');
     if (res is Map<String, dynamic> && res['items'] is List) {
+      final topSourceKind = res['source_kind'] ?? res['sourceKind'];
+      final topIsTimed = res['is_timed'] ?? res['isTimed'];
       return (res['items'] as List)
           .whereType<Map<String, dynamic>>()
-          .map(TranscriptInfo.fromJson)
+          .map((raw) {
+            if ((raw.containsKey('source_kind') ||
+                    raw.containsKey('sourceKind')) &&
+                (raw.containsKey('is_timed') || raw.containsKey('isTimed'))) {
+              return TranscriptInfo.fromJson(raw);
+            }
+            return TranscriptInfo.fromJson(<String, dynamic>{
+              'source_kind': ?topSourceKind,
+              'is_timed': ?topIsTimed,
+              ...raw,
+            });
+          })
           .toList(growable: false);
     }
     if (res is List) {

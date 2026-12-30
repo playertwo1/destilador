@@ -280,7 +280,7 @@ def _build_ingesting_handler(db: Database, data_dir: Path) -> StageHandler:
                 source_id=ctx.source_id,
                 segments=article.segments,
                 language=language,
-                method="human_caption",
+                method="document_extract",
                 model_name="html-readability",
             )
             has_media = True

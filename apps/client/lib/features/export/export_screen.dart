@@ -10,6 +10,7 @@ import '../../core/models.dart';
 import '../../core/models_pr08.dart';
 import '../../core/platform_file_service.dart';
 import '../../core/theme.dart';
+import '../../core/ui_labels.dart';
 
 /// Tela 09 — Exportação segura MD/TXT/JSON/SRT com prévia real e gravação em
 /// destino local escolhido pelo usuário (sem exibir caminhos do servidor).
@@ -41,10 +42,10 @@ class _ExportScreenState extends State<ExportScreen> {
     ('logseq', 'Logseq'),
     ('minimal', 'Minimal'),
   ];
-  static const List<(String, String)> _filenamePatterns = <(String, String)>[
-    ('title_slug', 'Título (slug)'),
-    ('date_title_slug', 'Data + Título'),
-    ('export_id', 'ID da exportação'),
+  static const List<String> _filenamePatternKeys = <String>[
+    'title_slug',
+    'date_title_slug',
+    'export_id',
   ];
 
   final TextEditingController _destinationController = TextEditingController();
@@ -97,7 +98,7 @@ class _ExportScreenState extends State<ExportScreen> {
           _includeFrontmatter = true;
         }
         if (savedPattern != null &&
-            _filenamePatterns.any((entry) => entry.$1 == savedPattern)) {
+            _filenamePatternKeys.contains(savedPattern)) {
           _filenamePattern = savedPattern;
         }
       });
@@ -377,6 +378,7 @@ class _ExportScreenState extends State<ExportScreen> {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    final palette = DestiladorThemeColors.of(context);
     return Scaffold(
       appBar: AppBar(
         leading: widget.onBack != null
@@ -487,7 +489,7 @@ class _ExportScreenState extends State<ExportScreen> {
                         spacing: DestiladorTokens.space2,
                         runSpacing: DestiladorTokens.space2,
                         children: <Widget>[
-                          for (final pattern in _filenamePatterns)
+                          for (final pattern in _filenamePatternKeys)
                             ConstrainedBox(
                               constraints: const BoxConstraints(
                                 minHeight: DestiladorTokens.minTouchTarget,
@@ -496,12 +498,14 @@ class _ExportScreenState extends State<ExportScreen> {
                               child: Center(
                                 widthFactor: 1.0,
                                 child: ChoiceChip(
-                                  label: Text(pattern.$2),
-                                  selected: _filenamePattern == pattern.$1,
+                                  label: Text(
+                                    formatExportFilenamePatternLabel(pattern),
+                                  ),
+                                  selected: _filenamePattern == pattern,
                                   onSelected: _busy
                                       ? null
                                       : (_) => _onMarkdownOptionChanged(() {
-                                          _filenamePattern = pattern.$1;
+                                          _filenamePattern = pattern;
                                         }),
                                 ),
                               ),
@@ -514,7 +518,7 @@ class _ExportScreenState extends State<ExportScreen> {
                       Text(
                         'Nota: o formato SRT exporta apenas as legendas temporizadas da transcrição.',
                         style: textTheme.bodySmall?.copyWith(
-                          color: DestiladorColors.warning,
+                          color: palette.warning,
                         ),
                       ),
                     ],
@@ -677,18 +681,14 @@ class _ExportScreenState extends State<ExportScreen> {
               const SizedBox(height: DestiladorTokens.space3),
               Text(
                 _error!,
-                style: textTheme.bodyMedium?.copyWith(
-                  color: DestiladorColors.danger,
-                ),
+                style: textTheme.bodyMedium?.copyWith(color: palette.danger),
               ),
             ],
             if (_saveStatus != null) ...<Widget>[
               const SizedBox(height: DestiladorTokens.space3),
               Text(
                 _saveStatus!,
-                style: textTheme.bodyMedium?.copyWith(
-                  color: DestiladorColors.action,
-                ),
+                style: textTheme.bodyMedium?.copyWith(color: palette.action),
               ),
             ],
             if (_result != null) ...<Widget>[
@@ -713,16 +713,37 @@ class _ExportScreenState extends State<ExportScreen> {
                           'Arquivo sugerido: ${_result!.suggestedFilename}',
                           style: textTheme.bodySmall,
                         ),
-                      Text(
-                        'SHA-256: ${_result!.contentHash}',
-                        style: textTheme.bodySmall,
+                      ExpansionTile(
+                        key: const Key('export_technical_details'),
+                        tilePadding: EdgeInsets.zero,
+                        childrenPadding: const EdgeInsets.only(
+                          top: DestiladorTokens.space1,
+                        ),
+                        shape: const Border(),
+                        collapsedShape: const Border(),
+                        initiallyExpanded: false,
+                        title: Text(
+                          'Detalhes técnicos',
+                          style: textTheme.bodySmall,
+                        ),
+                        children: <Widget>[
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: SelectableText(
+                              'SHA-256: ${_result!.contentHash}',
+                              style: textTheme.bodySmall?.copyWith(
+                                fontFeatures: DestiladorTokens.tabularFigures,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                       if (_result!.subtitleOrigin != null &&
                           _result!.subtitleOrigin!.isNotEmpty)
                         Text(
                           'Origem da legenda: ${_result!.subtitleOrigin}',
                           style: textTheme.bodySmall?.copyWith(
-                            color: DestiladorColors.warning,
+                            color: palette.warning,
                           ),
                         ),
                       const SizedBox(height: DestiladorTokens.space3),
@@ -730,16 +751,16 @@ class _ExportScreenState extends State<ExportScreen> {
                         width: double.infinity,
                         padding: const EdgeInsets.all(DestiladorTokens.space3),
                         decoration: BoxDecoration(
-                          color: DestiladorColors.bg,
+                          color: palette.bg,
                           borderRadius: BorderRadius.circular(
                             DestiladorTokens.radiusSm,
                           ),
-                          border: Border.all(color: DestiladorColors.border),
+                          border: Border.all(color: palette.border),
                         ),
                         child: SelectableText(
                           _previewText ?? '',
                           style: textTheme.bodySmall?.copyWith(
-                            color: DestiladorColors.text,
+                            color: palette.text,
                           ),
                         ),
                       ),

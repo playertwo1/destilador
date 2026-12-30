@@ -138,7 +138,9 @@ def _finalize_staged_upload_sync(
     media_asset_id = new_uuid()
     created_at = utc_now_iso()
     kind = "subtitle" if is_subtitle else ("document" if is_document else "media")
-    duration_ms = max(s.end_ms for s in parsed_segments) if parsed_segments else None
+    duration_ms = (
+        max(s.end_ms for s in parsed_segments) if (parsed_segments and not is_document) else None
+    )
 
     with db.write_transaction() as conn:
         dup_row = conn.execute(
@@ -564,7 +566,7 @@ def create_ingest_router(
     def get_source_transcripts(source_id: str) -> dict[str, Any]:
         with db.connect() as conn:
             source_row = conn.execute(
-                "SELECT id FROM sources WHERE id = ? AND deleted_at IS NULL",
+                "SELECT id, kind FROM sources WHERE id = ? AND deleted_at IS NULL",
                 (source_id,),
             ).fetchone()
             if source_row is None:
@@ -573,6 +575,8 @@ def create_ingest_router(
                     "Fonte não encontrada.",
                     status_code=404,
                 )
+            source_kind = str(source_row["kind"] or "").strip().lower()
+            is_timed = source_kind not in ("document", "article")
             rows = conn.execute(
                 """
                 SELECT
@@ -586,7 +590,13 @@ def create_ingest_router(
                 """,
                 (source_id,),
             ).fetchall()
-        return {"items": [dict(row) for row in rows]}
+        return {
+            "source_kind": source_kind,
+            "is_timed": is_timed,
+            "items": [
+                {**dict(row), "source_kind": source_kind, "is_timed": is_timed} for row in rows
+            ],
+        }
 
     @router.get("/v1/transcripts/{transcript_id}/segments")
     def get_transcript_segments(
