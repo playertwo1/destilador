@@ -1,7 +1,7 @@
 # Trabalho no Destilador
 Leia a especificação integral na pasta fonte e siga a ordem do ROADMAP.md. Use CLAUDE-SWARM.md para a implementação futura. Preserve anexos originais. Em conflito, registre a decisão e seu impacto antes de alterar contratos.
 
-Uma unidade revisável por linha do roadmap. Seguir §§14–16 para testes, branches, revisão e entrega. Separar fixtures públicas de dados privados. Revisão humana para autenticação, workflows, migrações, chaves e saídas externas. Não publicar ou mesclar sem autorização específica.
+Uma unidade revisável por linha do roadmap. Seguir §§14–16 para testes, branches, revisão e entrega. Separar fixtures públicas de dados privados. Revisão humana para autenticação, workflows, migrações, chaves e saídas externas. Versão (SemVer), tag e release têm aprovação automática do dono quando o bump entra por PR, o CI está verde na `main` e o `CHANGELOG.md` e o `README.md` estão atualizados; isso inclui mesclar a PR do bump e publicar o rascunho da release. Não mesclar outras mudanças sem autorização específica.
 
 Use Flutter 3.47.9 resolvido via `-FlutterBin`, `$env:FLUTTER_BIN` ou `PATH`. Não alterar nem instalar outro SDK. Se indisponível, registrar bloqueio.
 

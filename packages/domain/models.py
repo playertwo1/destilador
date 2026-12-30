@@ -1,12 +1,15 @@
 """Schemas Pydantic v2 e helpers de domínio do Destilador."""
 
+import re
 from datetime import UTC, datetime
 from typing import Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from packages.domain.errors import ErrorCode
+
+_LANG_TAG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{1,15}$")
 
 
 def new_uuid() -> str:
@@ -196,7 +199,7 @@ class SettingsOut(BaseModel):
     export_markdown_preset: str = "default"
     export_include_frontmatter: bool = False
     export_filename_pattern: str = "title_slug"
-    youtube_preferred_languages: list[str] = Field(default_factory=lambda: ["pt", "pt-BR", "en"])
+    youtube_preferred_languages: list[str] = Field(default_factory=lambda: ["pt-BR", "pt", "en"])
     updated_at: str | None = None
 
 
@@ -215,7 +218,28 @@ class SettingsPatch(BaseModel):
     export_markdown_preset: Literal["default", "obsidian", "logseq", "minimal"] | None = None
     export_include_frontmatter: bool | None = None
     export_filename_pattern: Literal["export_id", "title_slug", "date_title_slug"] | None = None
-    youtube_preferred_languages: list[str] | None = Field(default=None, max_length=20)
+    youtube_preferred_languages: list[str] | None = Field(default=None, min_length=1, max_length=20)
+
+    @field_validator("youtube_preferred_languages")
+    @classmethod
+    def _validate_youtube_preferred_languages(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for raw in value:
+            tag = raw.strip().replace("_", "-")
+            if not tag or not _LANG_TAG_RE.match(tag):
+                raise ValueError(
+                    f"Código de idioma inválido em youtube_preferred_languages: '{raw}'."
+                )
+            lowered = tag.lower()
+            if lowered not in seen:
+                seen.add(lowered)
+                cleaned.append(tag)
+        if not cleaned:
+            raise ValueError("youtube_preferred_languages deve conter ao menos um idioma válido.")
+        return cleaned
 
 
 class BackupOut(BaseModel):

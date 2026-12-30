@@ -23,7 +23,7 @@ from packages.providers.url_rss import (
     parse_rss_enclosures,
     safe_fetch_with_redirects_async,
 )
-from packages.providers.youtube_captions import extract_youtube_video_id
+from packages.providers.youtube_captions import extract_youtube_video_id, is_youtube_host
 from packages.storage.db import Database
 
 MAX_BATCH_ITEMS = 50
@@ -38,6 +38,12 @@ RssFetcherFn = Callable[[str, int], tuple[str, bytes, dict[str, str]]]
 
 def _auto_title_from_url(url: str) -> str:
     parsed = urlsplit(url)
+    if parsed.hostname and is_youtube_host(parsed.hostname):
+        try:
+            video_id = extract_youtube_video_id(url)
+            return f"YouTube {video_id}"
+        except DestiladorError:
+            pass
     leaf = Path(parsed.path).name.strip()
     if leaf:
         stem = Path(leaf).stem.replace("_", " ").replace("-", " ").strip()
@@ -225,7 +231,7 @@ def create_sources_url_router(
         external_id = payload.external_id.strip() if payload.external_id else None
         if external_id == "":
             external_id = None
-        if payload.kind == "youtube" and external_id is None:
+        if payload.kind == "youtube":
             external_id = extract_youtube_video_id(canonical_url)
 
         dup_id: str | None = None
@@ -267,13 +273,16 @@ def create_sources_url_router(
             )
 
         assert source_id is not None
-        return {
+        response_payload: dict[str, Any] = {
             "source_id": source_id,
             "canonical_url": canonical_url,
             "kind": payload.kind,
             "title": clean_title,
             "language": payload.language,
         }
+        if external_id is not None:
+            response_payload["external_id"] = external_id
+        return response_payload
 
     @router.post("/v1/sources/batch", status_code=201)
     async def post_source_url_batch(payload: SourceUrlBatchCreateRequest) -> dict[str, Any]:
@@ -405,7 +414,7 @@ def create_sources_url_router(
                 external_id = item.external_id.strip() if item.external_id else None
                 if external_id == "":
                     external_id = None
-                if item.kind == "youtube" and external_id is None:
+                if item.kind == "youtube":
                     external_id = extract_youtube_video_id(canonical_url)
                 return [
                     {

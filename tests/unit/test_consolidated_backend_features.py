@@ -16,7 +16,10 @@ from packages.domain.models import new_uuid, utc_now_iso
 from packages.providers.exporter import create_export, resolve_export_file
 from packages.providers.media_validator import preflight_check_with_canonical
 from packages.providers.subtitles import SubtitleSegment, persist_subtitle_transcript
+from packages.providers.url_rss import validate_safe_public_url
 from packages.providers.youtube_captions import (
+    ExtractedYoutubeTranscript,
+    YoutubeCaptionTrack,
     fetch_youtube_captions,
     normalize_youtube_url,
     select_caption_track,
@@ -220,12 +223,12 @@ def test_youtube_url_normalization_and_ssrf_rejection() -> None:
         "https://www.youtube.com/shorts/dQw4w9WgXcQ",
         "https://m.youtube.com/live/dQw4w9WgXcQ",
     ):
-        canonical, vid = normalize_youtube_url(raw, resolver=_PUBLIC_RESOLVER)
+        canonical, vid = normalize_youtube_url(raw)
         assert canonical == "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
         assert vid == "dQw4w9WgXcQ"
 
     with pytest.raises(DestiladorError) as exc_info:
-        normalize_youtube_url(
+        validate_safe_public_url(
             "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
             resolver=lambda host: ["127.0.0.1"],
         )
@@ -234,33 +237,41 @@ def test_youtube_url_normalization_and_ssrf_rejection() -> None:
 
 def test_youtube_caption_selection_prefers_human_and_language_order() -> None:
     tracks = [
-        {
-            "baseUrl": "https://www.youtube.com/api/timedtext?v=1&lang=pt&kind=asr",
-            "languageCode": "pt",
-            "kind": "asr",
-        },
-        {"baseUrl": "https://www.youtube.com/api/timedtext?v=1&lang=en", "languageCode": "en"},
-        {"baseUrl": "https://www.youtube.com/api/timedtext?v=1&lang=es", "languageCode": "es"},
+        YoutubeCaptionTrack(
+            base_url="https://www.youtube.com/api/timedtext?v=1&lang=pt&kind=asr",
+            language_code="pt",
+            method="auto_caption",
+        ),
+        YoutubeCaptionTrack(
+            base_url="https://www.youtube.com/api/timedtext?v=1&lang=en",
+            language_code="en",
+            method="human_caption",
+        ),
+        YoutubeCaptionTrack(
+            base_url="https://www.youtube.com/api/timedtext?v=1&lang=es",
+            language_code="es",
+            method="human_caption",
+        ),
     ]
-    chosen, method = select_caption_track(tracks, preferred_languages=["pt", "en"])
-    assert method == "human_caption"
-    assert chosen["languageCode"] == "en"
+    chosen = select_caption_track(tracks, preferred_languages=["pt", "en"])
+    assert chosen.method == "human_caption"
+    assert chosen.language_code == "en"
 
     auto_only = [
-        {
-            "baseUrl": "https://www.youtube.com/api/timedtext?v=1&lang=en&kind=asr",
-            "languageCode": "en",
-            "kind": "asr",
-        },
-        {
-            "baseUrl": "https://www.youtube.com/api/timedtext?v=1&lang=pt-BR&kind=asr",
-            "languageCode": "pt-BR",
-            "kind": "asr",
-        },
+        YoutubeCaptionTrack(
+            base_url="https://www.youtube.com/api/timedtext?v=1&lang=en&kind=asr",
+            language_code="en",
+            method="auto_caption",
+        ),
+        YoutubeCaptionTrack(
+            base_url="https://www.youtube.com/api/timedtext?v=1&lang=pt-BR&kind=asr",
+            language_code="pt-BR",
+            method="auto_caption",
+        ),
     ]
-    chosen_auto, method_auto = select_caption_track(auto_only, preferred_languages=["pt", "en"])
-    assert method_auto == "auto_caption"
-    assert chosen_auto["languageCode"] == "pt-BR"
+    chosen_auto = select_caption_track(auto_only, preferred_languages=["pt", "en"])
+    assert chosen_auto.method == "auto_caption"
+    assert chosen_auto.language_code == "pt-BR"
 
 
 def test_youtube_fetch_captions_and_captionless_error() -> None:
@@ -290,10 +301,12 @@ def test_youtube_fetch_captions_and_captionless_error() -> None:
         b"</transcript>"
     )
 
-    def _fake_fetcher(url: str, max_bytes: int) -> tuple[str, bytes, dict[str, str]]:
+    def _fake_fetcher(
+        url: str, timeout_s: float, max_bytes: int
+    ) -> tuple[int, dict[str, str], bytes]:
         if "timedtext" in url:
-            return url, xml_caption, {}
-        return url, html_page, {}
+            return 200, {"content-type": "text/xml"}, xml_caption
+        return 200, {"content-type": "text/html"}, html_page
 
     result = fetch_youtube_captions(
         "https://youtu.be/abc12345678",
@@ -318,7 +331,7 @@ def test_youtube_fetch_captions_and_captionless_error() -> None:
         fetch_youtube_captions(
             "https://youtu.be/abc12345678",
             resolver=_PUBLIC_RESOLVER,
-            fetcher=lambda u, m: (u, no_cap_html, {}),
+            fetcher=lambda u, t, m: (200, {"content-type": "text/html"}, no_cap_html),
         )
     assert exc_info.value.status_code == 422
     assert "upload_file" in exc_info.value.message
@@ -385,9 +398,7 @@ def test_youtube_api_preflight_dedup_settings_and_worker_skip_asr(
     assert r2.json()["existing_source_id"] == source_id
 
     # Worker ingere legendas e pula etapa ASR
-    from packages.providers.youtube_captions import YouTubeCaptionResult
-
-    fake_yt = YouTubeCaptionResult(
+    fake_yt = ExtractedYoutubeTranscript(
         video_id="dQw4w9WgXcQ",
         canonical_url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
         title="Palestra YouTube",
@@ -397,7 +408,7 @@ def test_youtube_api_preflight_dedup_settings_and_worker_skip_asr(
             SubtitleSegment(ordinal=0, start_ms=0, end_ms=3000, text="First caption segment."),
             SubtitleSegment(ordinal=1, start_ms=3000, end_ms=6000, text="Second caption segment."),
         ],
-        snapshot_bytes=b"Palestra YouTube\nFirst caption segment.\nSecond caption segment.\n",
+        cleaned_text="First caption segment.\nSecond caption segment.",
     )
     monkeypatch.setattr(
         "packages.providers.youtube_captions.fetch_youtube_captions",

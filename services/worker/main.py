@@ -295,26 +295,26 @@ def _build_ingesting_handler(db: Database, data_dir: Path) -> StageHandler:
                     "Fonte do YouTube sem canonical_url para ingestão.",
                     status_code=422,
                 )
-            from packages.providers.youtube_captions import fetch_youtube_captions
+            from packages.providers.youtube_captions import (
+                fetch_youtube_captions,
+                youtube_transcript_to_snapshot_bytes,
+            )
 
             settings = SettingsRepository(db).get_settings()
             raw_prefs = settings.get("youtube_preferred_languages")
-            preferred_langs = (
-                [str(item) for item in raw_prefs if isinstance(item, str) and item.strip()]
-                if isinstance(raw_prefs, list)
+            preferred_languages = (
+                [str(lang) for lang in raw_prefs if str(lang).strip()]
+                if isinstance(raw_prefs, list) and raw_prefs
                 else None
             )
-            yt_result = fetch_youtube_captions(
+            extracted = fetch_youtube_captions(
                 canonical_url,
-                preferred_languages=preferred_langs,
+                preferred_languages=preferred_languages,
                 resolver=make_cached_resolver(),
             )
-            sha256, safe_rel_path, byte_size = blob_store.put_bytes(
-                yt_result.snapshot_bytes,
-                ext=".txt",
-            )
+            snapshot_bytes = youtube_transcript_to_snapshot_bytes(extracted)
+            sha256, safe_rel_path, byte_size = blob_store.put_bytes(snapshot_bytes, ext=".txt")
             created_at = utc_now_iso()
-            duration_ms = max(s.end_ms for s in yt_result.segments) if yt_result.segments else None
             with db.connect() as conn:
                 conn.execute(
                     """
@@ -332,19 +332,15 @@ def _build_ingesting_handler(db: Database, data_dir: Path) -> StageHandler:
                         created_at,
                     ),
                 )
-                if duration_ms is not None:
-                    conn.execute(
-                        "UPDATE sources SET duration_ms = ? WHERE id = ?",
-                        (duration_ms, ctx.source_id),
-                    )
             persist_subtitle_transcript(
                 db=db,
                 source_id=ctx.source_id,
-                segments=yt_result.segments,
-                language=yt_result.language or language,
-                method=yt_result.method,
+                segments=extracted.segments,
+                language=extracted.language,
+                method=extracted.method,
                 model_name="youtube-captions",
             )
+            language = extracted.language
             has_media = True
             has_transcript = True
 

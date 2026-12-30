@@ -25,7 +25,7 @@ _DEFAULT_SETTINGS: dict[str, Any] = {
     "export_markdown_preset": "default",
     "export_include_frontmatter": False,
     "export_filename_pattern": "title_slug",
-    "youtube_preferred_languages": ["pt", "pt-BR", "en"],
+    "youtube_preferred_languages": ["pt-BR", "pt", "en"],
 }
 
 _FORBIDDEN_SECRET_KEYS = frozenset(

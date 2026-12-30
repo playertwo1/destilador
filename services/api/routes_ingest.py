@@ -363,7 +363,7 @@ def create_ingest_router(
             existing_source_id: str | None = None
             normalized_kind = item.kind.strip().lower()
 
-            if normalized_kind in ("url", "rss") or item.url is not None:
+            if normalized_kind in ("url", "rss", "article", "youtube") or item.url is not None:
                 if canonical_url is not None:
                     existing_id = existing_by_url.get(canonical_url)
                     if existing_id is not None:

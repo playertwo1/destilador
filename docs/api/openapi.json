@@ -5500,7 +5500,8 @@
                   "type": "string"
                 },
                 "type": "array",
-                "maxItems": 20
+                "maxItems": 20,
+                "minItems": 1
               },
               {
                 "type": "null"
