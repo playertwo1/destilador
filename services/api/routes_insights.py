@@ -12,7 +12,13 @@ from packages.domain.proof import derive_precision, format_ms_range, has_word_ti
 from packages.storage.db import Database, chunked
 
 RELEVANCE_WINDOW_MS = 60_000
-RELEVANCE_SECTION_BUCKET_SIZE = 10
+RELEVANCE_SEGMENT_BUCKET_SIZE = 10
+NON_TIMED_SOURCE_KINDS = frozenset({"document", "article"})
+
+
+def _is_timed_source_kind(source_kind: str | None) -> bool:
+    return (source_kind or "").strip().lower() not in NON_TIMED_SOURCE_KINDS
+
 
 _INSIGHT_SELECT_SQL = """
     SELECT
@@ -50,23 +56,27 @@ def _parse_action_json(raw_json: str | None) -> Any:
         return None
 
 
-def _build_evidence_item(row: Any) -> dict[str, Any]:
+def _build_evidence_item(row: Any, *, is_timed: bool = True) -> dict[str, Any]:
     start_ms = int(row["start_ms"])
     end_ms = int(row["end_ms"])
+    segment_ordinal = int(row["segment_ordinal"])
     precision = derive_precision(
         str(row["transcript_method"]),
         has_word_times(row["word_times_json"]),
     )
     quote = row["quote"] if row["quote"] else str(row["segment_text"]).strip()
+    formatted_range = (
+        format_ms_range(start_ms, end_ms) if is_timed else f"Trecho {segment_ordinal + 1}"
+    )
     return {
         "segment_id": row["segment_id"],
+        "segment_ordinal": segment_ordinal,
         "source_id": row["source_id"],
-        "segment_ordinal": int(row["segment_ordinal"]),
         "start_ms": start_ms,
         "end_ms": end_ms,
         "timestamp_precision": str(precision),
         "quote": quote,
-        "formatted_range": format_ms_range(start_ms, end_ms),
+        "formatted_range": formatted_range,
         "position": int(row["position"]),
     }
 
@@ -74,6 +84,8 @@ def _build_evidence_item(row: Any) -> dict[str, Any]:
 def _fetch_evidence_by_insight(
     conn: Any,
     insight_ids: list[str],
+    *,
+    is_timed: bool = True,
 ) -> dict[str, list[dict[str, Any]]]:
     evidence_by_insight: dict[str, list[dict[str, Any]]] = {ins_id: [] for ins_id in insight_ids}
     if not insight_ids:
@@ -104,7 +116,9 @@ def _fetch_evidence_by_insight(
             id_chunk,
         ).fetchall()
         for ev_row in ev_rows:
-            evidence_by_insight[ev_row["insight_id"]].append(_build_evidence_item(ev_row))
+            evidence_by_insight[ev_row["insight_id"]].append(
+                _build_evidence_item(ev_row, is_timed=is_timed)
+            )
     return evidence_by_insight
 
 
@@ -158,15 +172,12 @@ def _build_relevance_map(
         seen_windows: set[int] = set()
         for ev in item.get("evidence", []):
             start_ms = int(ev["start_ms"])
-            end_ms = int(ev["end_ms"])
+            end_ms = int(ev.get("end_ms", start_ms))
             if is_timed:
                 window_idx = start_ms // RELEVANCE_WINDOW_MS
             else:
-                ordinal = max(0, int(ev.get("segment_ordinal", 0)))
-                window_idx = ordinal // RELEVANCE_SECTION_BUCKET_SIZE
-            if window_idx in seen_windows:
-                continue
-            seen_windows.add(window_idx)
+                segment_ordinal = max(0, int(ev.get("segment_ordinal", 0)))
+                window_idx = segment_ordinal // RELEVANCE_SEGMENT_BUCKET_SIZE
             bucket = buckets.get(window_idx)
             if bucket is None:
                 if is_timed:
@@ -174,11 +185,11 @@ def _build_relevance_map(
                     window_end_ms = window_start_ms + RELEVANCE_WINDOW_MS
                     formatted_range = format_ms_range(window_start_ms, window_end_ms)
                 else:
+                    start_ord = window_idx * RELEVANCE_SEGMENT_BUCKET_SIZE
+                    end_ord = start_ord + RELEVANCE_SEGMENT_BUCKET_SIZE - 1
                     window_start_ms = start_ms
                     window_end_ms = end_ms
-                    start_section = window_idx * RELEVANCE_SECTION_BUCKET_SIZE + 1
-                    end_section = (window_idx + 1) * RELEVANCE_SECTION_BUCKET_SIZE
-                    formatted_range = f"Trechos {start_section}–{end_section}"
+                    formatted_range = f"Trechos {start_ord + 1}–{end_ord + 1}"
                 bucket = {
                     "window_index": window_idx,
                     "window_start_ms": window_start_ms,
@@ -190,10 +201,11 @@ def _build_relevance_map(
                 }
                 buckets[window_idx] = bucket
             elif not is_timed:
-                if start_ms < bucket["window_start_ms"]:
-                    bucket["window_start_ms"] = start_ms
-                if end_ms > bucket["window_end_ms"]:
-                    bucket["window_end_ms"] = end_ms
+                bucket["window_start_ms"] = min(bucket["window_start_ms"], start_ms)
+                bucket["window_end_ms"] = max(bucket["window_end_ms"], end_ms)
+            if window_idx in seen_windows:
+                continue
+            seen_windows.add(window_idx)
             bucket["insight_count"] += 1
             if relevance > bucket["max_relevance"]:
                 bucket["max_relevance"] = relevance
@@ -236,6 +248,9 @@ def create_insights_router(db: Database, auth_dep: Any) -> APIRouter:
                 """,
                 (source_id,),
             ).fetchone()
+            source_kind = str(source_row["kind"] or "").strip().lower()
+            latest_method = str(latest_tr["method"] or "").strip().lower() if latest_tr else ""
+            is_timed = _is_timed_source_kind(source_kind) and latest_method != "document_extract"
 
             clauses = ["r.source_id = ?"]
             params: list[Any] = [source_id]
@@ -267,13 +282,12 @@ def create_insights_router(db: Database, auth_dep: Any) -> APIRouter:
             ).fetchall()
 
             insight_ids = [row["id"] for row in insight_rows]
-            evidence_by_insight = _fetch_evidence_by_insight(conn, insight_ids)
+            evidence_by_insight = _fetch_evidence_by_insight(
+                conn,
+                insight_ids,
+                is_timed=is_timed,
+            )
 
-        source_kind = str(source_row["kind"] or "").strip().lower()
-        latest_method = str(latest_tr["method"] or "").strip().lower() if latest_tr else ""
-        is_timed = (
-            source_kind not in ("document", "article") and latest_method != "document_extract"
-        )
         items = [
             _build_insight_item(row, evidence_by_insight.get(row["id"], [])) for row in insight_rows
         ]
@@ -289,9 +303,13 @@ def create_insights_router(db: Database, auth_dep: Any) -> APIRouter:
     @router.get("/v1/insights/{insight_id}")
     def get_insight_detail(insight_id: str) -> dict[str, Any]:
         with db.connect() as conn:
+            detail_select_sql = _INSIGHT_SELECT_SQL.replace(
+                "l.title AS lens_title",
+                "l.title AS lens_title, s.kind AS source_kind",
+            )
             row = conn.execute(
                 f"""
-                {_INSIGHT_SELECT_SQL}
+                {detail_select_sql}
                 JOIN sources s ON s.id = r.source_id
                 WHERE i.id = ? AND s.deleted_at IS NULL
                 """,
@@ -304,7 +322,11 @@ def create_insights_router(db: Database, auth_dep: Any) -> APIRouter:
                     status_code=404,
                 )
 
-            evidence_by_insight = _fetch_evidence_by_insight(conn, [insight_id])
+            evidence_by_insight = _fetch_evidence_by_insight(
+                conn,
+                [insight_id],
+                is_timed=_is_timed_source_kind(str(row["source_kind"] or "")),
+            )
 
             note_rows = conn.execute(
                 """

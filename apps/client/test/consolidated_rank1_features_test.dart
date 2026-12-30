@@ -307,7 +307,7 @@ class _Rank1FakeReadingApi implements DestiladorReadingApi {
     SegmentItem(
       id: 'seg-1',
       transcriptId: 'tr-1',
-      ordinal: 1,
+      ordinal: 0,
       startMs: 0,
       endMs: 0,
       text: 'Primeiro parágrafo do documento.',
@@ -315,7 +315,7 @@ class _Rank1FakeReadingApi implements DestiladorReadingApi {
     SegmentItem(
       id: 'seg-2',
       transcriptId: 'tr-1',
-      ordinal: 2,
+      ordinal: 1,
       startMs: 0,
       endMs: 0,
       text: 'Segundo parágrafo do documento.',

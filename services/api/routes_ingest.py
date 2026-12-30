@@ -577,6 +577,7 @@ def create_ingest_router(
                     "Fonte não encontrada.",
                     status_code=404,
                 )
+            source_kind = str(source_row["kind"] or "").strip().lower()
             rows = conn.execute(
                 """
                 SELECT
@@ -590,7 +591,6 @@ def create_ingest_router(
                 """,
                 (source_id,),
             ).fetchall()
-        source_kind = str(source_row["kind"] or "").strip().lower()
         non_timed_kind = source_kind in ("document", "article")
         items: list[dict[str, Any]] = []
         for row in rows:

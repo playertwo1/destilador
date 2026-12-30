@@ -164,6 +164,12 @@ String formatExportFilenamePatternLabel(String pattern) {
   }
 }
 
+/// Rótulo de localização por ordinal para fontes textuais sem linha do tempo.
+String formatSegmentOrdinalLabel(int ordinal) {
+  final safeOrdinal = ordinal < 0 ? 0 : ordinal;
+  return 'Trecho ${safeOrdinal + 1}';
+}
+
 bool isRemoteProviderProfile(String profile) {
   switch (profile.trim().toLowerCase()) {
     case 'remote_openai':

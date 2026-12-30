@@ -114,6 +114,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
   String? _error;
   TranscriptInfo? _activeTranscript;
   List<SegmentItem> _segments = const <SegmentItem>[];
+  final Map<String, int> _segmentOrdinalById = <String, int>{};
   List<HighlightItem> _highlights = const <HighlightItem>[];
   final Set<String> _busySegmentIds = <String>{};
   String? _highlightsLoadError;
@@ -136,27 +137,41 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
   int _scrollEpoch = 0;
 
   bool get _isTimed {
-    final explicit = _activeTranscript?.isTimed;
-    if (explicit != null) return explicit;
-    return isTimedSourceKind(
-      widget.sourceKind ?? _activeTranscript?.sourceKind,
-      transcriptMethod: _activeTranscript?.method,
-    );
-  }
-
-  String _segmentLocationLabel(SegmentItem segment, [int? knownIndex]) {
-    if (_isTimed) return segment.formattedRange;
-    final idx = knownIndex ?? _segments.indexWhere((s) => s.id == segment.id);
-    return 'Trecho ${(idx >= 0 ? idx : 0) + 1}';
-  }
-
-  String _highlightLocationLabel(HighlightItem highlight) {
-    if (_isTimed) return highlight.formattedRange;
-    final idx = _segments.indexWhere((s) => s.id == highlight.segmentId);
-    if (idx >= 0) {
-      return 'Trecho ${idx + 1}';
+    final active = _activeTranscript;
+    if (active?.isTimed != null) return active!.isTimed!;
+    if (active != null &&
+        active.method.trim().toLowerCase() == 'document_extract') {
+      return false;
     }
-    return 'Destaque';
+    if (active?.sourceKind != null && active!.sourceKind!.trim().isNotEmpty) {
+      return isTimedSourceKind(active.sourceKind);
+    }
+    if (widget.sourceKind != null && widget.sourceKind!.trim().isNotEmpty) {
+      return isTimedSourceKind(widget.sourceKind);
+    }
+    return true;
+  }
+
+  String _segmentLocationLabel(SegmentItem segment) {
+    if (_isTimed) return segment.formattedRange;
+    return formatSegmentOrdinalLabel(segment.ordinal);
+  }
+
+  String _highlightLocationLabel(HighlightItem hl) {
+    if (_isTimed) return hl.formattedRange;
+    final ordinal = _segmentOrdinalById[hl.segmentId];
+    if (ordinal != null) {
+      return formatSegmentOrdinalLabel(ordinal);
+    }
+    for (final seg in _segments) {
+      if (seg.id == hl.segmentId) {
+        return formatSegmentOrdinalLabel(seg.ordinal);
+      }
+    }
+    if (hl.formattedRange.startsWith('Trecho')) {
+      return hl.formattedRange;
+    }
+    return 'Trecho';
   }
 
   @override
@@ -178,7 +193,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
     }
     _loadTranscript();
     _loadHighlights();
-    if (isTimedSourceKind(widget.sourceKind)) {
+    if (_isTimed) {
       _probeLocalMedia();
     }
   }
@@ -375,6 +390,12 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
       setState(() {
         _activeTranscript = transcript;
         _segments = segments;
+        for (final seg in segments) {
+          _segmentOrdinalById[seg.id] = seg.ordinal;
+        }
+        if (!_isTimed) {
+          _mediaAvailable = false;
+        }
         _loading = false;
         _anchorIndex = _findHighlightedIndex();
         _scrollEpoch += 1;
@@ -471,12 +492,18 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
     }
     match ??= _findSegmentForMs(clampedMs, fallbackNearest: fallbackNearest);
 
-    final message = match != null
-        ? 'Tempo ${formatDurationMs(clampedMs)} localizado em ${match.formattedRange}.'
-        : 'Nenhum segmento carregado cobre ${formatDurationMs(clampedMs)}.';
+    final message = _isTimed
+        ? (match != null
+              ? 'Tempo ${formatDurationMs(clampedMs)} localizado em ${match.formattedRange}.'
+              : 'Nenhum segmento carregado cobre ${formatDurationMs(clampedMs)}.')
+        : (match != null
+              ? '${formatSegmentOrdinalLabel(match.ordinal)} localizado.'
+              : 'Nenhum trecho correspondente carregado.');
 
     setState(() {
-      _seekController.text = formatDurationMs(clampedMs);
+      if (_isTimed) {
+        _seekController.text = formatDurationMs(clampedMs);
+      }
       _activeHighlightSegmentId = match?.id ?? explicitSegmentId;
       _activeStartMs = clampedMs;
       _activeEndMs = match?.endMs ?? clampedMs;
@@ -487,7 +514,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
     });
     _showSnackBar(message);
 
-    if (_mediaAvailable && _hasStartedMedia) {
+    if (_isTimed && _mediaAvailable && _hasStartedMedia) {
       try {
         await _mediaPlayer.seek(Duration(milliseconds: clampedMs));
       } catch (_) {}
@@ -801,7 +828,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
       context: context,
       builder: (_) => _HighlightNoteDialog(
         segment: segment,
-        locationLabel: _segmentLocationLabel(segment, segmentIndex),
+        locationLabel: _segmentLocationLabel(segment),
         initialNote: existingHighlight?.note,
         isEditing: existingHighlight != null,
       ),
@@ -1074,12 +1101,13 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
     DestiladorThemeColors palette,
     String precision,
   ) {
+    final isTimed = _isTimed;
     final originText =
         (widget.canonicalUrl != null && widget.canonicalUrl!.trim().isNotEmpty)
         ? widget.canonicalUrl!.trim()
-        : (_isTimed
+        : (isTimed
               ? 'Fonte local (use o tempo abaixo para localizar na mídia original)'
-              : 'Documento local extraído para leitura');
+              : 'Documento local importado');
     final effectiveKind =
         widget.sourceKind ?? _activeTranscript?.sourceKind ?? 'document';
 
@@ -1102,7 +1130,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
                   runSpacing: DestiladorTokens.space2,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: <Widget>[
-                    if (!_isTimed)
+                    if (!isTimed)
                       Container(
                         key: const Key('transcript-source-kind-badge'),
                         padding: const EdgeInsets.symmetric(
@@ -1122,7 +1150,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
                           ),
                         ),
                       ),
-                    if (_isTimed && _mediaAvailable)
+                    if (isTimed && _mediaAvailable)
                       FilledButton.icon(
                         key: const Key('transcript-media-play-toggle'),
                         onPressed: _downloadingMedia
@@ -1147,7 +1175,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
                               : (_isPlaying ? 'Pausar' : 'Reproduzir'),
                         ),
                       ),
-                    if (_isTimed) ...<Widget>[
+                    if (isTimed) ...<Widget>[
                       OutlinedButton.icon(
                         key: const Key('transcript-skip-back-15s'),
                         onPressed: () => _skipByMs(-_kSkipStepMs),
@@ -1193,6 +1221,13 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
                         _detailsExpanded ? 'Ocultar detalhes' : 'Detalhes',
                       ),
                     ),
+                    if (!isTimed && _activeTranscript != null)
+                      Text(
+                        '${_segments.length} ${_segments.length == 1 ? "trecho" : "trechos"} · ${formatTranscriptMethodLabel(_activeTranscript!.method)}',
+                        style: textTheme.bodySmall?.copyWith(
+                          color: palette.textSecondary,
+                        ),
+                      ),
                   ],
                 ),
                 if (_detailsExpanded) ...<Widget>[
@@ -1209,27 +1244,28 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: <Widget>[
                           Text(
-                            _isTimed
+                            isTimed
                                 ? 'Origem e tempo manual'
                                 : 'Origem do texto',
                             style: textTheme.titleMedium,
                           ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 4,
-                            ),
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(color: palette.action),
-                            ),
-                            child: Text(
-                              precision,
-                              style: textTheme.labelMedium?.copyWith(
-                                color: palette.action,
+                          if (isTimed)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: palette.action),
+                              ),
+                              child: Text(
+                                precision,
+                                style: textTheme.labelMedium?.copyWith(
+                                  color: palette.action,
+                                ),
                               ),
                             ),
-                          ),
                         ],
                       ),
                       const SizedBox(height: DestiladorTokens.space1),
@@ -1245,7 +1281,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
                           ),
                         ),
                       ],
-                      if (_isTimed) ...<Widget>[
+                      if (isTimed) ...<Widget>[
                         const SizedBox(height: DestiladorTokens.space3),
                         TextField(
                           key: const Key('transcript-manual-seek-field'),
@@ -1412,7 +1448,10 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
         child: Column(
           children: <Widget>[
             Text(
-              _error ?? 'Erro ao carregar transcrição.',
+              _error ??
+                  (_isTimed
+                      ? 'Erro ao carregar transcrição.'
+                      : 'Erro ao carregar texto.'),
               style: textTheme.bodyMedium?.copyWith(color: palette.danger),
             ),
             const SizedBox(height: DestiladorTokens.space3),
@@ -1438,7 +1477,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
     final savedHighlight = _highlightForSegment(segment.id);
     final isSaved = savedHighlight != null;
     final isBusy = _busySegmentIds.contains(segment.id);
-    final locationLabel = _segmentLocationLabel(segment, segmentIndex);
+    final locationLabel = _segmentLocationLabel(segment);
 
     final Color bgColor;
     final Color borderColor;
@@ -1460,8 +1499,9 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
     return Semantics(
       key: anchorKey,
       selected: highlighted || isSaved,
-      label:
-          '${highlighted ? "Segmento ativo. " : ""}${isSaved ? "Destaque salvo. " : ""}${_isTimed ? "Intervalo" : "Seção"} $locationLabel: ${segment.text}',
+      label: _isTimed
+          ? '${highlighted ? "Segmento ativo. " : ""}${isSaved ? "Destaque salvo. " : ""}Intervalo $locationLabel: ${segment.text}'
+          : '${highlighted ? "Trecho ativo. " : ""}${isSaved ? "Destaque salvo. " : ""}$locationLabel: ${segment.text}',
       child: Container(
         key: ValueKey<String>('segment-${segment.id}'),
         padding: const EdgeInsets.all(DestiladorTokens.space3),

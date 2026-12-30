@@ -29,6 +29,16 @@ bool _asBool(Object? value, {bool fallback = false}) {
   return fallback;
 }
 
+bool? _asNullableBool(Object? value) {
+  if (value is bool) return value;
+  if (value is String) {
+    final lower = value.toLowerCase();
+    if (lower == 'true' || lower == '1') return true;
+    if (lower == 'false' || lower == '0') return false;
+  }
+  return null;
+}
+
 List<String> _asStringList(Object? value) {
   if (value is List) {
     return value.map((e) => e.toString()).toList(growable: false);
@@ -235,13 +245,12 @@ class SourceInsightsResponse {
               .toList(growable: false)
         : parsedBuckets;
 
-    final rawIsTimed = json['is_timed'] ?? json['isTimed'];
     return SourceInsightsResponse(
       sourceId: (json['source_id'] ?? json['sourceId'] ?? '').toString(),
       items: items,
       relevanceMap: relevanceMap,
       sourceKind: (json['source_kind'] ?? json['sourceKind'])?.toString(),
-      isTimed: rawIsTimed == null ? null : _asBool(rawIsTimed, fallback: true),
+      isTimed: _asNullableBool(json['is_timed'] ?? json['isTimed']),
     );
   }
 }
@@ -269,7 +278,6 @@ class TranscriptInfo {
   final bool? isTimed;
 
   factory TranscriptInfo.fromJson(Map<String, dynamic> json) {
-    final rawIsTimed = json['is_timed'] ?? json['isTimed'];
     return TranscriptInfo(
       id: (json['id'] ?? '').toString(),
       sourceId: (json['source_id'] ?? json['sourceId'] ?? '').toString(),
@@ -278,7 +286,7 @@ class TranscriptInfo {
       durationMs: _asInt(json['duration_ms'] ?? json['durationMs']),
       modelName: (json['model_name'] ?? json['modelName'])?.toString(),
       sourceKind: (json['source_kind'] ?? json['sourceKind'])?.toString(),
-      isTimed: rawIsTimed == null ? null : _asBool(rawIsTimed, fallback: true),
+      isTimed: _asNullableBool(json['is_timed'] ?? json['isTimed']),
     );
   }
 }
