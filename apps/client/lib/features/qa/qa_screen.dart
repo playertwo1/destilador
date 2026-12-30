@@ -19,6 +19,13 @@ class _QaTurn {
   final QaResponse response;
 }
 
+class _NoteTargetSource {
+  const _NoteTargetSource({required this.id, required this.title});
+
+  final String id;
+  final String title;
+}
+
 /// Tela 08 — Consulta Citada (`design.md` e §6).
 class QaScreen extends StatefulWidget {
   const QaScreen({
@@ -55,7 +62,12 @@ class _QaScreenState extends State<QaScreen> {
   Set<String> _selectedSourceIds = <String>{};
   String? _selectedCollectionId;
   Set<String> _selectedTagIds = <String>{};
+  static const int _maxNoteLength = 10000;
+
   final List<_QaTurn> _history = <_QaTurn>[];
+  final Set<String> _savingNoteTurns = <String>{};
+  final Set<String> _savedNoteTurns = <String>{};
+  bool _pickingNoteSource = false;
 
   List<QaSessionSummary> _sessions = const <QaSessionSummary>[];
   String? _sessionId;
@@ -265,6 +277,8 @@ class _QaScreenState extends State<QaScreen> {
         _history
           ..clear()
           ..addAll(hydrated);
+        _savingNoteTurns.clear();
+        _savedNoteTurns.clear();
         _applyRestoredScope(detail.scope);
         _loadingSessions = false;
       });
@@ -291,6 +305,8 @@ class _QaScreenState extends State<QaScreen> {
       _sessionId = null;
       _sessionTitle = null;
       _history.clear();
+      _savingNoteTurns.clear();
+      _savedNoteTurns.clear();
       _error = null;
       _pendingQuestion = null;
     });
@@ -329,6 +345,8 @@ class _QaScreenState extends State<QaScreen> {
           _sessionId = null;
           _sessionTitle = null;
           _history.clear();
+          _savingNoteTurns.clear();
+          _savedNoteTurns.clear();
           _loadingSessions = false;
         });
         unawaited(widget.stateStore?.saveQaSessionId(null));
@@ -769,6 +787,184 @@ class _QaScreenState extends State<QaScreen> {
     );
   }
 
+  String _turnKey(_QaTurn turn, int index) {
+    final messageId = turn.response.messageId.trim();
+    if (messageId.isNotEmpty) return messageId;
+    return 'turn_$index';
+  }
+
+  String _sourceTitleById(String sourceId) {
+    for (final source in _sources) {
+      if (source.id == sourceId && source.title.trim().isNotEmpty) {
+        return source.title.trim();
+      }
+    }
+    return sourceId;
+  }
+
+  String _buildNoteText(_QaTurn turn) {
+    final copyText = _buildCopyText(turn.response).trim();
+    final question = turn.question.trim();
+    final combined = question.isEmpty
+        ? copyText
+        : copyText.isEmpty
+        ? 'Pergunta: $question'
+        : 'Pergunta: $question\n\n$copyText';
+    if (combined.length <= _maxNoteLength) {
+      return combined;
+    }
+    const ellipsis = '…';
+    var cut = _maxNoteLength - ellipsis.length;
+    if (cut > 0) {
+      final lastUnit = combined.codeUnitAt(cut - 1);
+      if (lastUnit >= 0xD800 && lastUnit <= 0xDBFF) {
+        cut--;
+      }
+    }
+    final prefix = combined.substring(0, cut).trimRight();
+    return '$prefix$ellipsis';
+  }
+
+  List<_NoteTargetSource> _collectCitedSources(QaResponse response) {
+    final seen = <String, _NoteTargetSource>{};
+    for (final ref in response.references) {
+      final id = ref.sourceId.trim();
+      if (id.isEmpty || seen.containsKey(id)) continue;
+      final title = ref.sourceTitle.trim().isNotEmpty
+          ? ref.sourceTitle.trim()
+          : _sourceTitleById(id);
+      seen[id] = _NoteTargetSource(id: id, title: title);
+    }
+    return seen.values.toList(growable: false);
+  }
+
+  List<_NoteTargetSource> _collectFallbackSources() {
+    if (_selectedSourceIds.isNotEmpty) {
+      return _selectedSourceIds
+          .map((id) => _NoteTargetSource(id: id, title: _sourceTitleById(id)))
+          .toList(growable: false);
+    }
+    return _sources
+        .map(
+          (source) => _NoteTargetSource(
+            id: source.id,
+            title: source.title.trim().isNotEmpty
+                ? source.title.trim()
+                : source.id,
+          ),
+        )
+        .toList(growable: false);
+  }
+
+  Future<_NoteTargetSource?> _openNoteSourcePicker(
+    List<_NoteTargetSource> targets,
+  ) async {
+    return showDialog<_NoteTargetSource>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        key: const Key('qa_save_note_source_picker_dialog'),
+        title: const Text('Salvar nota em qual fonte?'),
+        content: SizedBox(
+          width: 380,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: targets
+                  .map((target) {
+                    return ListTile(
+                      key: Key('qa_save_note_source_item_${target.id}'),
+                      leading: const Icon(Icons.description_outlined, size: 18),
+                      title: Text(
+                        target.title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      onTap: () => Navigator.of(dialogContext).pop(target),
+                    );
+                  })
+                  .toList(growable: false),
+            ),
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Cancelar'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _saveAnswerAsNote(_QaTurn turn, int index) async {
+    final turnKey = _turnKey(turn, index);
+    if (_savingNoteTurns.contains(turnKey) || _pickingNoteSource) return;
+
+    final noteText = _buildNoteText(turn);
+    if (noteText.isEmpty) return;
+
+    final citedSources = _collectCitedSources(turn.response);
+    _NoteTargetSource? target;
+
+    if (citedSources.length == 1) {
+      target = citedSources.first;
+    } else {
+      final candidates = citedSources.isNotEmpty
+          ? citedSources
+          : _collectFallbackSources();
+      if (candidates.isEmpty) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Nenhuma fonte disponível para salvar a nota.'),
+          ),
+        );
+        return;
+      }
+      _pickingNoteSource = true;
+      try {
+        target = await _openNoteSourcePicker(candidates);
+      } finally {
+        _pickingNoteSource = false;
+      }
+      if (target == null || !mounted) return;
+    }
+
+    if (_savingNoteTurns.contains(turnKey)) return;
+    final activeSessionId = _sessionId;
+
+    setState(() {
+      _savingNoteTurns.add(turnKey);
+      _error = null;
+    });
+
+    try {
+      await widget.readingApi.createNote(target.id, note: noteText);
+      if (!mounted) return;
+      setState(() {
+        _savingNoteTurns.remove(turnKey);
+        if (_sessionId == activeSessionId) {
+          _savedNoteTurns.add(turnKey);
+        }
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Nota salva em "${target.title}".')),
+      );
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _savingNoteTurns.remove(turnKey);
+        _error = e.message;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _savingNoteTurns.remove(turnKey);
+        _error = 'Não foi possível salvar a nota: $e';
+      });
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
@@ -1003,6 +1199,13 @@ class _QaScreenState extends State<QaScreen> {
                             response: turn.response,
                             formatRange: _formatReferenceRange,
                             onCopy: () => _copyWithCitations(turn.response),
+                            onSaveNote: () => _saveAnswerAsNote(turn, index),
+                            isSavingNote: _savingNoteTurns.contains(
+                              _turnKey(turn, index),
+                            ),
+                            isSavedAsNote: _savedNoteTurns.contains(
+                              _turnKey(turn, index),
+                            ),
                             onOpenReference: widget.onOpenReference,
                           ),
                       ],
@@ -1175,12 +1378,18 @@ class _AnsweredCard extends StatelessWidget {
     required this.response,
     required this.formatRange,
     required this.onCopy,
+    required this.onSaveNote,
     required this.onOpenReference,
+    this.isSavingNote = false,
+    this.isSavedAsNote = false,
   });
 
   final QaResponse response;
   final String Function(QaReference ref) formatRange;
   final VoidCallback onCopy;
+  final VoidCallback onSaveNote;
+  final bool isSavingNote;
+  final bool isSavedAsNote;
   final void Function(
     String sourceId,
     String sourceTitle,
@@ -1260,11 +1469,40 @@ class _AnsweredCard extends StatelessWidget {
             }),
           ],
           const SizedBox(height: DestiladorTokens.space2),
-          OutlinedButton.icon(
-            key: const Key('qa_copy_citations_button'),
-            onPressed: onCopy,
-            icon: const Icon(Icons.copy),
-            label: const Text('Copiar com citações'),
+          Wrap(
+            spacing: DestiladorTokens.space2,
+            runSpacing: DestiladorTokens.space2,
+            children: [
+              OutlinedButton.icon(
+                key: const Key('qa_copy_citations_button'),
+                onPressed: onCopy,
+                icon: const Icon(Icons.copy),
+                label: const Text('Copiar com citações'),
+              ),
+              OutlinedButton.icon(
+                key: const Key('qa_save_note_button'),
+                onPressed: isSavingNote ? null : onSaveNote,
+                icon: isSavingNote
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : Icon(
+                        isSavedAsNote
+                            ? Icons.bookmark_added_outlined
+                            : Icons.note_add_outlined,
+                        color: isSavedAsNote ? DestiladorColors.action : null,
+                      ),
+                label: Text(
+                  isSavingNote
+                      ? 'Salvando…'
+                      : isSavedAsNote
+                      ? 'Salvo como nota'
+                      : 'Salvar como nota',
+                ),
+              ),
+            ],
           ),
         ],
       ),
