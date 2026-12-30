@@ -11,7 +11,10 @@ Uma pessoa assiste a uma palestra de duas horas. Dias depois lembra da técnica,
 3. [Design e estudos modernos](design.md) · [Validação e piloto](VALIDACAO.md)
 4. [Regras de trabalho](AGENTS.md) · [Prompt para Claude Code](CLAUDE-SWARM.md)
 
-A pasta fonte preserva os anexos descompactados. O restante é planejamento derivado. Nenhum executável, teste de produto ou instalação disponível. Os comandos da seção 15 são uma interface futura. Conteúdo público não define licença de redistribuição.
+A pasta fonte preserva os anexos descompactados. Conteúdo público não define licença de redistribuição.
+
+## Pré-lançamento atual: 0.1.0-alpha.3
+Pacotes Windows x64 e Android ficam nas [releases](https://github.com/playertwo1/destilador/releases) quando publicados. Esta versão permite salvar respostas citadas como nota, ler documentos e artigos como texto (sem marcas de tempo) e mantém o tema escolhido entre execuções. Detalhes no [CHANGELOG](CHANGELOG.md).
 
 ## Referências por tela
 
