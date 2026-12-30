@@ -61,7 +61,6 @@ class _ImportScreenState extends State<ImportScreen> {
   final TextEditingController _titleController = TextEditingController();
   final TextEditingController _filePathController = TextEditingController();
   final TextEditingController _urlController = TextEditingController();
-  final TextEditingController _sizeBytesController = TextEditingController();
   final TextEditingController _maxEpisodesController = TextEditingController(
     text: '10',
   );
@@ -112,7 +111,6 @@ class _ImportScreenState extends State<ImportScreen> {
     _titleController.dispose();
     _filePathController.dispose();
     _urlController.dispose();
-    _sizeBytesController.dispose();
     _maxEpisodesController.dispose();
     super.dispose();
   }
@@ -133,11 +131,6 @@ class _ImportScreenState extends State<ImportScreen> {
       setState(() {
         _pickedFiles = combined;
         _filePathController.text = syncedPaths;
-        if (combined.length == 1 && combined.first.sizeBytes != null) {
-          _sizeBytesController.text = combined.first.sizeBytes.toString();
-        } else {
-          _sizeBytesController.clear();
-        }
         _preflight = null;
         _batchPreflight = null;
         _batchResult = null;
@@ -159,11 +152,6 @@ class _ImportScreenState extends State<ImportScreen> {
       _filePathController.text = updated
           .map((f) => f.hasLocalPath ? f.path! : f.name)
           .join('\n');
-      if (updated.length == 1 && updated.first.sizeBytes != null) {
-        _sizeBytesController.text = updated.first.sizeBytes.toString();
-      } else {
-        _sizeBytesController.clear();
-      }
       _preflight = null;
       _batchPreflight = null;
       _batchResult = null;
@@ -394,7 +382,7 @@ class _ImportScreenState extends State<ImportScreen> {
 
       final sizeBytes = _pickedFiles.length == 1
           ? _pickedFiles.first.sizeBytes
-          : int.tryParse(_sizeBytesController.text.trim());
+          : null;
       final result = await widget.apiClient.preflight(
         kind: _inferKind(),
         filename: _mode == ImportInputMode.file
@@ -552,7 +540,7 @@ class _ImportScreenState extends State<ImportScreen> {
         _errorMessage = _translatePermissionText(e.message);
         if (e.statusCode == 422 && _mode == ImportInputMode.url) {
           _rejectedAlternatives = const <String>[
-            'Use o modo Arquivo para enviar mídia ou documento local autorizado.',
+            'Use o modo Arquivo para enviar um arquivo local autorizado.',
             'Ou importe uma legenda SRT/VTT UTF-8.',
           ];
         }
@@ -629,8 +617,7 @@ class _ImportScreenState extends State<ImportScreen> {
               ),
               const SizedBox(height: DestiladorTokens.space2),
               Text(
-                'Envie arquivos locais (áudio, vídeo, legenda ou PDF, EPUB, DOCX, MD, TXT) '
-                'ou links da web (artigos, YouTube e feeds RSS, até 50) e confirme o direito de uso.',
+                'Envie arquivos ou links (1 por linha, até 50) e confirme o direito de uso.',
                 style: textTheme.bodyMedium?.copyWith(
                   color: palette.textSecondary,
                 ),
@@ -644,12 +631,26 @@ class _ImportScreenState extends State<ImportScreen> {
                 children: [
                   ChoiceChip(
                     key: const Key('import_mode_file'),
+                    avatar: Icon(
+                      Icons.description_outlined,
+                      size: 18,
+                      color: _mode == ImportInputMode.file
+                          ? palette.action
+                          : palette.textSecondary,
+                    ),
                     label: const Text('Arquivo'),
                     selected: _mode == ImportInputMode.file,
                     onSelected: (_) => _switchMode(ImportInputMode.file),
                   ),
                   ChoiceChip(
                     key: const Key('import_mode_url'),
+                    avatar: Icon(
+                      Icons.link,
+                      size: 18,
+                      color: _mode == ImportInputMode.url
+                          ? palette.action
+                          : palette.textSecondary,
+                    ),
                     label: const Text('Link da web'),
                     selected: _mode == ImportInputMode.url,
                     onSelected: (_) => _switchMode(ImportInputMode.url),
@@ -690,6 +691,11 @@ class _ImportScreenState extends State<ImportScreen> {
               const SizedBox(height: DestiladorTokens.space3),
 
               if (_mode == ImportInputMode.file) ...[
+                Text(
+                  'Arquivo de áudio, vídeo, legenda ou documento (PDF, EPUB, DOCX, MD, TXT)',
+                  style: textTheme.labelLarge,
+                ),
+                const SizedBox(height: DestiladorTokens.space2),
                 if (_pickedFiles.isNotEmpty) ...[
                   Wrap(
                     key: const Key('import_picked_files_list'),
@@ -724,8 +730,7 @@ class _ImportScreenState extends State<ImportScreen> {
                     _batchResult = null;
                   }),
                   decoration: InputDecoration(
-                    labelText: 'Arquivo(s): áudio, vídeo, legenda ou documento (PDF, EPUB, DOCX, MD, TXT)',
-                    hintText: r'C:\documentos\guia.pdf ou C:\midia\aula-01.srt',
+                    hintText: r'Ex.: relatorio.pdf, aula.mp3 ou legenda.srt',
                     suffixIcon: IconButton(
                       key: const Key('import_pick_files_button'),
                       tooltip: 'Selecionar arquivos',
@@ -735,6 +740,11 @@ class _ImportScreenState extends State<ImportScreen> {
                   ),
                 ),
               ] else ...[
+                Text(
+                  'Link de artigo da web, áudio, vídeo ou feed RSS',
+                  style: textTheme.labelLarge,
+                ),
+                const SizedBox(height: DestiladorTokens.space2),
                 TextField(
                   key: const Key('import_url_field'),
                   controller: _urlController,
@@ -748,8 +758,7 @@ class _ImportScreenState extends State<ImportScreen> {
                     _rejectedAlternatives = const <String>[];
                   }),
                   decoration: const InputDecoration(
-                    labelText: 'Link(s) da web: artigo, YouTube, áudio ou feed RSS — um por linha',
-                    hintText: 'https://exemplo.com/artigo ou https://www.youtube.com/watch?v=...',
+                    hintText: 'https://exemplo.com/artigo, https://www.youtube.com/watch?v=... ou .../feed.xml',
                   ),
                 ),
                 if (_hasRssEntry) ...[
@@ -766,48 +775,72 @@ class _ImportScreenState extends State<ImportScreen> {
                 ],
               ],
 
-              if (!_isMultiEntry) ...[
-                const SizedBox(height: DestiladorTokens.space3),
-                TextField(
-                  key: const Key('import_title_field'),
-                  controller: _titleController,
-                  decoration: const InputDecoration(
-                    labelText: 'Título (opcional)',
-                    hintText: 'Se vazio, usa o nome do arquivo ou domínio',
-                  ),
-                ),
-              ],
               const SizedBox(height: DestiladorTokens.space3),
-
-              DropdownButtonFormField<String>(
-                key: const Key('import_language_field'),
-                initialValue: _language,
-                isExpanded: true,
-                decoration: const InputDecoration(
-                  labelText: 'Idioma principal',
-                ),
-                items: const [
-                  DropdownMenuItem(
-                    value: 'pt-BR',
-                    child: Text(
-                      'Português (pt-BR)',
-                      overflow: TextOverflow.ellipsis,
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final languageField = DropdownButtonFormField<String>(
+                    key: const Key('import_language_field'),
+                    initialValue: _language,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Idioma principal',
                     ),
-                  ),
-                  DropdownMenuItem(
-                    value: 'en',
-                    child: Text('Inglês (en)', overflow: TextOverflow.ellipsis),
-                  ),
-                  DropdownMenuItem(
-                    value: 'es',
-                    child: Text(
-                      'Espanhol (es)',
-                      overflow: TextOverflow.ellipsis,
+                    items: const [
+                      DropdownMenuItem(
+                        value: 'pt-BR',
+                        child: Text(
+                          'Português (pt-BR)',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      DropdownMenuItem(
+                        value: 'en',
+                        child: Text(
+                          'Inglês (en)',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      DropdownMenuItem(
+                        value: 'es',
+                        child: Text(
+                          'Espanhol (es)',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                    onChanged: (val) {
+                      if (val != null) setState(() => _language = val);
+                    },
+                  );
+                  if (_isMultiEntry) {
+                    return languageField;
+                  }
+                  final titleField = TextField(
+                    key: const Key('import_title_field'),
+                    controller: _titleController,
+                    decoration: const InputDecoration(
+                      labelText: 'Título (opcional)',
+                      hintText: 'Se vazio, usa o nome do arquivo ou domínio',
                     ),
-                  ),
-                ],
-                onChanged: (val) {
-                  if (val != null) setState(() => _language = val);
+                  );
+                  if (constraints.maxWidth >= 520) {
+                    return Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(child: titleField),
+                        const SizedBox(width: DestiladorTokens.space3),
+                        Expanded(child: languageField),
+                      ],
+                    );
+                  }
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      titleField,
+                      const SizedBox(height: DestiladorTokens.space3),
+                      languageField,
+                    ],
+                  );
                 },
               ),
               const SizedBox(height: DestiladorTokens.space4),
@@ -993,7 +1026,7 @@ class _PreflightCard extends StatelessWidget {
               Expanded(
                 child: Text(
                   result.supported
-                      ? 'Verificação aprovada'
+                      ? 'Verificação concluída'
                       : 'Entrada não suportada automaticamente',
                   style: textTheme.titleMedium?.copyWith(color: borderColor),
                 ),

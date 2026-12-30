@@ -58,7 +58,7 @@ class _ExportScreenState extends State<ExportScreen> {
     ('logseq', 'Logseq'),
     ('minimal', 'Minimal'),
   ];
-  static const List<String> _filenamePatternIds = <String>[
+  static const List<String> _filenamePatternKeys = <String>[
     'title_slug',
     'date_title_slug',
     'export_id',
@@ -149,7 +149,7 @@ class _ExportScreenState extends State<ExportScreen> {
           _includeFrontmatter = true;
         }
         if (savedPattern != null &&
-            _filenamePatternIds.contains(savedPattern)) {
+            _filenamePatternKeys.contains(savedPattern)) {
           _filenamePattern = savedPattern;
         }
       });
@@ -574,7 +574,7 @@ class _ExportScreenState extends State<ExportScreen> {
                         spacing: DestiladorTokens.space2,
                         runSpacing: DestiladorTokens.space2,
                         children: <Widget>[
-                          for (final patternId in _filenamePatternIds)
+                          for (final pattern in _filenamePatternKeys)
                             ConstrainedBox(
                               constraints: const BoxConstraints(
                                 minHeight: DestiladorTokens.minTouchTarget,
@@ -584,13 +584,13 @@ class _ExportScreenState extends State<ExportScreen> {
                                 widthFactor: 1.0,
                                 child: ChoiceChip(
                                   label: Text(
-                                    formatExportFilenamePatternLabel(patternId),
+                                    formatExportFilenamePatternLabel(pattern),
                                   ),
-                                  selected: _filenamePattern == patternId,
+                                  selected: _filenamePattern == pattern,
                                   onSelected: _busy
                                       ? null
                                       : (_) => _onMarkdownOptionChanged(() {
-                                          _filenamePattern = patternId;
+                                          _filenamePattern = pattern;
                                         }),
                                 ),
                               ),
@@ -809,6 +809,12 @@ class _ExportScreenState extends State<ExportScreen> {
                       ExpansionTile(
                         key: const Key('export_technical_details'),
                         tilePadding: EdgeInsets.zero,
+                        childrenPadding: const EdgeInsets.only(
+                          top: DestiladorTokens.space1,
+                        ),
+                        shape: const Border(),
+                        collapsedShape: const Border(),
+                        initiallyExpanded: false,
                         title: Text(
                           'Detalhes técnicos',
                           style: textTheme.labelMedium?.copyWith(
@@ -820,7 +826,9 @@ class _ExportScreenState extends State<ExportScreen> {
                             alignment: Alignment.centerLeft,
                             child: SelectableText(
                               'SHA-256: ${_result!.contentHash}',
-                              style: textTheme.bodySmall,
+                              style: textTheme.bodySmall?.copyWith(
+                                fontFeatures: DestiladorTokens.tabularFigures,
+                              ),
                             ),
                           ),
                         ],

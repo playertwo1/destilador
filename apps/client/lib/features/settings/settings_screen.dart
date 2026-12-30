@@ -885,7 +885,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              '${formatProviderProfileLabel(_providerTestResult!.profile)} — ${formatProviderTestStatusLabel(_providerTestResult!.status)}',
+                              '${formatProviderProfileLabel(_providerTestResult!.profile)} — ${formatProviderStatusLabel(_providerTestResult!.status)}',
                               style: textTheme.labelLarge?.copyWith(
                                 color: _providerTestResult!.available
                                     ? palette.action
@@ -1009,12 +1009,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 type: MaterialType.transparency,
                                 child: ExpansionTile(
                                   key: const Key(
-                                    'settings_backup_tech_details',
+                                    'settings_backup_technical_details',
                                   ),
                                   tilePadding: EdgeInsets.zero,
                                   childrenPadding: const EdgeInsets.only(
                                     bottom: DestiladorTokens.space1,
                                   ),
+                                  shape: const Border(),
+                                  collapsedShape: const Border(),
+                                  initiallyExpanded: false,
                                   title: Text(
                                     'Detalhes técnicos',
                                     style: textTheme.bodySmall?.copyWith(

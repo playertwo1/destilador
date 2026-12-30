@@ -95,13 +95,24 @@ String formatSearchModeLabel(String mode, {bool fallback = false}) {
 }
 
 /// Rótulo em português claro para o modo de atualização de progresso (sem SSE/Polling).
-String formatStreamModeLabel({required bool isLiveSse}) {
-  return isLiveSse ? 'Tempo real' : 'Atualização periódica';
+String formatStreamModeLabel(String mode) {
+  switch (mode.trim().toLowerCase()) {
+    case 'sse':
+    case 'live':
+    case 'realtime':
+      return 'Tempo real';
+    case 'polling':
+    case 'polling_fallback':
+    case 'pollingfallback':
+    case 'periodic':
+    default:
+      return 'Atualização periódica';
+  }
 }
 
 /// Rótulo em português claro para precisão de marcação da transcrição.
-String formatTranscriptPrecisionLabel(String precision) {
-  switch (precision.trim().toLowerCase()) {
+String formatTranscriptPrecisionLabel(String token) {
+  switch (token.trim().toLowerCase()) {
     case 'subtitle_segment':
       return 'Por legenda';
     case 'word':
@@ -112,28 +123,30 @@ String formatTranscriptPrecisionLabel(String precision) {
   }
 }
 
-/// Rótulo em português claro para o resultado do teste de provedor.
-String formatProviderTestStatusLabel(String status) {
+/// Rótulo em português claro para o status do provedor.
+String formatProviderStatusLabel(String status) {
   switch (status.trim().toLowerCase()) {
     case 'configured':
-    case 'ok':
-    case 'reachable':
-    case 'ready':
     case 'available':
-      return 'Disponível';
-    case 'disabled':
-    case 'blocked':
-      return 'Desativado';
+    case 'ok':
+    case 'ready':
+    case 'reachable':
+      return 'Configurado';
     case 'missing_key':
     case 'unconfigured':
       return 'Chave não configurada';
+    case 'disabled':
+    case 'blocked':
+      return 'Desativado';
+    case 'error':
+    case 'failed':
+      return 'Erro na verificação';
+    case 'unavailable':
     case 'unreachable':
     case 'offline':
     case 'timeout':
-    case 'error':
-      return 'Indisponível';
     default:
-      return 'Verificado';
+      return 'Indisponível';
   }
 }
 
@@ -143,10 +156,11 @@ String formatExportFilenamePatternLabel(String pattern) {
     case 'title_slug':
       return 'Nome pelo título';
     case 'date_title_slug':
-      return 'Data e título';
+      return 'Data + Título';
     case 'export_id':
+      return 'ID da exportação';
     default:
-      return 'Identificador automático';
+      return 'Nome pelo título';
   }
 }
 

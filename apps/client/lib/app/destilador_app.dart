@@ -519,6 +519,11 @@ class _DestiladorShellState extends State<DestiladorShell> {
   }
 
   void _onOpenExistingSource(String sourceId) {
+    final alreadyLoadedTitle =
+        (_selectedSource?.id == sourceId &&
+            _selectedSource!.title.trim().isNotEmpty)
+        ? _selectedSource!.title
+        : null;
     setState(() {
       if (sourceId != _selectedSourceId) {
         _selectedResultLensKey = null;
@@ -526,30 +531,43 @@ class _DestiladorShellState extends State<DestiladorShell> {
         _selectedSourceKind = null;
       }
       _selectedSourceId = sourceId;
-      _selectedSourceTitle = 'Carregando fonte...';
+      _selectedSourceTitle = alreadyLoadedTitle ?? 'Carregando fonte...';
       _panel = _ActivePanel.sourceDetail;
     });
-    unawaited(_resolveExistingSourceMetadata(sourceId));
+    if (alreadyLoadedTitle == null) {
+      unawaited(_resolveExistingSourceMetadata(sourceId));
+    }
   }
 
   Future<void> _resolveExistingSourceMetadata(String sourceId) async {
     try {
-      final items = await widget.apiClient.listSources();
+      final sources = await widget.apiClient.listSources();
+      if (!mounted || _selectedSourceId != sourceId) return;
       SourceItem? match;
-      for (final item in items) {
+      for (final item in sources) {
         if (item.id == sourceId) {
           match = item;
           break;
         }
       }
-      if (!mounted || match == null || _selectedSourceId != sourceId) return;
       setState(() {
-        _selectedSource = match;
-        _selectedSourceTitle = match!.title;
-        _selectedSourceKind = match.kind;
+        if (match != null) {
+          _selectedSource = match;
+          _selectedSourceTitle = match.title.trim().isNotEmpty
+              ? match.title
+              : 'Fonte';
+          _selectedSourceKind = match.kind;
+        } else if (_selectedSourceTitle == 'Carregando fonte...') {
+          _selectedSourceTitle = 'Fonte';
+        }
       });
     } catch (_) {
-      // Fallback silencioso caso a listagem falhe.
+      if (!mounted || _selectedSourceId != sourceId) return;
+      if (_selectedSourceTitle == 'Carregando fonte...') {
+        setState(() {
+          _selectedSourceTitle = 'Fonte';
+        });
+      }
     }
   }
 
@@ -869,7 +887,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
         );
       case _ActivePanel.lenses:
         final sourceId = _selectedSourceId ?? '';
-        final title = _selectedSourceTitle ?? sourceId;
+        final title = _selectedSourceTitle ?? _selectedSource?.title ?? 'Fonte';
         if (widget.lensesBuilder != null) {
           return widget.lensesBuilder!(context, sourceId, title, _onJobStarted);
         }

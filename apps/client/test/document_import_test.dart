@@ -121,6 +121,16 @@ void main() {
         ),
       );
 
+      expect(find.text('Arquivo'), findsOneWidget);
+      expect(find.text('Link da web'), findsOneWidget);
+      expect(
+        find.text(
+          'Arquivo de áudio, vídeo, legenda ou documento (PDF, EPUB, DOCX, MD, TXT)',
+        ),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('import_size_bytes_field')), findsNothing);
+
       await tester.tap(find.byKey(const Key('import_pick_files_button')));
       await tester.pumpAndSettle();
 
@@ -142,10 +152,13 @@ void main() {
       expect(api.singlePreflightCalls.first['kind'], 'document');
       expect(api.singlePreflightCalls.first['filename'], 'artigo.pdf');
       expect(find.byKey(const Key('import_preflight_card')), findsOneWidget);
+      expect(find.text('Verificação concluída'), findsOneWidget);
       expect(
         find.text('Transcrição automática: não necessária'),
         findsOneWidget,
       );
+      expect(find.textContaining('Preflight'), findsNothing);
+      expect(find.textContaining('Transcrição (ASR)'), findsNothing);
     },
   );
 

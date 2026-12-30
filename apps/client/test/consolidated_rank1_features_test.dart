@@ -685,15 +685,18 @@ void main() {
         formatSearchModeLabel('lexical_fallback'),
         'Busca por palavras (modo básico)',
       );
-      expect(formatStreamModeLabel(isLiveSse: true), 'Tempo real');
-      expect(formatStreamModeLabel(isLiveSse: false), 'Atualização periódica');
+      expect(formatStreamModeLabel('sse'), 'Tempo real');
+      expect(
+        formatStreamModeLabel('polling_fallback'),
+        'Atualização periódica',
+      );
       expect(formatTranscriptPrecisionLabel('subtitle_segment'), 'Por legenda');
       expect(formatTranscriptMethodLabel('document_extract'), 'Texto extraído');
       expect(formatProviderProfileLabel('mock'), 'Modo demonstração (local)');
-      expect(formatProviderTestStatusLabel('configured'), 'Disponível');
+      expect(formatProviderStatusLabel('configured'), 'Configurado');
       expect(
         formatExportFilenamePatternLabel('date_title_slug'),
-        'Data e título',
+        'Data + Título',
       );
     });
 

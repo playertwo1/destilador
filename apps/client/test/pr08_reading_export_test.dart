@@ -723,6 +723,7 @@ void main() {
       await tester.tap(find.byKey(const Key('transcript-details-toggle')));
       await tester.pumpAndSettle();
       expect(find.text('Por legenda'), findsOneWidget);
+      expect(find.text('subtitle_segment'), findsNothing);
       expect(find.text('https://example.org/ep1'), findsOneWidget);
       expect(find.text('Ir para tempo'), findsOneWidget);
 
@@ -793,8 +794,11 @@ void main() {
       expect(api.lastIncludeTranscript, isFalse);
       expect(find.textContaining('Trecho UTF-8 café.'), findsOneWidget);
       expect(find.textContaining('provided_subtitle'), findsOneWidget);
-      await tester.ensureVisible(find.text('Detalhes técnicos'));
-      await tester.tap(find.text('Detalhes técnicos'));
+      expect(find.textContaining('SHA-256: abc123def456'), findsNothing);
+      await tester.ensureVisible(
+        find.byKey(const Key('export_technical_details')),
+      );
+      await tester.tap(find.byKey(const Key('export_technical_details')));
       await tester.pumpAndSettle();
       expect(find.textContaining('SHA-256: abc123def456'), findsOneWidget);
 
@@ -1300,8 +1304,8 @@ void main() {
       expect(api.patchedSettings.last['export_markdown_preset'], 'obsidian');
       expect(api.patchedSettings.last['export_include_frontmatter'], isTrue);
 
-      // Troca padrão de nome para Data e título -> atualiza prévia e campo de destino sugerido
-      await tester.tap(find.widgetWithText(ChoiceChip, 'Data e título'));
+      // Troca padrão de nome para Data + Título -> atualiza prévia e campo de destino sugerido
+      await tester.tap(find.widgetWithText(ChoiceChip, 'Data + Título'));
       await tester.pumpAndSettle();
       expect(api.lastFilenamePattern, 'date_title_slug');
       expect(pathField.controller?.text, '2026-12-25-episodio-de-teste.md');

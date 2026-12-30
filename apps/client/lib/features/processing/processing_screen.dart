@@ -152,16 +152,16 @@ class _ProcessingScreenState extends State<ProcessingScreen>
           if (!mounted) return;
           if (_job != null && _job!.isTerminal) return;
           _activatePollingFallback(
-            'Atualização em tempo real indisponível. Atualizando periodicamente a cada '
-            '${widget.pollInterval.inSeconds}s.',
+            'Atualização em tempo real indisponível. Atualizando automaticamente '
+            'a cada ${widget.pollInterval.inSeconds}s.',
           );
         },
         onDone: () {
           if (!mounted) return;
           if (_job != null && _job!.isTerminal) return;
           _activatePollingFallback(
-            'Atualização em tempo real encerrada antes da conclusão. Continuando com '
-            'atualização periódica a cada ${widget.pollInterval.inSeconds}s.',
+            'Conexão em tempo real encerrada antes da conclusão. Atualizando '
+            'automaticamente a cada ${widget.pollInterval.inSeconds}s.',
           );
         },
         cancelOnError: true,
@@ -169,7 +169,7 @@ class _ProcessingScreenState extends State<ProcessingScreen>
     } catch (_) {
       _activatePollingFallback(
         'Não foi possível iniciar a atualização em tempo real. Atualizando '
-        'periodicamente a cada ${widget.pollInterval.inSeconds}s.',
+        'automaticamente a cada ${widget.pollInterval.inSeconds}s.',
       );
     }
   }
@@ -657,7 +657,9 @@ class _ProcessingScreenState extends State<ProcessingScreen>
   Widget _buildStreamModeBadge(ThemeData theme, DestiladorThemeColors palette) {
     final isFallback = _streamMode == _JobStreamMode.pollingFallback;
     final badgeColor = isFallback ? palette.warning : palette.action;
-    final badgeText = formatStreamModeLabel(isLiveSse: !isFallback);
+    final badgeText = formatStreamModeLabel(
+      isFallback ? 'polling_fallback' : 'sse',
+    );
 
     return Container(
       key: const Key('job_stream_mode_badge'),
