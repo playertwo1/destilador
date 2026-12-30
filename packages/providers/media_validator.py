@@ -345,12 +345,14 @@ def preflight_check_with_canonical(
         alternatives.append("confirm_permission")
 
     normalized_kind = kind.strip().lower()
-    if normalized_kind in ("url", "rss", "article") or url is not None:
+    if normalized_kind in ("url", "rss", "article", "youtube") or url is not None:
         adapter = SupportedUrlAdapter(allowed_hosts=allowed_hosts, resolver=resolver)
         if normalized_kind == "rss":
             adapter_kind = "rss"
         elif normalized_kind == "article":
             adapter_kind = "article"
+        elif normalized_kind == "youtube":
+            adapter_kind = "youtube"
         else:
             adapter_kind = "url"
         try:
@@ -358,7 +360,7 @@ def preflight_check_with_canonical(
         except DestiladorError as exc:
             supported = False
             warnings.append(exc.message)
-            alternatives.extend(["upload_file", "upload_subtitle"])
+            alternatives.extend(exc.alternatives or ["upload_file", "upload_subtitle"])
         else:
             path_ext = Path(urlsplit(canonical_url).path).suffix.lower()
             ext = path_ext or None
@@ -367,6 +369,9 @@ def preflight_check_with_canonical(
                 warnings.append(
                     "Artigo web: texto extraído localmente, etapa de ASR será ignorada."
                 )
+            elif adapter_kind == "youtube":
+                requires_asr = False
+                warnings.append("YouTube: legendas públicas serão obtidas sem etapa de ASR local.")
             elif adapter_kind == "url" and path_ext in SUBTITLE_EXTENSIONS:
                 requires_asr = False
                 warnings.append("Legenda fornecida diretamente: etapa de ASR será ignorada.")

@@ -126,6 +126,8 @@ class _FakeReadingApi extends DestiladorReadingApi {
   Future<ExportResult> createExport({
     String? sourceId,
     List<String>? scopeSourceIds,
+    String? collectionId,
+    List<String>? tagIds,
     String format = 'md',
     bool includeTranscript = false,
     bool includeTimestamps = true,

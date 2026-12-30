@@ -57,12 +57,14 @@ class QaRequestIn(BaseModel):
 
 
 class ExportCreateIn(BaseModel):
-    """Payload de criação de exportação MD/TXT/JSON/SRT."""
+    """Payload de criação de exportação MD/TXT/JSON/SRT/ZIP."""
 
     model_config = ConfigDict(extra="forbid")
 
     source_id: str | None = Field(default=None, max_length=128)
     scope_source_ids: list[str] | None = None
+    collection_id: str | None = Field(default=None, max_length=128)
+    tag_ids: list[str] | None = None
     format: str = Field(default="md", max_length=16)
     include_transcript: bool = False
     include_timestamps: bool = True
@@ -78,6 +80,13 @@ class ExportCreateIn(BaseModel):
     def _validate_scope_len(cls, value: list[str] | None) -> list[str] | None:
         if value is not None and len(value) > 500:
             raise ValueError("scope_source_ids aceita no máximo 500 itens.")
+        return value
+
+    @field_validator("tag_ids")
+    @classmethod
+    def _validate_tag_ids_len(cls, value: list[str] | None) -> list[str] | None:
+        if value is not None and len(value) > 100:
+            raise ValueError("tag_ids aceita no máximo 100 itens.")
         return value
 
 
@@ -228,6 +237,8 @@ def create_qa_export_router(
             resolved_exports_dir,
             source_id=payload.source_id,
             scope_source_ids=payload.scope_source_ids,
+            collection_id=payload.collection_id,
+            tag_ids=payload.tag_ids,
             fmt=payload.format,
             include_transcript=payload.include_transcript,
             include_timestamps=payload.include_timestamps,
