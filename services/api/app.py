@@ -620,12 +620,27 @@ def create_app(
 
     @application.exception_handler(DestiladorError)
     async def handle_destilador_error(request: Request, exc: DestiladorError) -> JSONResponse:
+        req_id = _request_id(request)
+        if exc.alternatives:
+            return JSONResponse(
+                status_code=exc.status_code,
+                content={
+                    "error": {
+                        "code": exc.code,
+                        "message": exc.message,
+                        "retryable": exc.retryable,
+                        "request_id": req_id,
+                    },
+                    "alternatives": exc.alternatives,
+                },
+                headers={"X-Request-Id": req_id},
+            )
         return _error_response(
             code=exc.code,
             message=exc.message,
             status_code=exc.status_code,
             retryable=exc.retryable,
-            request_id=_request_id(request),
+            request_id=req_id,
         )
 
     @application.exception_handler(RequestValidationError)
