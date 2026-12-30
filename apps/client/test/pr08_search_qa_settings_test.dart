@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:destilador_client/app/destilador_app.dart';
 import 'package:destilador_client/core/api_client.dart';
 import 'package:destilador_client/core/api_client_pr08.dart';
 import 'package:destilador_client/core/models.dart';
@@ -180,6 +181,7 @@ class _FakeReadingApi implements DestiladorReadingApi {
   bool failPatchSettings = false;
   bool failGetSettings = false;
   bool failListBackups = false;
+  ApiException? testProviderError;
   int getSettingsCalls = 0;
   int listSessionsCalls = 0;
   int listBackupsCalls = 0;
@@ -435,6 +437,8 @@ class _FakeReadingApi implements DestiladorReadingApi {
     String? apiKey,
   }) async {
     lastTestedProfile = profile;
+    final error = testProviderError;
+    if (error != null) throw error;
     return ProviderTestResult(
       profile: profile,
       status: 'configured',
@@ -2251,5 +2255,201 @@ void main() {
         expect(disconnectBtn.height, greaterThanOrEqualTo(48));
       },
     );
+  });
+
+  group('Tela 10 — Estado do motor pareado e avisos', () {
+    const offline = ApiException(503, 'ENGINE_OFFLINE', 'Motor fora do ar.');
+
+    Future<_FakeReadingApi> openSettings(
+      WidgetTester tester, {
+      bool offlineAtStart = false,
+      bool mobile = true,
+      Size size = const Size(420, 900),
+      double textScale = 1,
+      String? token = 'tok-mobile',
+      List<BackupInfo> backups = const <BackupInfo>[],
+    }) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final readingApi = _FakeReadingApi(
+        backups: backups,
+        sessions: const <SessionRecord>[
+          SessionRecord(
+            id: 'sess-1',
+            label: 'Pixel 9 Pro',
+            createdAt: '2026-12-25 05:00',
+            expiresAt: '2026-12-26 05:00',
+          ),
+        ],
+      )..failGetSettings = offlineAtStart;
+      await tester.pumpWidget(
+        _wrapScreen(
+          SettingsScreen(
+            apiClient: _FakeApiClient(),
+            readingApi: readingApi,
+            stateStore: MemoryClientStateStore(
+              baseUrl: 'http://192.168.1.24:8765',
+              token: token,
+            ),
+            isMobileCompanion: mobile,
+          ),
+          size: size,
+          textScale: textScale,
+        ),
+      );
+      await tester.pumpAndSettle();
+      return readingApi;
+    }
+
+    Future<void> tapTestConnection(WidgetTester tester) async {
+      await tester.tap(find.byKey(const Key('settings_test_provider_button')));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('desconectar mostra não pareado e limpa sessões', (
+      tester,
+    ) async {
+      await openSettings(tester);
+      expect(find.text('Rede privada · Online'), findsOneWidget);
+      await tester.tap(
+        find.byKey(const Key('settings_disconnect_local_button')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('destructive_confirm_accept')));
+      await tester.pumpAndSettle();
+      expect(find.text('Rede privada · Online'), findsNothing);
+      expect(find.text('Não pareado'), findsOneWidget);
+      expect(find.text('Nenhum computador pareado'), findsOneWidget);
+      expect(find.text('Pixel 9 Pro'), findsNothing);
+    });
+
+    testWidgets('sem token e sem resposta aparece como não pareado', (
+      tester,
+    ) async {
+      await openSettings(tester, offlineAtStart: true, token: null);
+      expect(find.text('Não pareado'), findsOneWidget);
+    });
+
+    testWidgets('teste de conexão reflete o estado real do motor', (
+      tester,
+    ) async {
+      final api = await openSettings(tester, offlineAtStart: true);
+      api.testProviderError = offline;
+      expect(find.text('Rede privada · Offline'), findsOneWidget);
+      await tapTestConnection(tester);
+      expect(find.text('Rede privada · Offline'), findsOneWidget);
+      expect(find.text('Motor fora do ar.'), findsOneWidget);
+
+      // Volta a responder: passa para Online.
+      api
+        ..failGetSettings = false
+        ..testProviderError = null;
+      await tapTestConnection(tester);
+      expect(find.text('Rede privada · Online'), findsOneWidget);
+      expect(find.text('Conexão com o motor confirmada.'), findsOneWidget);
+
+      // Erro 4xx veio do próprio motor, que segue online.
+      api.testProviderError = const ApiException(422, 'X', 'Chave ausente.');
+      await tapTestConnection(tester);
+      expect(find.text('Rede privada · Online'), findsOneWidget);
+
+      api.testProviderError = offline;
+      await tapTestConnection(tester);
+      expect(find.text('Rede privada · Offline'), findsOneWidget);
+    });
+
+    testWidgets('restauração concluída é informada mesmo se a recarga falhar', (
+      tester,
+    ) async {
+      final api = await openSettings(
+        tester,
+        mobile: false,
+        size: const Size(900, 1600),
+        backups: const <BackupInfo>[
+          BackupInfo(
+            backupId: 'bkp',
+            filename: 'destilador.sqlite3',
+            dbSha256: 'sha',
+            bytes: 1,
+            createdAt: '',
+          ),
+        ],
+      );
+      api.failGetSettings = true;
+      await tester.tap(find.byKey(const Key('settings_restore_backup_button')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const Key('settings_restore_confirm_button')),
+      );
+      await tester.pumpAndSettle();
+      expect(api.lastRestoredFilename, 'destilador.sqlite3');
+      expect(
+        find.text('Backup restaurado: destilador.sqlite3'),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('settings_error_banner')), findsOneWidget);
+    });
+
+    testWidgets('celular deitado com texto 200% mantém área útil', (
+      tester,
+    ) async {
+      await openSettings(
+        tester,
+        offlineAtStart: true,
+        size: const Size(800, 360),
+        textScale: 2,
+      );
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('settings_error_banner')), findsOneWidget);
+      final list = tester.getSize(
+        find.byKey(const Key('settings_content_list')),
+      );
+      expect(list.height, greaterThanOrEqualTo(360 * 0.6));
+    });
+
+    testWidgets('parear outro computador atualiza Ajustes já aberto', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1400, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        DestiladorApp(
+          apiClient: _FakeApiClient(),
+          readingApi: _FakeReadingApi(),
+          stateStore: MemoryClientStateStore(
+            baseUrl: 'http://192.168.1.24:8765',
+          ),
+          requireInitialPairing: false,
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Ajustes').first);
+      await tester.pumpAndSettle();
+      final urlField = find.byKey(const Key('settings_base_url_field'));
+      expect(
+        tester.widget<TextField>(urlField).controller!.text,
+        'http://192.168.1.24:8765',
+      );
+
+      await tester.tap(find.byKey(const Key('shell_pair_button')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('pair_base_url_field')),
+        'http://192.168.1.50:8765',
+      );
+      await tester.enterText(
+        find.byKey(const Key('pair_credential_field')),
+        '123456',
+      );
+      await tester.tap(find.byKey(const Key('pair_submit_button')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('connect_pair_dialog')), findsNothing);
+      expect(
+        tester.widget<TextField>(urlField).controller!.text,
+        'http://192.168.1.50:8765',
+      );
+    });
   });
 }

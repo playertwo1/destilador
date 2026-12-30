@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -46,6 +47,9 @@ class SettingsScreen extends StatefulWidget {
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
 
+/// Estado do motor pareado exibido no celular, independente dos avisos da tela.
+enum _HostStatus { online, offline, unpaired }
+
 class _SettingsScreenState extends State<SettingsScreen> {
   final TextEditingController _baseUrlController = TextEditingController();
   final TextEditingController _providerApiKeyController =
@@ -72,6 +76,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String? _statusMessage;
   String? _errorMessage;
   bool _hasLoadError = false;
+  _HostStatus _hostStatus = _HostStatus.offline;
 
   bool get _isMobileCompanion =>
       widget.isMobileCompanion ?? (Platform.isAndroid || Platform.isIOS);
@@ -135,9 +140,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (!_isMobileCompanion) {
       await _loadBackups();
     }
+    final hasToken = (await widget.stateStore.loadToken())?.isNotEmpty ?? false;
 
     if (mounted) {
-      setState(() => _loading = false);
+      setState(() {
+        _loading = false;
+        _hostStatus = !_hasLoadError
+            ? _HostStatus.online
+            : (hasToken ? _HostStatus.offline : _HostStatus.unpaired);
+      });
     }
   }
 
@@ -201,6 +212,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() {
       _errorMessage = null;
       _hasLoadError = false;
+      _hostStatus = _HostStatus.unpaired;
+      _sessions = const <SessionRecord>[];
+      _providerTestResult = null;
       _statusMessage = 'Dispositivo desconectado localmente.';
     });
     widget.onAuthUpdated?.call();
@@ -365,6 +379,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  /// Respostas 4xx vêm do próprio motor, então não significam que ele está fora do ar.
+  void _markHostUnreachable(int statusCode) {
+    final answered = statusCode >= 400 && statusCode < 500;
+    if (!answered && _hostStatus == _HostStatus.online) {
+      _hostStatus = _HostStatus.offline;
+    }
+  }
+
   Future<void> _testProvider() async {
     setState(() {
       _testingProvider = true;
@@ -385,10 +407,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
             : null,
       );
       if (!mounted) return;
+      if (_isMobileCompanion && _hostStatus != _HostStatus.online) {
+        // O motor voltou a responder: atualiza os dados e o estado exibidos.
+        await _loadInitial();
+        if (!mounted) return;
+      }
       setState(() {
         _providerTestResult = res;
         _testingProvider = false;
-        if (_isMobileCompanion && res.available) {
+        if (_isMobileCompanion && res.available && !_hasLoadError) {
           _statusMessage = 'Conexão com o motor confirmada.';
         }
       });
@@ -397,6 +424,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       setState(() {
         _errorMessage = e.message;
         _hasLoadError = false;
+        _markHostUnreachable(e.statusCode);
         _statusMessage = null;
         _testingProvider = false;
       });
@@ -405,6 +433,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       setState(() {
         _errorMessage = 'Erro ao testar provedor: $e';
         _hasLoadError = false;
+        _markHostUnreachable(0);
         _statusMessage = null;
         _testingProvider = false;
       });
@@ -489,9 +518,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (!mounted) return;
       setState(() {
         _restoringBackup = false;
-        if (!_hasLoadError) {
-          _statusMessage = 'Backup restaurado: $filename';
-        }
+        // A restauração já foi concluída, mesmo que a tela não tenha recarregado.
+        _statusMessage = 'Backup restaurado: $filename';
       });
       widget.onAuthUpdated?.call();
     } on ApiException catch (e) {
@@ -590,8 +618,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Widget _buildPinnedHeader(
     TextTheme textTheme,
-    DestiladorThemeColors palette,
-  ) {
+    DestiladorThemeColors palette, {
+    bool showTitle = true,
+  }) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(
         DestiladorTokens.space4,
@@ -603,7 +632,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text('Ajustes', style: textTheme.headlineMedium),
+          if (showTitle) Text('Ajustes', style: textTheme.headlineMedium),
           if (_errorMessage != null) ...[
             const SizedBox(height: DestiladorTokens.space3),
             if (_hasLoadError)
@@ -871,14 +900,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
     DestiladorThemeColors palette,
   ) {
     final hostSummary = formatHostSummary(_baseUrlController.text);
-    final isOnline = !_hasLoadError;
+    final isOnline = _hostStatus == _HostStatus.online;
+    final isUnpaired = _hostStatus == _HostStatus.unpaired;
     return <Widget>[
       _SettingsSectionCard(
         title: 'Pareamento com o computador',
         icon: Icons.devices_outlined,
         children: [
           Text(
-            'Computador conectado: $hostSummary',
+            isUnpaired
+                ? 'Nenhum computador pareado'
+                : 'Computador conectado: $hostSummary',
             style: textTheme.bodyLarge,
           ),
           const SizedBox(height: DestiladorTokens.space1),
@@ -895,7 +927,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
               const SizedBox(width: DestiladorTokens.space2),
               Expanded(
                 child: Text(
-                  isOnline ? 'Rede privada · Online' : 'Rede privada · Offline',
+                  switch (_hostStatus) {
+                    _HostStatus.online => 'Rede privada · Online',
+                    _HostStatus.offline => 'Rede privada · Offline',
+                    _HostStatus.unpaired => 'Não pareado',
+                  },
                   style: textTheme.bodyMedium?.copyWith(
                     color: palette.textSecondary,
                   ),
@@ -1268,24 +1304,56 @@ class _SettingsScreenState extends State<SettingsScreen> {
       return Center(child: CircularProgressIndicator(color: palette.action));
     }
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _buildPinnedHeader(textTheme, palette),
-        Expanded(
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(
-              DestiladorTokens.space4,
-              DestiladorTokens.space2,
-              DestiladorTokens.space4,
-              DestiladorTokens.space4,
+    final textScale = MediaQuery.textScalerOf(context).scale(1);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // Pouca altura (celular deitado ou texto grande): o título rola com o conteúdo e os
+        // avisos fixos ocupam no máximo 40% da tela.
+        final compact =
+            constraints.maxHeight < math.max(480.0, 300.0 * textScale);
+        final hasNotice = _errorMessage != null || _statusMessage != null;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (!compact)
+              _buildPinnedHeader(textTheme, palette)
+            else if (hasNotice)
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: constraints.maxHeight * 0.4,
+                ),
+                child: SingleChildScrollView(
+                  key: const Key('settings_compact_notices'),
+                  child: _buildPinnedHeader(
+                    textTheme,
+                    palette,
+                    showTitle: false,
+                  ),
+                ),
+              ),
+            Expanded(
+              child: ListView(
+                key: const Key('settings_content_list'),
+                padding: const EdgeInsets.fromLTRB(
+                  DestiladorTokens.space4,
+                  DestiladorTokens.space2,
+                  DestiladorTokens.space4,
+                  DestiladorTokens.space4,
+                ),
+                children: [
+                  if (compact) ...[
+                    Text('Ajustes', style: textTheme.headlineMedium),
+                    const SizedBox(height: DestiladorTokens.space3),
+                  ],
+                  ...(_isMobileCompanion
+                      ? _buildMobileCompanionCards(context, textTheme, palette)
+                      : _buildDesktopCards(textTheme, palette)),
+                ],
+              ),
             ),
-            children: _isMobileCompanion
-                ? _buildMobileCompanionCards(context, textTheme, palette)
-                : _buildDesktopCards(textTheme, palette),
-          ),
-        ),
-      ],
+          ],
+        );
+      },
     );
   }
 }

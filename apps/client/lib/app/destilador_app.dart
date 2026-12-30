@@ -284,6 +284,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
   int? _highlightStartMs;
   int? _highlightEndMs;
   int _libraryRefreshToken = 0;
+  int _settingsRefreshToken = 0;
   LibraryExportScope? _exportScope;
   _ActivePanel _exportReturnPanel = _ActivePanel.sourceDetail;
   bool _sessionReady = false;
@@ -770,6 +771,8 @@ class _DestiladorShellState extends State<DestiladorShell> {
       ),
     );
     if (connected == true && mounted) {
+      // Recria Ajustes para mostrar o computador recém-pareado.
+      setState(() => _settingsRefreshToken++);
       await _refreshConnectionStatus();
     }
   }
@@ -867,6 +870,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
         );
       case DestiladorTab.settings:
         return SettingsScreen(
+          key: ValueKey<String>('settings-$_settingsRefreshToken'),
           apiClient: widget.apiClient,
           readingApi: _readingApi,
           stateStore: widget.stateStore,
