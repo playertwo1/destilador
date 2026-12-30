@@ -133,7 +133,7 @@ void main() {
       );
 
       // Alterna para o modo URL
-      await tester.tap(find.text('URL / RSS'));
+      await tester.tap(find.text('Link da web'));
       await tester.pumpAndSettle();
 
       await tester.enterText(
@@ -176,7 +176,7 @@ void main() {
         ),
       );
 
-      await tester.tap(find.text('URL / RSS'));
+      await tester.tap(find.text('Link da web'));
       await tester.pumpAndSettle();
 
       await tester.enterText(
