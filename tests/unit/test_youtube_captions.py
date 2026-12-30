@@ -129,6 +129,80 @@ def test_youtube_adapter_blocks_ssrf_hosts_schemes_and_redirects() -> None:
     assert exc_redir.value.code == ErrorCode.FORBIDDEN
 
 
+@pytest.mark.parametrize(
+    "caption_url",
+    [
+        "https://example.com/api/timedtext?v=dQw4w9WgXcQ",
+        "https://www.youtube.com.example.com/api/timedtext",
+        "https://www.youtube.com@example.com/api/timedtext",
+        "//example.com/api/timedtext",
+    ],
+)
+def test_fetch_youtube_captions_rejects_caption_url_outside_youtube(caption_url: str) -> None:
+    fetched: list[str] = []
+    html_body = _watch_html(
+        {
+            "playabilityStatus": {"status": "OK"},
+            "captions": {
+                "playerCaptionsTracklistRenderer": {
+                    "captionTracks": [{"baseUrl": caption_url, "languageCode": "pt"}]
+                }
+            },
+        }
+    )
+
+    def _fetcher(url: str, timeout_s: float, max_bytes: int) -> tuple[int, dict[str, str], bytes]:
+        _ = (timeout_s, max_bytes)
+        fetched.append(url)
+        return 200, {"content-type": "text/html"}, html_body
+
+    with pytest.raises(DestiladorError) as exc:
+        fetch_youtube_captions(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            fetcher=_fetcher,
+            resolver=_PUBLIC_RESOLVER,
+        )
+    assert exc.value.code == ErrorCode.FORBIDDEN
+    assert fetched == ["https://www.youtube.com/watch?v=dQw4w9WgXcQ"]
+
+
+@pytest.mark.parametrize("redirect_step", ["watch", "caption"])
+def test_fetch_youtube_captions_rejects_redirect_outside_youtube(redirect_step: str) -> None:
+    fetched: list[str] = []
+    html_body = _watch_html(
+        {
+            "playabilityStatus": {"status": "OK"},
+            "captions": {
+                "playerCaptionsTracklistRenderer": {
+                    "captionTracks": [
+                        {
+                            "baseUrl": "https://www.youtube.com/api/timedtext?v=dQw4w9WgXcQ",
+                            "languageCode": "pt",
+                        }
+                    ]
+                }
+            },
+        }
+    )
+
+    def _fetcher(url: str, timeout_s: float, max_bytes: int) -> tuple[int, dict[str, str], bytes]:
+        _ = (timeout_s, max_bytes)
+        fetched.append(url)
+        is_caption = "/api/timedtext" in url
+        if is_caption == (redirect_step == "caption"):
+            return 302, {"location": "https://example.com/other"}, b""
+        return 200, {"content-type": "text/html"}, html_body
+
+    with pytest.raises(DestiladorError) as exc:
+        fetch_youtube_captions(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            fetcher=_fetcher,
+            resolver=_PUBLIC_RESOLVER,
+        )
+    assert exc.value.code == ErrorCode.FORBIDDEN
+    assert not any("example.com" in url for url in fetched)
+
+
 def test_select_caption_track_prefers_human_before_auto_and_respects_language_order() -> None:
     tracks = [
         YoutubeCaptionTrack(

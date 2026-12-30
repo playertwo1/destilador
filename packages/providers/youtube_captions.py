@@ -553,6 +553,7 @@ def fetch_youtube_captions(
         resolver=resolver,
         max_bytes=max_html_bytes,
         timeout_s=timeout_s,
+        allowed_hosts=YOUTUBE_ALLOWED_HOSTS,
     )
     html_text = html_body.decode("utf-8", errors="replace")
     player_response = extract_player_response(html_text)
@@ -567,6 +568,7 @@ def fetch_youtube_captions(
         resolver=resolver,
         max_bytes=max_caption_bytes,
         timeout_s=timeout_s,
+        allowed_hosts=YOUTUBE_ALLOWED_HOSTS,
     )
     segments = parse_caption_payload(caption_body, caption_headers.get("content-type"))
     cleaned_text = "\n".join(seg.text for seg in segments)
