@@ -345,12 +345,14 @@ def preflight_check_with_canonical(
         alternatives.append("confirm_permission")
 
     normalized_kind = kind.strip().lower()
-    if normalized_kind in ("url", "rss", "article") or url is not None:
+    if normalized_kind in ("url", "rss", "article", "youtube") or url is not None:
         adapter = SupportedUrlAdapter(allowed_hosts=allowed_hosts, resolver=resolver)
         if normalized_kind == "rss":
             adapter_kind = "rss"
         elif normalized_kind == "article":
             adapter_kind = "article"
+        elif normalized_kind == "youtube":
+            adapter_kind = "youtube"
         else:
             adapter_kind = "url"
         try:
@@ -362,7 +364,12 @@ def preflight_check_with_canonical(
         else:
             path_ext = Path(urlsplit(canonical_url).path).suffix.lower()
             ext = path_ext or None
-            if adapter_kind == "article":
+            if adapter_kind == "youtube":
+                requires_asr = False
+                warnings.append(
+                    "YouTube (somente legendas públicas): legendas serão importadas sem ASR local."
+                )
+            elif adapter_kind == "article":
                 requires_asr = False
                 warnings.append(
                     "Artigo web: texto extraído localmente, etapa de ASR será ignorada."

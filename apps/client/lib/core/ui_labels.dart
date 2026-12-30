@@ -28,6 +28,8 @@ String formatTranscriptMethodLabel(String method) {
     case 'subtitle':
     case 'caption':
       return 'Legenda enviada';
+    case 'auto_caption':
+      return 'Legenda automática';
     case 'asr':
     case 'whisper':
     case 'faster_whisper':
@@ -36,6 +38,115 @@ String formatTranscriptMethodLabel(String method) {
       return 'Texto extraído';
     default:
       return 'Transcrição';
+  }
+}
+
+/// Retorna `false` para fontes puramente textuais (documentos e artigos web).
+bool isTimedSourceKind(String? kind, {String? transcriptMethod}) {
+  final normalizedKind = (kind ?? '').trim().toLowerCase();
+  if (normalizedKind == 'document' || normalizedKind == 'article') {
+    return false;
+  }
+  final normalizedMethod = (transcriptMethod ?? '').trim().toLowerCase();
+  if (normalizedMethod == 'document_extract') {
+    return false;
+  }
+  return true;
+}
+
+/// Rótulo em português claro para o tipo de fonte na biblioteca e no leitor.
+String formatSourceKindLabel(String kind) {
+  switch (kind.trim().toLowerCase()) {
+    case 'document':
+      return 'Documento';
+    case 'article':
+      return 'Artigo web';
+    case 'subtitle':
+      return 'Legenda';
+    case 'youtube':
+      return 'YouTube';
+    case 'rss':
+      return 'Podcast / RSS';
+    case 'media':
+    case 'url':
+    default:
+      return 'Áudio/Vídeo';
+  }
+}
+
+/// Rótulo em português claro para o modo de busca (sem expor FTS5/vetorial).
+String formatSearchModeLabel(String mode, {bool fallback = false}) {
+  if (fallback) {
+    return 'Busca por palavras (modo básico)';
+  }
+  switch (mode.trim().toLowerCase()) {
+    case 'lexical_fallback':
+      return 'Busca por palavras (modo básico)';
+    case 'hybrid':
+    case 'vector':
+    case 'semantic':
+      return 'Busca inteligente';
+    case 'fts':
+    case 'lexical':
+    case 'keyword':
+    default:
+      return 'Busca por palavras';
+  }
+}
+
+/// Rótulo em português claro para o modo de atualização de progresso (sem SSE/Polling).
+String formatStreamModeLabel({required bool isLiveSse}) {
+  return isLiveSse ? 'Tempo real' : 'Atualização periódica';
+}
+
+/// Rótulo em português claro para precisão de marcação da transcrição.
+String formatTranscriptPrecisionLabel(String precision) {
+  switch (precision.trim().toLowerCase()) {
+    case 'subtitle_segment':
+      return 'Por legenda';
+    case 'word':
+      return 'Por palavra';
+    case 'segment':
+    default:
+      return 'Por trecho';
+  }
+}
+
+/// Rótulo em português claro para o resultado do teste de provedor.
+String formatProviderTestStatusLabel(String status) {
+  switch (status.trim().toLowerCase()) {
+    case 'configured':
+    case 'ok':
+    case 'reachable':
+    case 'ready':
+    case 'available':
+      return 'Disponível';
+    case 'disabled':
+    case 'blocked':
+      return 'Desativado';
+    case 'missing_key':
+    case 'unconfigured':
+      return 'Chave não configurada';
+    case 'unreachable':
+    case 'offline':
+    case 'timeout':
+    case 'error':
+      return 'Indisponível';
+    default:
+      return 'Verificado';
+  }
+}
+
+/// Rótulo em português claro para padrão de nome de arquivo na exportação.
+String formatExportFilenamePatternLabel(String pattern) {
+  switch (pattern.trim().toLowerCase()) {
+    case 'title_slug':
+      return 'Nome pelo título';
+    case 'date_title_slug':
+      return 'Data e título';
+    case 'export_id':
+    default:
+      return 'Identificador automático';
   }
 }
 

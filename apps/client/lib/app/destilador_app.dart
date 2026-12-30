@@ -95,6 +95,21 @@ class _DestiladorAppState extends State<DestiladorApp> {
     super.initState();
     _themeMode = widget.initialThemeMode;
     _initDependencies();
+    unawaited(_loadPersistedThemeMode());
+  }
+
+  Future<void> _loadPersistedThemeMode() async {
+    final stored = await _resolvedStateStore.loadThemeMode();
+    if (!mounted || stored == null || stored.isEmpty) return;
+    final parsed = switch (stored) {
+      'light' => ThemeMode.light,
+      'dark' => ThemeMode.dark,
+      'system' => ThemeMode.system,
+      _ => null,
+    };
+    if (parsed != null && parsed != _themeMode) {
+      setState(() => _themeMode = parsed);
+    }
   }
 
   void _initDependencies() {
@@ -142,13 +157,15 @@ class _DestiladorAppState extends State<DestiladorApp> {
   }
 
   void _cycleThemeMode() {
+    final nextMode = switch (_themeMode) {
+      ThemeMode.dark => ThemeMode.light,
+      ThemeMode.light => ThemeMode.system,
+      ThemeMode.system => ThemeMode.dark,
+    };
     setState(() {
-      _themeMode = switch (_themeMode) {
-        ThemeMode.dark => ThemeMode.light,
-        ThemeMode.light => ThemeMode.system,
-        ThemeMode.system => ThemeMode.dark,
-      };
+      _themeMode = nextMode;
     });
+    unawaited(_resolvedStateStore.saveThemeMode(nextMode.name));
   }
 
   @override
@@ -232,8 +249,15 @@ class _DestiladorShellState extends State<DestiladorShell> {
   String? _pendingSharedUrl;
   String? _selectedSourceId;
   String? _selectedSourceTitle;
+  String? _selectedSourceKind;
   SourceItem? _selectedSource;
   String? _selectedResultLensKey;
+  List<String>? _bulkExportSourceIds;
+  String? _bulkExportCollectionId;
+  String? _bulkExportCollectionName;
+  List<String>? _bulkExportTagIds;
+  List<String>? _bulkExportTagNames;
+  bool _isBulkExport = false;
   String? _highlightSegmentId;
   int? _highlightStartMs;
   int? _highlightEndMs;
@@ -475,6 +499,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
         _selectedSource = source;
         _selectedSourceId = source.id;
         _selectedSourceTitle = source.title;
+        _selectedSourceKind = source.kind;
         _activeJobId = activeJobId;
         _viewedJobId = activeJobId;
         _panel = _ActivePanel.processing;
@@ -488,6 +513,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
       _selectedSource = source;
       _selectedSourceId = source.id;
       _selectedSourceTitle = source.title;
+      _selectedSourceKind = source.kind;
       _panel = _ActivePanel.sourceDetail;
     });
   }
@@ -497,10 +523,54 @@ class _DestiladorShellState extends State<DestiladorShell> {
       if (sourceId != _selectedSourceId) {
         _selectedResultLensKey = null;
         _selectedSource = null;
+        _selectedSourceKind = null;
       }
       _selectedSourceId = sourceId;
-      _selectedSourceTitle = sourceId;
+      _selectedSourceTitle = 'Carregando fonte...';
       _panel = _ActivePanel.sourceDetail;
+    });
+    unawaited(_resolveExistingSourceMetadata(sourceId));
+  }
+
+  Future<void> _resolveExistingSourceMetadata(String sourceId) async {
+    try {
+      final items = await widget.apiClient.listSources();
+      SourceItem? match;
+      for (final item in items) {
+        if (item.id == sourceId) {
+          match = item;
+          break;
+        }
+      }
+      if (!mounted || match == null || _selectedSourceId != sourceId) return;
+      setState(() {
+        _selectedSource = match;
+        _selectedSourceTitle = match!.title;
+        _selectedSourceKind = match.kind;
+      });
+    } catch (_) {
+      // Fallback silencioso caso a listagem falhe.
+    }
+  }
+
+  void _onBulkExport({
+    List<String>? scopeSourceIds,
+    String? collectionId,
+    String? collectionName,
+    List<String>? tagIds,
+    List<String>? tagNames,
+  }) {
+    if (_tabletScaffoldKey.currentState?.isDrawerOpen ?? false) {
+      Navigator.of(context).maybePop();
+    }
+    setState(() {
+      _isBulkExport = true;
+      _bulkExportSourceIds = scopeSourceIds;
+      _bulkExportCollectionId = collectionId;
+      _bulkExportCollectionName = collectionName;
+      _bulkExportTagIds = tagIds;
+      _bulkExportTagNames = tagNames;
+      _panel = _ActivePanel.exportSource;
     });
   }
 
@@ -698,7 +768,10 @@ class _DestiladorShellState extends State<DestiladorShell> {
     if (_panel == _ActivePanel.transcript) {
       setState(() => _panel = _returnPanel);
     } else if (_panel == _ActivePanel.exportSource) {
-      setState(() => _panel = _ActivePanel.sourceDetail);
+      setState(() {
+        _panel = _isBulkExport ? _ActivePanel.none : _ActivePanel.sourceDetail;
+        _isBulkExport = false;
+      });
     } else if (_panel != _ActivePanel.none) {
       _closePanel();
     }
@@ -723,6 +796,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
             );
           },
           onConnectOrPair: _showConnectPairDialog,
+          onBulkExport: _onBulkExport,
           activeJobId: _activeJobId,
           activeJobTitle: _activeJobId != null
               ? _jobSnapshotsById[_activeJobId!]?.sourceTitle
@@ -837,6 +911,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
           );
           if (_queuedJobIds.length > 1) {
             final currentIndex = _queuedJobIds.indexOf(jobId);
+            final palette = DestiladorThemeColors.of(context);
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
@@ -846,11 +921,9 @@ class _DestiladorShellState extends State<DestiladorShell> {
                     horizontal: DestiladorTokens.space4,
                     vertical: DestiladorTokens.space2,
                   ),
-                  decoration: const BoxDecoration(
-                    color: DestiladorColors.surface,
-                    border: Border(
-                      bottom: BorderSide(color: DestiladorColors.border),
-                    ),
+                  decoration: BoxDecoration(
+                    color: palette.surface,
+                    border: Border(bottom: BorderSide(color: palette.border)),
                   ),
                   child: Wrap(
                     spacing: DestiladorTokens.space2,
@@ -901,6 +974,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
           readingApi: _readingApi,
           sourceId: sourceId,
           sourceTitle: title,
+          sourceKind: _selectedSourceKind ?? _selectedSource?.kind,
           initialLensKey: _selectedResultLensKey,
           onLensChanged: (lensKey) {
             _selectedResultLensKey = lensKey;
@@ -923,7 +997,10 @@ class _DestiladorShellState extends State<DestiladorShell> {
             );
           },
           onOpenExport: () {
-            setState(() => _panel = _ActivePanel.exportSource);
+            setState(() {
+              _isBulkExport = false;
+              _panel = _ActivePanel.exportSource;
+            });
           },
           onChooseLenses: () {
             setState(() => _panel = _ActivePanel.lenses);
@@ -940,6 +1017,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
           readingApi: _readingApi,
           sourceId: sourceId,
           sourceTitle: title,
+          sourceKind: _selectedSourceKind ?? _selectedSource?.kind,
           highlightSegmentId: _highlightSegmentId,
           highlightStartMs: _highlightStartMs,
           highlightEndMs: _highlightEndMs,
@@ -951,6 +1029,26 @@ class _DestiladorShellState extends State<DestiladorShell> {
           },
         );
       case _ActivePanel.exportSource:
+        if (_isBulkExport) {
+          return ExportScreen(
+            key: ValueKey<String>(
+              'export-bulk-${_bulkExportCollectionId ?? ""}-${_bulkExportTagIds?.join(",") ?? ""}-${_bulkExportSourceIds?.join(",") ?? ""}',
+            ),
+            readingApi: _readingApi,
+            fileService: widget.fileService,
+            scopeSourceIds: _bulkExportSourceIds,
+            collectionId: _bulkExportCollectionId,
+            collectionName: _bulkExportCollectionName,
+            tagIds: _bulkExportTagIds,
+            tagNames: _bulkExportTagNames,
+            onBack: () {
+              setState(() {
+                _isBulkExport = false;
+                _panel = _ActivePanel.none;
+              });
+            },
+          );
+        }
         final sourceId = _selectedSourceId ?? '';
         final title = _selectedSourceTitle ?? _selectedSource?.title ?? 'Fonte';
         return ExportScreen(
@@ -1560,6 +1658,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
                             },
                             onOpenSource: _onOpenSource,
                             onConnectOrPair: _showConnectPairDialog,
+                            onBulkExport: _onBulkExport,
                             activeJobId: _activeJobId,
                             onOpenActiveJob: (jobId) {
                               _tabletScaffoldKey.currentState?.closeDrawer();
@@ -1774,6 +1873,7 @@ class _FirstRunPairingScreenState extends State<_FirstRunPairingScreen> {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    final palette = DestiladorThemeColors.of(context);
     return Scaffold(
       key: const Key('first_run_pairing_overlay'),
       body: SafeArea(
@@ -1789,10 +1889,10 @@ class _FirstRunPairingScreenState extends State<_FirstRunPairingScreen> {
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
-                      const Icon(
+                      Icon(
                         Icons.devices_outlined,
                         size: 44,
-                        color: DestiladorColors.action,
+                        color: palette.action,
                       ),
                       const SizedBox(height: DestiladorTokens.space3),
                       Text(
@@ -1804,7 +1904,7 @@ class _FirstRunPairingScreenState extends State<_FirstRunPairingScreen> {
                       Text(
                         'No Destilador do computador, abra Ajustes > Gerar código de pareamento e informe os dados abaixo.',
                         style: textTheme.bodyMedium?.copyWith(
-                          color: DestiladorColors.textSecondary,
+                          color: palette.textSecondary,
                         ),
                         textAlign: TextAlign.center,
                       ),
@@ -1843,7 +1943,7 @@ class _FirstRunPairingScreenState extends State<_FirstRunPairingScreen> {
                         Text(
                           _error!,
                           style: textTheme.bodySmall?.copyWith(
-                            color: DestiladorColors.danger,
+                            color: palette.danger,
                           ),
                         ),
                       ],
@@ -1852,12 +1952,12 @@ class _FirstRunPairingScreenState extends State<_FirstRunPairingScreen> {
                         key: const Key('first_run_pair_submit_button'),
                         onPressed: _submitting ? null : _submit,
                         icon: _submitting
-                            ? const SizedBox(
+                            ? SizedBox(
                                 width: 16,
                                 height: 16,
                                 child: CircularProgressIndicator(
                                   strokeWidth: 2,
-                                  color: DestiladorColors.bg,
+                                  color: palette.onAction,
                                 ),
                               )
                             : const Icon(Icons.vpn_key_outlined),
@@ -2046,7 +2146,7 @@ class _ConnectPairDialogState extends State<_ConnectPairDialog> {
               Text(
                 _error!,
                 style: Theme.of(context).textTheme.bodySmall
-                    ?.copyWith(color: DestiladorColors.danger),
+                    ?.copyWith(color: DestiladorThemeColors.of(context).danger),
               ),
             ],
           ],
@@ -2085,6 +2185,7 @@ class _PlaceholderPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    final palette = DestiladorThemeColors.of(context);
     return Center(
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(DestiladorTokens.space6),
@@ -2102,7 +2203,7 @@ class _PlaceholderPanel extends StatelessWidget {
                     icon: const Icon(Icons.arrow_back),
                   ),
                 ),
-              Icon(icon, size: 42, color: DestiladorColors.textSecondary),
+              Icon(icon, size: 42, color: palette.textSecondary),
               const SizedBox(height: DestiladorTokens.space3),
               Text(
                 title,
@@ -2113,7 +2214,7 @@ class _PlaceholderPanel extends StatelessWidget {
               Text(
                 subtitle,
                 style: textTheme.bodyMedium?.copyWith(
-                  color: DestiladorColors.textSecondary,
+                  color: palette.textSecondary,
                 ),
                 textAlign: TextAlign.center,
               ),

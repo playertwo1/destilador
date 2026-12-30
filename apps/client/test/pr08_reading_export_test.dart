@@ -228,6 +228,8 @@ class _FakeReadingApi implements DestiladorReadingApi {
   Future<ExportResult> createExport({
     String? sourceId,
     List<String>? scopeSourceIds,
+    String? collectionId,
+    List<String>? tagIds,
     String format = 'md',
     bool includeTranscript = false,
     bool includeTimestamps = true,
@@ -720,7 +722,7 @@ void main() {
       // Expande painel de detalhes para verificar precisão, origem e tempo manual
       await tester.tap(find.byKey(const Key('transcript-details-toggle')));
       await tester.pumpAndSettle();
-      expect(find.text('subtitle_segment'), findsOneWidget);
+      expect(find.text('Por legenda'), findsOneWidget);
       expect(find.text('https://example.org/ep1'), findsOneWidget);
       expect(find.text('Ir para tempo'), findsOneWidget);
 
@@ -791,6 +793,9 @@ void main() {
       expect(api.lastIncludeTranscript, isFalse);
       expect(find.textContaining('Trecho UTF-8 café.'), findsOneWidget);
       expect(find.textContaining('provided_subtitle'), findsOneWidget);
+      await tester.ensureVisible(find.text('Detalhes técnicos'));
+      await tester.tap(find.text('Detalhes técnicos'));
+      await tester.pumpAndSettle();
       expect(find.textContaining('SHA-256: abc123def456'), findsOneWidget);
 
       // Salva localmente
@@ -1295,8 +1300,8 @@ void main() {
       expect(api.patchedSettings.last['export_markdown_preset'], 'obsidian');
       expect(api.patchedSettings.last['export_include_frontmatter'], isTrue);
 
-      // Troca padrão de nome para Data + Título -> atualiza prévia e campo de destino sugerido
-      await tester.tap(find.widgetWithText(ChoiceChip, 'Data + Título'));
+      // Troca padrão de nome para Data e título -> atualiza prévia e campo de destino sugerido
+      await tester.tap(find.widgetWithText(ChoiceChip, 'Data e título'));
       await tester.pumpAndSettle();
       expect(api.lastFilenamePattern, 'date_title_slug');
       expect(pathField.controller?.text, '2026-12-25-episodio-de-teste.md');

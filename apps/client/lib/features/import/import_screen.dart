@@ -249,12 +249,21 @@ class _ImportScreenState extends State<ImportScreen> {
       }
       return 'media';
     }
+    final uri = Uri.tryParse(lower);
+    final host = (uri?.host ?? '').toLowerCase();
+    if (host == 'youtu.be' ||
+        host == 'youtube.com' ||
+        host == 'www.youtube.com' ||
+        host == 'm.youtube.com' ||
+        host == 'music.youtube.com') {
+      return 'youtube';
+    }
     if (lower.endsWith('.xml') ||
         lower.contains('rss') ||
         lower.contains('feed')) {
       return 'rss';
     }
-    final path = Uri.tryParse(lower)?.path ?? lower;
+    final path = uri?.path ?? lower;
     const mediaExts = <String>[
       '.mp3',
       '.mp4',
@@ -383,7 +392,9 @@ class _ImportScreenState extends State<ImportScreen> {
         return;
       }
 
-      final sizeBytes = int.tryParse(_sizeBytesController.text.trim());
+      final sizeBytes = _pickedFiles.length == 1
+          ? _pickedFiles.first.sizeBytes
+          : int.tryParse(_sizeBytesController.text.trim());
       final result = await widget.apiClient.preflight(
         kind: _inferKind(),
         filename: _mode == ImportInputMode.file
@@ -423,7 +434,7 @@ class _ImportScreenState extends State<ImportScreen> {
       if (!mounted) return;
       setState(() {
         _isChecking = false;
-        _errorMessage = 'Erro ao verificar preflight: $e';
+        _errorMessage = 'Erro ao verificar entrada: $e';
       });
     }
   }
@@ -541,7 +552,7 @@ class _ImportScreenState extends State<ImportScreen> {
         _errorMessage = _translatePermissionText(e.message);
         if (e.statusCode == 422 && _mode == ImportInputMode.url) {
           _rejectedAlternatives = const <String>[
-            'Use o modo Arquivo / Legenda para enviar mídia local autorizada.',
+            'Use o modo Arquivo para enviar mídia ou documento local autorizado.',
             'Ou importe uma legenda SRT/VTT UTF-8.',
           ];
         }
@@ -590,6 +601,7 @@ class _ImportScreenState extends State<ImportScreen> {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    final palette = DestiladorThemeColors.of(context);
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(DestiladorTokens.space4),
@@ -617,9 +629,10 @@ class _ImportScreenState extends State<ImportScreen> {
               ),
               const SizedBox(height: DestiladorTokens.space2),
               Text(
-                'Envie arquivos ou URLs (1 por linha, até 50) e confirme o direito de uso.',
+                'Envie arquivos locais (áudio, vídeo, legenda ou PDF, EPUB, DOCX, MD, TXT) '
+                'ou links da web (artigos, YouTube e feeds RSS, até 50) e confirme o direito de uso.',
                 style: textTheme.bodyMedium?.copyWith(
-                  color: DestiladorColors.textSecondary,
+                  color: palette.textSecondary,
                 ),
               ),
               const SizedBox(height: DestiladorTokens.space3),
@@ -631,13 +644,13 @@ class _ImportScreenState extends State<ImportScreen> {
                 children: [
                   ChoiceChip(
                     key: const Key('import_mode_file'),
-                    label: const Text('Arquivo / Legenda'),
+                    label: const Text('Arquivo'),
                     selected: _mode == ImportInputMode.file,
                     onSelected: (_) => _switchMode(ImportInputMode.file),
                   ),
                   ChoiceChip(
                     key: const Key('import_mode_url'),
-                    label: const Text('URL / RSS'),
+                    label: const Text('Link da web'),
                     selected: _mode == ImportInputMode.url,
                     onSelected: (_) => _switchMode(ImportInputMode.url),
                   ),
@@ -650,15 +663,15 @@ class _ImportScreenState extends State<ImportScreen> {
                       ),
                       decoration: BoxDecoration(
                         color: _exceedsBatchLimit
-                            ? DestiladorColors.danger.withValues(alpha: 0.16)
-                            : DestiladorColors.surface,
+                            ? palette.dangerSurface
+                            : palette.surface,
                         borderRadius: BorderRadius.circular(
                           DestiladorTokens.radiusSm,
                         ),
                         border: Border.all(
                           color: _exceedsBatchLimit
-                              ? DestiladorColors.danger
-                              : DestiladorColors.border,
+                              ? palette.danger
+                              : palette.border,
                         ),
                       ),
                       child: Text(
@@ -667,8 +680,8 @@ class _ImportScreenState extends State<ImportScreen> {
                             : '${_parsedEntries.length} ${_parsedEntries.length == 1 ? 'item' : 'itens'} (máx. $_maxBatchItems)',
                         style: textTheme.bodySmall?.copyWith(
                           color: _exceedsBatchLimit
-                              ? DestiladorColors.danger
-                              : DestiladorColors.textSecondary,
+                              ? palette.danger
+                              : palette.textSecondary,
                         ),
                       ),
                     ),
@@ -711,9 +724,8 @@ class _ImportScreenState extends State<ImportScreen> {
                     _batchResult = null;
                   }),
                   decoration: InputDecoration(
-                    labelText:
-                        'Arquivo(s) de áudio, vídeo ou legenda (1 por linha)',
-                    hintText: r'C:\midia\aula-01.srt',
+                    labelText: 'Arquivo(s): áudio, vídeo, legenda ou documento (PDF, EPUB, DOCX, MD, TXT)',
+                    hintText: r'C:\documentos\guia.pdf ou C:\midia\aula-01.srt',
                     suffixIcon: IconButton(
                       key: const Key('import_pick_files_button'),
                       tooltip: 'Selecionar arquivos',
@@ -722,18 +734,6 @@ class _ImportScreenState extends State<ImportScreen> {
                     ),
                   ),
                 ),
-                if (!_isMultiEntry && _pickedFiles.isEmpty) ...[
-                  const SizedBox(height: DestiladorTokens.space3),
-                  TextField(
-                    key: const Key('import_size_bytes_field'),
-                    controller: _sizeBytesController,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: 'Tamanho aproximado em bytes (opcional)',
-                      hintText: 'Ex.: 2048000',
-                    ),
-                  ),
-                ],
               ] else ...[
                 TextField(
                   key: const Key('import_url_field'),
@@ -748,8 +748,8 @@ class _ImportScreenState extends State<ImportScreen> {
                     _rejectedAlternatives = const <String>[];
                   }),
                   decoration: const InputDecoration(
-                    labelText: 'URL(s) de áudio/vídeo ou feed RSS autorizado — uma por linha',
-                    hintText: 'https://exemplo.com/podcast/feed.xml',
+                    labelText: 'Link(s) da web: artigo, YouTube, áudio ou feed RSS — um por linha',
+                    hintText: 'https://exemplo.com/artigo ou https://www.youtube.com/watch?v=...',
                   ),
                 ),
                 if (_hasRssEntry) ...[
@@ -818,14 +818,14 @@ class _ImportScreenState extends State<ImportScreen> {
                 child: Container(
                   padding: const EdgeInsets.all(DestiladorTokens.space3),
                   decoration: BoxDecoration(
-                    color: DestiladorColors.surface,
+                    color: palette.surface,
                     borderRadius: BorderRadius.circular(
                       DestiladorTokens.radiusSm,
                     ),
                     border: Border.all(
                       color: _permissionConfirmed
-                          ? DestiladorColors.action
-                          : DestiladorColors.border,
+                          ? palette.action
+                          : palette.border,
                     ),
                   ),
                   child: Row(
@@ -892,16 +892,16 @@ class _ImportScreenState extends State<ImportScreen> {
                 Container(
                   padding: const EdgeInsets.all(DestiladorTokens.space3),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF2D1E1E),
+                    color: palette.dangerSurface,
                     borderRadius: BorderRadius.circular(
                       DestiladorTokens.radiusSm,
                     ),
-                    border: Border.all(color: DestiladorColors.danger),
+                    border: Border.all(color: palette.danger),
                   ),
                   child: Text(
                     _errorMessage!,
                     style: textTheme.bodyMedium?.copyWith(
-                      color: DestiladorColors.danger,
+                      color: palette.danger,
                     ),
                   ),
                 ),
@@ -933,12 +933,12 @@ class _ImportScreenState extends State<ImportScreen> {
                     key: const Key('import_submit_button'),
                     onPressed: _canImport ? _submitImport : null,
                     icon: _isSubmitting
-                        ? const SizedBox(
+                        ? SizedBox(
                             width: 16,
                             height: 16,
                             child: CircularProgressIndicator(
                               strokeWidth: 2,
-                              color: DestiladorColors.bg,
+                              color: palette.onAction,
                             ),
                           )
                         : const Icon(Icons.file_upload_outlined),
@@ -967,15 +967,14 @@ class _PreflightCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
-    final borderColor = result.supported
-        ? DestiladorColors.action
-        : DestiladorColors.warning;
+    final palette = DestiladorThemeColors.of(context);
+    final borderColor = result.supported ? palette.action : palette.warning;
 
     return Container(
       key: const Key('import_preflight_card'),
       padding: const EdgeInsets.all(DestiladorTokens.space4),
       decoration: BoxDecoration(
-        color: DestiladorColors.surface,
+        color: palette.surface,
         borderRadius: BorderRadius.circular(DestiladorTokens.radiusMd),
         border: Border.all(color: borderColor),
       ),
@@ -994,7 +993,7 @@ class _PreflightCard extends StatelessWidget {
               Expanded(
                 child: Text(
                   result.supported
-                      ? 'Preflight aprovado'
+                      ? 'Verificação aprovada'
                       : 'Entrada não suportada automaticamente',
                   style: textTheme.titleMedium?.copyWith(color: borderColor),
                 ),
@@ -1009,8 +1008,8 @@ class _PreflightCard extends StatelessWidget {
               Text('Idioma: $language', style: textTheme.bodySmall),
               Text(
                 result.requiresAsr
-                    ? 'Transcrição (ASR): necessária'
-                    : 'Transcrição (ASR): não necessária',
+                    ? 'Transcrição automática: necessária'
+                    : 'Transcrição automática: não necessária',
                 style: textTheme.bodySmall,
               ),
               Text(
@@ -1025,18 +1024,14 @@ class _PreflightCard extends StatelessWidget {
             const SizedBox(height: DestiladorTokens.space2),
             Text(
               'Aviso: processamento envolve envio para serviço remoto.',
-              style: textTheme.bodySmall?.copyWith(
-                color: DestiladorColors.warning,
-              ),
+              style: textTheme.bodySmall?.copyWith(color: palette.warning),
             ),
           ],
           for (final warning in result.warnings) ...[
             const SizedBox(height: DestiladorTokens.space1),
             Text(
               '• ${warning.toLowerCase().contains('confirm_permission') ? 'Confirme que você tem direito de processar esta fonte.' : warning}',
-              style: textTheme.bodySmall?.copyWith(
-                color: DestiladorColors.warning,
-              ),
+              style: textTheme.bodySmall?.copyWith(color: palette.warning),
             ),
           ],
         ],
@@ -1057,22 +1052,21 @@ class _RejectedUrlCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    final palette = DestiladorThemeColors.of(context);
     return Container(
       key: const Key('import_url_rejected_card'),
       padding: const EdgeInsets.all(DestiladorTokens.space4),
       decoration: BoxDecoration(
-        color: const Color(0xFF2B2418),
+        color: palette.warningSurface,
         borderRadius: BorderRadius.circular(DestiladorTokens.radiusMd),
-        border: Border.all(color: DestiladorColors.warning),
+        border: Border.all(color: palette.warning),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
             'Alternativa legal recomendada',
-            style: textTheme.titleMedium?.copyWith(
-              color: DestiladorColors.warning,
-            ),
+            style: textTheme.titleMedium?.copyWith(color: palette.warning),
           ),
           const SizedBox(height: DestiladorTokens.space2),
           for (final alt in alternatives) ...[
@@ -1083,7 +1077,7 @@ class _RejectedUrlCard extends StatelessWidget {
           OutlinedButton.icon(
             onPressed: onSwitchToFile,
             icon: const Icon(Icons.upload_file),
-            label: const Text('Alternar para Arquivo / Legenda'),
+            label: const Text('Alternar para Arquivo'),
           ),
         ],
       ),
@@ -1100,16 +1094,15 @@ class _BatchPreflightCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    final palette = DestiladorThemeColors.of(context);
     final hasIssues = result.unsupportedCount > 0 || result.duplicateCount > 0;
-    final borderColor = hasIssues
-        ? DestiladorColors.warning
-        : DestiladorColors.action;
+    final borderColor = hasIssues ? palette.warning : palette.action;
 
     return Container(
       key: const Key('import_batch_preflight_card'),
       padding: const EdgeInsets.all(DestiladorTokens.space4),
       decoration: BoxDecoration(
-        color: DestiladorColors.surface,
+        color: palette.surface,
         borderRadius: BorderRadius.circular(DestiladorTokens.radiusMd),
         border: Border.all(color: borderColor),
       ),
@@ -1117,7 +1110,7 @@ class _BatchPreflightCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Preflight do lote: ${result.supportedCount} prontos, '
+            'Verificação do lote: ${result.supportedCount} prontos, '
             '${result.duplicateCount} duplicados, '
             '${result.unsupportedCount} recusados',
             style: textTheme.titleMedium?.copyWith(color: borderColor),
@@ -1137,10 +1130,10 @@ class _BatchPreflightCard extends StatelessWidget {
                         : Icons.check_circle_outline,
                     size: 18,
                     color: !item.supported
-                        ? DestiladorColors.danger
+                        ? palette.danger
                         : item.duplicate
-                        ? DestiladorColors.warning
-                        : DestiladorColors.action,
+                        ? palette.warning
+                        : palette.action,
                   ),
                   const SizedBox(width: DestiladorTokens.space2),
                   Expanded(
@@ -1152,14 +1145,14 @@ class _BatchPreflightCard extends StatelessWidget {
                           Text(
                             'Duplicata detectada',
                             style: textTheme.bodySmall?.copyWith(
-                              color: DestiladorColors.warning,
+                              color: palette.warning,
                             ),
                           ),
                         for (final warning in item.warnings)
                           Text(
                             '• $warning',
                             style: textTheme.bodySmall?.copyWith(
-                              color: DestiladorColors.warning,
+                              color: palette.warning,
                             ),
                           ),
                       ],
@@ -1197,16 +1190,15 @@ class _BatchResultCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    final palette = DestiladorThemeColors.of(context);
     final hasWarnings = result.duplicateCount > 0 || result.errorCount > 0;
-    final borderColor = hasWarnings
-        ? DestiladorColors.warning
-        : DestiladorColors.action;
+    final borderColor = hasWarnings ? palette.warning : palette.action;
 
     return Container(
       key: const Key('import_batch_result_card'),
       padding: const EdgeInsets.all(DestiladorTokens.space4),
       decoration: BoxDecoration(
-        color: DestiladorColors.surface,
+        color: palette.surface,
         borderRadius: BorderRadius.circular(DestiladorTokens.radiusMd),
         border: Border.all(color: borderColor),
       ),
@@ -1234,10 +1226,10 @@ class _BatchResultCard extends StatelessWidget {
                         : Icons.error_outline,
                     size: 18,
                     color: item.isCreated
-                        ? DestiladorColors.action
+                        ? palette.action
                         : item.isDuplicate
-                        ? DestiladorColors.warning
-                        : DestiladorColors.danger,
+                        ? palette.warning
+                        : palette.danger,
                   ),
                   const SizedBox(width: DestiladorTokens.space2),
                   Expanded(
@@ -1251,8 +1243,8 @@ class _BatchResultCard extends StatelessWidget {
                             item.errorMessage!,
                             style: textTheme.bodySmall?.copyWith(
                               color: item.isError
-                                  ? DestiladorColors.danger
-                                  : DestiladorColors.warning,
+                                  ? palette.danger
+                                  : palette.warning,
                             ),
                           ),
                       ],

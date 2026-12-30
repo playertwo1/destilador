@@ -719,7 +719,7 @@ void main() {
         );
         await tester.pump(const Duration(milliseconds: 50));
 
-        expect(find.text('Atualização ao vivo (SSE)'), findsOneWidget);
+        expect(find.text('Tempo real'), findsOneWidget);
         final live = tester.widget<Semantics>(
           find.byKey(const Key('job_state_live_region')),
         );
@@ -774,7 +774,7 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.text('Polling (fallback)'), findsOneWidget);
+        expect(find.text('Atualização periódica'), findsOneWidget);
         expect(
           find.byKey(const Key('job_sse_fallback_banner')),
           findsOneWidget,

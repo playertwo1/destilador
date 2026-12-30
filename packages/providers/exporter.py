@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import re
 import tempfile
 import unicodedata
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -15,8 +17,9 @@ from packages.domain.errors import DestiladorError, ErrorCode
 from packages.domain.models import new_uuid, utc_now_iso
 from packages.domain.proof import derive_precision, format_ms_range, has_word_times
 from packages.storage.db import Database, chunked
+from packages.storage.repositories import resolve_group_scope
 
-SUPPORTED_EXPORT_FORMATS: tuple[str, ...] = ("md", "txt", "json", "srt")
+SUPPORTED_EXPORT_FORMATS: tuple[str, ...] = ("md", "txt", "json", "srt", "zip")
 SUPPORTED_MARKDOWN_PRESETS: tuple[str, ...] = ("default", "obsidian", "logseq", "minimal")
 SUPPORTED_FILENAME_PATTERNS: tuple[str, ...] = ("export_id", "title_slug", "date_title_slug")
 _MAX_FILENAME_STEM_LENGTH = 120
@@ -36,6 +39,7 @@ _MEDIA_TYPES: dict[str, str] = {
     "txt": "text/plain; charset=utf-8",
     "json": "application/json; charset=utf-8",
     "srt": "application/x-subrip; charset=utf-8",
+    "zip": "application/zip",
 }
 
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
@@ -129,6 +133,7 @@ def _build_suggested_filename(
     fmt: str,
     filename_pattern: str,
     exported_at: str,
+    collection_name: str | None = None,
 ) -> str:
     """Gera nome de arquivo sanitizado conforme o padrão solicitado (<= 120 chars no stem)."""
     default_stem = f"destilador-{export_id}"
@@ -138,7 +143,13 @@ def _build_suggested_filename(
     short_id = export_id[:8]
     date_prefix = exported_at[:10] if re.match(r"^\d{4}-\d{2}-\d{2}", exported_at) else "export"
 
-    if len(bundle) == 1:
+    if fmt == "zip" and collection_name:
+        col_slug = _slugify_title(collection_name)
+        if col_slug and col_slug.lower() not in _WINDOWS_RESERVED_NAMES:
+            base_stem = col_slug
+        else:
+            base_stem = f"destilador-{len(bundle)}-fontes-{short_id}"
+    elif len(bundle) == 1:
         title_slug = _slugify_title(str(bundle[0]["source"]["title"]))
         if title_slug and title_slug.lower() not in _WINDOWS_RESERVED_NAMES:
             base_stem = title_slug
@@ -271,12 +282,18 @@ def _load_export_bundle(
     *,
     source_id: str | None,
     scope_source_ids: list[str] | None,
+    collection_id: str | None = None,
+    tag_ids: list[str] | None = None,
     include_transcript: bool,
     include_insights: bool,
     include_highlights: bool = True,
     include_notes: bool = True,
     require_transcript: bool,
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    scope_meta: dict[str, Any] = {}
+    clean_collection_id = collection_id.strip() if isinstance(collection_id, str) else ""
+    has_collection_or_tags = bool(clean_collection_id) or (tag_ids is not None and len(tag_ids) > 0)
+
     with db.connect() as conn:
         if source_id is not None:
             src_rows = conn.execute(
@@ -293,6 +310,42 @@ def _load_export_bundle(
                     ErrorCode.NOT_FOUND,
                     "Fonte não encontrada.",
                     status_code=404,
+                )
+        elif has_collection_or_tags:
+            resolved_ids, scope_meta = resolve_group_scope(
+                conn,
+                scope_source_ids=scope_source_ids,
+                collection_id=clean_collection_id or None,
+                tag_ids=tag_ids,
+            )
+            if not resolved_ids:
+                raise DestiladorError(
+                    ErrorCode.VALIDATION_ERROR,
+                    "Escopo de exportação vazio: nenhuma fonte ativa encontrada "
+                    "para os filtros selecionados.",
+                    status_code=422,
+                )
+            rows_by_id: dict[str, Any] = {}
+            for sid_chunk in chunked(resolved_ids):
+                placeholders = ",".join("?" for _ in sid_chunk)
+                chunk_rows = conn.execute(
+                    f"""
+                    SELECT id, kind, canonical_url, external_id, title,
+                           duration_ms, language, permission_basis, created_at
+                    FROM sources
+                    WHERE id IN ({placeholders}) AND deleted_at IS NULL
+                    """,
+                    sid_chunk,
+                ).fetchall()
+                for row in chunk_rows:
+                    rows_by_id[str(row["id"])] = row
+            src_rows = [rows_by_id[sid] for sid in resolved_ids if sid in rows_by_id]
+            if not src_rows:
+                raise DestiladorError(
+                    ErrorCode.VALIDATION_ERROR,
+                    "Escopo de exportação vazio: nenhuma fonte ativa encontrada "
+                    "para os filtros selecionados.",
+                    status_code=422,
                 )
         elif scope_source_ids is not None:
             deduped = list(dict.fromkeys(s.strip() for s in scope_source_ids if s and s.strip()))
@@ -623,7 +676,7 @@ def _load_export_bundle(
                 }
             )
 
-    return bundle
+    return bundle, scope_meta
 
 
 def _render_markdown_default(
@@ -1241,9 +1294,8 @@ def _render_srt(bundle: list[dict[str, Any]]) -> str:
     return "\n".join(blocks)
 
 
-def _atomic_write_utf8(target_path: Path, content: str) -> tuple[str, int]:
-    """Grava arquivo UTF-8 atomicamente e retorna `(sha256, bytes)`."""
-    content_bytes = content.encode("utf-8")
+def _atomic_write_bytes(target_path: Path, content_bytes: bytes) -> tuple[str, int]:
+    """Grava arquivo binário atomicamente e retorna `(sha256, bytes)`."""
     digest = hashlib.sha256(content_bytes).hexdigest()
     target_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -1265,6 +1317,129 @@ def _atomic_write_utf8(target_path: Path, content: str) -> tuple[str, int]:
     return digest, len(content_bytes)
 
 
+def _atomic_write_utf8(target_path: Path, content: str) -> tuple[str, int]:
+    """Grava arquivo UTF-8 atomicamente e retorna `(sha256, bytes)`."""
+    return _atomic_write_bytes(target_path, content.encode("utf-8"))
+
+
+def _build_zip_entry_filename(
+    entry: dict[str, Any],
+    *,
+    index: int,
+    filename_pattern: str,
+    exported_at: str,
+    used_names: set[str],
+) -> str:
+    """Gera nome `.md` seguro, determinístico e sem colisões dentro de um ZIP."""
+    source = entry["source"]
+    source_id = str(source.get("id") or f"fonte-{index + 1}")
+    short_id = re.sub(r"[^A-Za-z0-9_-]+", "", source_id)[:8] or f"src{index + 1}"
+    fallback_stem = f"fonte-{index + 1}-{short_id}"
+    date_prefix = exported_at[:10] if re.match(r"^\d{4}-\d{2}-\d{2}", exported_at) else "export"
+
+    if filename_pattern == "export_id":
+        base_stem = _clamp_filename_stem(f"destilador-{short_id}", fallback_stem)
+    else:
+        title_slug = _slugify_title(str(source.get("title") or ""))
+        if not title_slug or title_slug.lower() in _WINDOWS_RESERVED_NAMES:
+            title_slug = fallback_stem
+        if filename_pattern == "date_title_slug":
+            max_slug = _MAX_FILENAME_STEM_LENGTH - len(date_prefix) - 1
+            trimmed = title_slug[:max_slug].rstrip("-.") or fallback_stem
+            base_stem = _clamp_filename_stem(
+                f"{date_prefix}-{trimmed}", f"{date_prefix}-{short_id}"
+            )
+        else:
+            base_stem = _clamp_filename_stem(title_slug, fallback_stem)
+
+    candidate = f"{base_stem}.md"
+    lowered = candidate.lower()
+    if lowered not in used_names:
+        used_names.add(lowered)
+        return candidate
+
+    suffix_num = 2
+    while True:
+        suffix = f"-{suffix_num}"
+        max_base = _MAX_FILENAME_STEM_LENGTH - len(suffix)
+        trimmed_base = base_stem[:max_base].rstrip("-.") or fallback_stem[:max_base]
+        stem_with_suffix = _clamp_filename_stem(
+            f"{trimmed_base}{suffix}", f"{fallback_stem}{suffix}"
+        )
+        candidate = f"{stem_with_suffix}.md"
+        lowered = candidate.lower()
+        if lowered not in used_names:
+            used_names.add(lowered)
+            return candidate
+        suffix_num += 1
+
+
+def _parse_zip_date_time(exported_at: str) -> tuple[int, int, int, int, int, int]:
+    match = re.match(
+        r"^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})",
+        exported_at.strip(),
+    )
+    if match:
+        year = max(1980, int(match.group(1)))
+        return (
+            year,
+            int(match.group(2)),
+            int(match.group(3)),
+            int(match.group(4)),
+            int(match.group(5)),
+            int(match.group(6)),
+        )
+    return (2026, 1, 1, 0, 0, 0)
+
+
+def _render_zip_bytes(
+    bundle: list[dict[str, Any]],
+    *,
+    include_transcript: bool,
+    include_timestamps: bool,
+    include_insights: bool,
+    include_highlights: bool,
+    include_notes: bool,
+    markdown_preset: str,
+    include_frontmatter: bool,
+    filename_pattern: str,
+    exported_at: str,
+) -> tuple[bytes, list[str]]:
+    """Empacota cada fonte do bundle como arquivo `.md` individual em um ZIP determinístico."""
+    buffer = io.BytesIO()
+    used_names: set[str] = set()
+    archive_entries: list[str] = []
+    zip_dt = _parse_zip_date_time(exported_at)
+
+    with zipfile.ZipFile(buffer, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for idx, entry in enumerate(bundle):
+            entry_name = _build_zip_entry_filename(
+                entry,
+                index=idx,
+                filename_pattern=filename_pattern,
+                exported_at=exported_at,
+                used_names=used_names,
+            )
+            md_content = _render_markdown(
+                [entry],
+                include_transcript=include_transcript,
+                include_timestamps=include_timestamps,
+                include_insights=include_insights,
+                include_highlights=include_highlights,
+                include_notes=include_notes,
+                markdown_preset=markdown_preset,
+                include_frontmatter=include_frontmatter,
+                exported_at=exported_at,
+            )
+            info = zipfile.ZipInfo(filename=entry_name, date_time=zip_dt)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16
+            zf.writestr(info, md_content.encode("utf-8"))
+            archive_entries.append(entry_name)
+
+    return buffer.getvalue(), archive_entries
+
+
 def _resolve_overall_subtitle_origin(bundle: list[dict[str, Any]]) -> str | None:
     origins = {entry["subtitle_origin"] for entry in bundle if entry["subtitle_origin"]}
     if not origins:
@@ -1280,6 +1455,8 @@ def create_export(
     *,
     source_id: str | None = None,
     scope_source_ids: list[str] | None = None,
+    collection_id: str | None = None,
+    tag_ids: list[str] | None = None,
     fmt: str = "md",
     include_transcript: bool = False,
     include_timestamps: bool = True,
@@ -1290,7 +1467,7 @@ def create_export(
     include_frontmatter: bool | None = None,
     filename_pattern: str = "export_id",
 ) -> dict[str, Any]:
-    """Gera exportação UTF-8 segura (`md`/`txt`/`json`/`srt`) e persiste metadados (AC-12)."""
+    """Gera exportação segura (`md`/`txt`/`json`/`srt`/`zip`) e persiste metadados (AC-12)."""
     normalized_fmt = fmt.strip().lower() if isinstance(fmt, str) else ""
     if normalized_fmt not in SUPPORTED_EXPORT_FORMATS:
         supported = ", ".join(SUPPORTED_EXPORT_FORMATS)
@@ -1328,10 +1505,12 @@ def create_export(
     )
 
     require_transcript = normalized_fmt == "srt"
-    bundle = _load_export_bundle(
+    bundle, scope_meta = _load_export_bundle(
         db,
         source_id=source_id,
         scope_source_ids=scope_source_ids,
+        collection_id=collection_id,
+        tag_ids=tag_ids,
         include_transcript=include_transcript,
         include_insights=include_insights,
         include_highlights=include_highlights and not require_transcript,
@@ -1340,7 +1519,23 @@ def create_export(
     )
 
     exported_at = utc_now_iso()
-    if normalized_fmt == "md":
+    archive_entries: list[str] = []
+    zip_bytes: bytes | None = None
+    content = ""
+    if normalized_fmt == "zip":
+        zip_bytes, archive_entries = _render_zip_bytes(
+            bundle,
+            include_transcript=include_transcript,
+            include_timestamps=include_timestamps,
+            include_insights=include_insights,
+            include_highlights=include_highlights,
+            include_notes=include_notes,
+            markdown_preset=normalized_preset,
+            include_frontmatter=resolved_include_frontmatter,
+            filename_pattern=normalized_pattern,
+            exported_at=exported_at,
+        )
+    elif normalized_fmt == "md":
         content = _render_markdown(
             bundle,
             include_transcript=include_transcript,
@@ -1376,17 +1571,26 @@ def create_export(
 
     export_id = new_uuid()
     safe_rel_name = f"{export_id}.{normalized_fmt}"
+    collection_name = (
+        str(scope_meta["collection_name"])
+        if isinstance(scope_meta.get("collection_name"), str)
+        else None
+    )
     suggested_filename = _build_suggested_filename(
         bundle,
         export_id=export_id,
         fmt=normalized_fmt,
         filename_pattern=normalized_pattern,
         exported_at=exported_at,
+        collection_name=collection_name,
     )
     resolved_exports_dir = Path(exports_dir).resolve()
     target_path = resolved_exports_dir / safe_rel_name
 
-    content_hash, byte_count = _atomic_write_utf8(target_path, content)
+    if zip_bytes is not None:
+        content_hash, byte_count = _atomic_write_bytes(target_path, zip_bytes)
+    else:
+        content_hash, byte_count = _atomic_write_utf8(target_path, content)
     if suggested_filename != f"destilador-{export_id}.{normalized_fmt}":
         meta_path = resolved_exports_dir / f"{safe_rel_name}.meta.json"
         _atomic_write_utf8(
@@ -1430,6 +1634,8 @@ def create_export(
     return {
         "export_id": export_id,
         "source_id": db_source_id,
+        "source_count": len(bundle),
+        "archive_entries": archive_entries,
         "format": normalized_fmt,
         "content_hash": content_hash,
         "bytes": byte_count,

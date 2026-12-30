@@ -43,6 +43,7 @@ class ResultScreen extends StatefulWidget {
     required this.readingApi,
     required this.sourceId,
     required this.sourceTitle,
+    this.sourceKind,
     this.initialLensKey,
     this.onLensChanged,
     required this.onOpenEvidence,
@@ -55,6 +56,7 @@ class ResultScreen extends StatefulWidget {
   final DestiladorReadingApi readingApi;
   final String sourceId;
   final String sourceTitle;
+  final String? sourceKind;
   final String? initialLensKey;
   final void Function(String? lensKey)? onLensChanged;
   final void Function(
@@ -87,6 +89,12 @@ class _ResultScreenState extends State<ResultScreen> {
   String? _noteError;
   String? _selectedLensKey;
   String? _selectedSupportKind;
+
+  bool get _isTimed {
+    final explicit = _response?.isTimed;
+    if (explicit != null) return explicit;
+    return isTimedSourceKind(widget.sourceKind ?? _response?.sourceKind);
+  }
 
   @override
   void initState() {
@@ -246,10 +254,12 @@ class _ResultScreenState extends State<ResultScreen> {
     final confirmed = await showDestructiveConfirmDialog(
       context,
       title: 'Excluir destaque salvo?',
-      itemLabel: highlight.formattedRange,
-      message:
-          'Esta ação remove permanentemente o destaque e qualquer nota '
-          'vinculada a ele. A transcrição original não será alterada.',
+      itemLabel: _isTimed ? highlight.formattedRange : 'Trecho destacado',
+      message: _isTimed
+          ? 'Esta ação remove permanentemente o destaque e qualquer nota '
+                'vinculada a ele. A transcrição original não será alterada.'
+          : 'Esta ação remove permanentemente o destaque e qualquer nota '
+                'vinculada a ele. O texto original não será alterado.',
       confirmLabel: 'Excluir',
     );
     if (!confirmed ||
@@ -342,6 +352,7 @@ class _ResultScreenState extends State<ResultScreen> {
   }
 
   Widget _buildErrorState(TextTheme textTheme) {
+    final palette = DestiladorThemeColors.of(context);
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(DestiladorTokens.space6),
@@ -350,9 +361,7 @@ class _ResultScreenState extends State<ResultScreen> {
           children: <Widget>[
             Text(
               _error ?? 'Erro ao carregar resultados.',
-              style: textTheme.bodyLarge?.copyWith(
-                color: DestiladorColors.danger,
-              ),
+              style: textTheme.bodyLarge?.copyWith(color: palette.danger),
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: DestiladorTokens.space4),
@@ -375,8 +384,11 @@ class _ResultScreenState extends State<ResultScreen> {
         if (widget.onOpenTranscript != null)
           OutlinedButton.icon(
             onPressed: widget.onOpenTranscript,
-            icon: const Icon(Icons.subtitles_outlined, size: 18),
-            label: const Text('Transcrição'),
+            icon: Icon(
+              _isTimed ? Icons.subtitles_outlined : Icons.article_outlined,
+              size: 18,
+            ),
+            label: Text(_isTimed ? 'Transcrição' : 'Texto original'),
           ),
         if (widget.onOpenExport != null)
           OutlinedButton.icon(
@@ -406,8 +418,12 @@ class _ResultScreenState extends State<ResultScreen> {
             const SizedBox(height: DestiladorTokens.space1),
             Text(
               buckets.isEmpty
-                  ? 'Nenhuma janela com evidência validada ainda.'
-                  : '${buckets.length} janela(s) derivada(s) exclusivamente de evidências válidas. Toque em uma barra para abrir a transcrição.',
+                  ? (_isTimed
+                        ? 'Nenhuma janela com evidência validada ainda.'
+                        : 'Nenhuma seção com evidência validada ainda.')
+                  : (_isTimed
+                        ? '${buckets.length} janela(s) derivada(s) exclusivamente de evidências válidas. Toque em uma barra para abrir a transcrição.'
+                        : '${buckets.length} seção(ões) derivada(s) exclusivamente de evidências válidas. Toque em uma barra para abrir o texto original.'),
               style: textTheme.bodySmall,
             ),
             if (buckets.isNotEmpty) ...<Widget>[
@@ -415,8 +431,9 @@ class _ResultScreenState extends State<ResultScreen> {
               for (final bucket in buckets) ...<Widget>[
                 Semantics(
                   button: true,
-                  label:
-                      'Janela ${bucket.formattedRange}: ${bucket.insightCount} insight(s), pontuação ${bucket.score.toStringAsFixed(0)}. Abrir na transcrição.',
+                  label: _isTimed
+                      ? 'Janela ${bucket.formattedRange}: ${bucket.insightCount} insight(s), pontuação ${bucket.score.toStringAsFixed(0)}. Abrir na transcrição.'
+                      : 'Seção ${bucket.formattedRange}: ${bucket.insightCount} insight(s), pontuação ${bucket.score.toStringAsFixed(0)}. Abrir no texto original.',
                   child: InkWell(
                     borderRadius: BorderRadius.circular(
                       DestiladorTokens.radiusSm,
@@ -664,73 +681,89 @@ class _ResultScreenState extends State<ResultScreen> {
               const SizedBox(height: DestiladorTokens.space3),
               Text('Evidências', style: textTheme.labelMedium),
               const SizedBox(height: DestiladorTokens.space2),
-              for (final ev in insight.evidence) ...<Widget>[
-                Semantics(
-                  button: true,
-                  label: 'Evidência ${ev.formattedRange}: ${ev.quote}',
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(
-                      DestiladorTokens.radiusSm,
-                    ),
-                    onTap: () => widget.onOpenEvidence(
-                      ev.sourceId.isNotEmpty ? ev.sourceId : widget.sourceId,
-                      ev.segmentId.isNotEmpty ? ev.segmentId : null,
-                      ev.startMs,
-                      ev.endMs,
-                    ),
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(
-                        minHeight: DestiladorTokens.minTouchTarget,
-                      ),
-                      child: Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(DestiladorTokens.space3),
-                        decoration: BoxDecoration(
-                          color: DestiladorThemeColors.of(context).surfaceLow,
-                          borderRadius: BorderRadius.circular(
-                            DestiladorTokens.radiusSm,
-                          ),
-                          border: Border.all(
-                            color: DestiladorThemeColors.of(context).border,
-                          ),
+              for (
+                var idx = 0;
+                idx < insight.evidence.length;
+                idx++
+              ) ...<Widget>[
+                Builder(
+                  builder: (context) {
+                    final ev = insight.evidence[idx];
+                    final evLocation = _isTimed
+                        ? ev.formattedRange
+                        : 'Trecho ${(ev.segmentOrdinal ?? idx) + 1}';
+                    return Semantics(
+                      button: true,
+                      label: 'Evidência $evLocation: ${ev.quote}',
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(
+                          DestiladorTokens.radiusSm,
                         ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            Wrap(
-                              spacing: DestiladorTokens.space2,
-                              runSpacing: 2,
-                              crossAxisAlignment: WrapCrossAlignment.center,
+                        onTap: () => widget.onOpenEvidence(
+                          ev.sourceId.isNotEmpty
+                              ? ev.sourceId
+                              : widget.sourceId,
+                          ev.segmentId.isNotEmpty ? ev.segmentId : null,
+                          ev.startMs,
+                          ev.endMs,
+                        ),
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(
+                            minHeight: DestiladorTokens.minTouchTarget,
+                          ),
+                          child: Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(
+                              DestiladorTokens.space3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: palette.surfaceLow,
+                              borderRadius: BorderRadius.circular(
+                                DestiladorTokens.radiusSm,
+                              ),
+                              border: Border.all(color: palette.border),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: <Widget>[
-                                Text(
-                                  ev.formattedRange,
-                                  style: textTheme.labelLarge?.copyWith(
-                                    color: DestiladorThemeColors.of(context)
-                                        .action,
-                                    fontFeatures:
-                                        DestiladorTokens.tabularFigures,
+                                Wrap(
+                                  spacing: DestiladorTokens.space2,
+                                  runSpacing: 2,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: <Widget>[
+                                    Text(
+                                      evLocation,
+                                      style: textTheme.labelLarge?.copyWith(
+                                        color: palette.action,
+                                        fontFeatures:
+                                            DestiladorTokens.tabularFigures,
+                                      ),
+                                    ),
+                                    if (_isTimed)
+                                      Text(
+                                        formatTranscriptPrecisionLabel(
+                                          ev.timestampPrecision,
+                                        ),
+                                        style: textTheme.bodySmall,
+                                      ),
+                                  ],
+                                ),
+                                if (ev.quote.isNotEmpty) ...<Widget>[
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    ev.quote,
+                                    style: textTheme.bodySmall?.copyWith(
+                                      color: palette.text,
+                                    ),
                                   ),
-                                ),
-                                Text(
-                                  ev.timestampPrecision,
-                                  style: textTheme.bodySmall,
-                                ),
+                                ],
                               ],
                             ),
-                            if (ev.quote.isNotEmpty) ...<Widget>[
-                              const SizedBox(height: 4),
-                              Text(
-                                ev.quote,
-                                style: textTheme.bodySmall?.copyWith(
-                                  color: DestiladorThemeColors.of(context).text,
-                                ),
-                              ),
-                            ],
-                          ],
+                          ),
                         ),
                       ),
-                    ),
-                  ),
+                    );
+                  },
                 ),
                 const SizedBox(height: DestiladorTokens.space2),
               ],
@@ -742,6 +775,7 @@ class _ResultScreenState extends State<ResultScreen> {
   }
 
   Widget _buildNotesSection(TextTheme textTheme) {
+    final palette = DestiladorThemeColors.of(context);
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(DestiladorTokens.space4),
@@ -768,9 +802,7 @@ class _ResultScreenState extends State<ResultScreen> {
               const SizedBox(height: DestiladorTokens.space2),
               Text(
                 _noteError!,
-                style: textTheme.bodySmall?.copyWith(
-                  color: DestiladorColors.danger,
-                ),
+                style: textTheme.bodySmall?.copyWith(color: palette.danger),
               ),
             ],
             const SizedBox(height: DestiladorTokens.space3),
@@ -792,11 +824,11 @@ class _ResultScreenState extends State<ResultScreen> {
                   width: double.infinity,
                   padding: const EdgeInsets.all(DestiladorTokens.space3),
                   decoration: BoxDecoration(
-                    color: DestiladorColors.bg,
+                    color: palette.bg,
                     borderRadius: BorderRadius.circular(
                       DestiladorTokens.radiusSm,
                     ),
-                    border: Border.all(color: DestiladorColors.border),
+                    border: Border.all(color: palette.border),
                   ),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -818,9 +850,9 @@ class _ResultScreenState extends State<ResultScreen> {
                                   strokeWidth: 2,
                                 ),
                               )
-                            : const Icon(
+                            : Icon(
                                 Icons.delete_outline,
-                                color: DestiladorColors.textSecondary,
+                                color: palette.textSecondary,
                               ),
                       ),
                     ],
@@ -833,9 +865,7 @@ class _ResultScreenState extends State<ResultScreen> {
               const SizedBox(height: DestiladorTokens.space4),
               Text(
                 'Destaques salvos (${_highlights.length})',
-                style: textTheme.titleSmall?.copyWith(
-                  color: DestiladorColors.warning,
-                ),
+                style: textTheme.titleSmall?.copyWith(color: palette.warning),
               ),
               const SizedBox(height: DestiladorTokens.space2),
               for (final hl in _highlights) ...<Widget>[
@@ -843,11 +873,11 @@ class _ResultScreenState extends State<ResultScreen> {
                   key: Key('result-highlight-${hl.id}'),
                   width: double.infinity,
                   decoration: BoxDecoration(
-                    color: DestiladorColors.bg,
+                    color: palette.bg,
                     borderRadius: BorderRadius.circular(
                       DestiladorTokens.radiusSm,
                     ),
-                    border: Border.all(color: DestiladorColors.border),
+                    border: Border.all(color: palette.border),
                   ),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -856,7 +886,7 @@ class _ResultScreenState extends State<ResultScreen> {
                         child: Semantics(
                           button: true,
                           label:
-                              'Abrir destaque em ${hl.formattedRange}: ${hl.quote}',
+                              'Abrir destaque em ${_isTimed ? hl.formattedRange : "trecho destacado"}: ${hl.quote}',
                           child: InkWell(
                             key: Key('result-highlight-jump-${hl.id}'),
                             onTap: () => widget.onOpenEvidence(
@@ -886,9 +916,11 @@ class _ResultScreenState extends State<ResultScreen> {
                                           WrapCrossAlignment.center,
                                       children: <Widget>[
                                         Text(
-                                          hl.formattedRange,
+                                          _isTimed
+                                              ? hl.formattedRange
+                                              : 'Trecho destacado',
                                           style: textTheme.labelLarge?.copyWith(
-                                            color: DestiladorColors.warning,
+                                            color: palette.warning,
                                             fontFeatures:
                                                 DestiladorTokens.tabularFigures,
                                           ),
@@ -903,7 +935,7 @@ class _ResultScreenState extends State<ResultScreen> {
                                     Text(
                                       hl.quote,
                                       style: textTheme.bodySmall?.copyWith(
-                                        color: DestiladorColors.text,
+                                        color: palette.text,
                                       ),
                                     ),
                                     if (hl.note != null &&
@@ -912,7 +944,7 @@ class _ResultScreenState extends State<ResultScreen> {
                                       Text(
                                         hl.note!,
                                         style: textTheme.bodySmall?.copyWith(
-                                          color: DestiladorColors.warning,
+                                          color: palette.warning,
                                         ),
                                       ),
                                     ],
@@ -937,9 +969,9 @@ class _ResultScreenState extends State<ResultScreen> {
                                   strokeWidth: 2,
                                 ),
                               )
-                            : const Icon(
+                            : Icon(
                                 Icons.delete_outline,
-                                color: DestiladorColors.textSecondary,
+                                color: palette.textSecondary,
                               ),
                       ),
                     ],

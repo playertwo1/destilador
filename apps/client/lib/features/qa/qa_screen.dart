@@ -66,6 +66,8 @@ class _QaScreenState extends State<QaScreen> {
   bool _sending = false;
   String? _pendingQuestion;
   String? _error;
+  final Set<QaResponse> _savingNoteResponses = <QaResponse>{};
+  final Set<QaResponse> _savedNoteResponses = <QaResponse>{};
 
   @override
   void initState() {
@@ -389,10 +391,11 @@ class _QaScreenState extends State<QaScreen> {
                         ),
                         subtitle: Text(turnsLabel),
                         trailing: isActive
-                            ? const Icon(
+                            ? Icon(
                                 Icons.check,
                                 size: 18,
-                                color: DestiladorColors.action,
+                                color: DestiladorThemeColors.of(dialogContext)
+                                    .action,
                               )
                             : null,
                         onTap: () =>
@@ -508,16 +511,19 @@ class _QaScreenState extends State<QaScreen> {
                         bottom: DestiladorTokens.space2,
                       ),
                       decoration: BoxDecoration(
-                        color: DestiladorColors.surface,
+                        color: DestiladorThemeColors.of(context).surface,
                         borderRadius: BorderRadius.circular(
                           DestiladorTokens.radiusSm,
                         ),
-                        border: Border.all(color: DestiladorColors.border),
+                        border: Border.all(
+                          color: DestiladorThemeColors.of(context).border,
+                        ),
                       ),
                       child: Text(
                         'Escopo ativo: $liveSummary',
-                        style: Theme.of(context).textTheme.bodySmall
-                            ?.copyWith(color: DestiladorColors.action),
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: DestiladorThemeColors.of(context).action,
+                        ),
                       ),
                     ),
                     CheckboxListTile(
@@ -769,9 +775,123 @@ class _QaScreenState extends State<QaScreen> {
     );
   }
 
+  Future<void> _saveAnswerAsNote(QaResponse response) async {
+    if (_savingNoteResponses.contains(response)) return;
+
+    final candidates = <({String id, String title})>[];
+    final seenIds = <String>{};
+    for (final ref in response.references) {
+      final id = ref.sourceId.trim();
+      if (id.isNotEmpty && seenIds.add(id)) {
+        final title = ref.sourceTitle.trim().isNotEmpty
+            ? ref.sourceTitle.trim()
+            : id;
+        candidates.add((id: id, title: title));
+      }
+    }
+    if (candidates.isEmpty && _selectedSourceIds.isNotEmpty) {
+      for (final source in _sources) {
+        if (_selectedSourceIds.contains(source.id) && seenIds.add(source.id)) {
+          candidates.add((id: source.id, title: source.title));
+        }
+      }
+    }
+    if (candidates.isEmpty && _sources.length == 1) {
+      final only = _sources.first;
+      candidates.add((id: only.id, title: only.title));
+    }
+
+    if (candidates.isEmpty) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Nenhuma fonte identificada para salvar a nota.'),
+        ),
+      );
+      return;
+    }
+
+    ({String id, String title})? target;
+    if (candidates.length == 1) {
+      target = candidates.first;
+    } else {
+      target = await showDialog<({String id, String title})>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          key: const Key('qa_save_note_source_picker'),
+          title: const Text('Salvar nota em qual fonte?'),
+          content: SizedBox(
+            width: 380,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: candidates
+                    .map(
+                      (candidate) => ListTile(
+                        key: Key('qa_save_note_source_${candidate.id}'),
+                        leading: const Icon(Icons.description_outlined),
+                        title: Text(candidate.title),
+                        onTap: () => Navigator.of(dialogContext).pop(candidate),
+                      ),
+                    )
+                    .toList(growable: false),
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Cancelar'),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (target == null || !mounted) return;
+
+    var noteText = _buildCopyText(response).trim();
+    if (noteText.length > 10000) {
+      noteText = '${noteText.substring(0, 9997)}...';
+    }
+
+    setState(() {
+      _savingNoteResponses.add(response);
+    });
+    try {
+      await widget.readingApi.createNote(target.id, note: noteText);
+      if (!mounted) return;
+      setState(() {
+        _savingNoteResponses.remove(response);
+        _savedNoteResponses.add(response);
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Resposta salva como nota em "${target.title}".'),
+        ),
+      );
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _savingNoteResponses.remove(response);
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Não foi possível salvar a nota: ${e.message}')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _savingNoteResponses.remove(response);
+      });
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Erro ao salvar nota: $e')));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    final palette = DestiladorThemeColors.of(context);
 
     return Column(
       children: [
@@ -790,11 +910,11 @@ class _QaScreenState extends State<QaScreen> {
                   vertical: DestiladorTokens.space2,
                 ),
                 decoration: BoxDecoration(
-                  color: DestiladorColors.surface,
+                  color: palette.surface,
                   borderRadius: BorderRadius.circular(
                     DestiladorTokens.radiusSm,
                   ),
-                  border: Border.all(color: DestiladorColors.border),
+                  border: Border.all(color: palette.border),
                 ),
                 child: Wrap(
                   alignment: WrapAlignment.spaceBetween,
@@ -805,10 +925,10 @@ class _QaScreenState extends State<QaScreen> {
                     Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const Icon(
+                        Icon(
                           Icons.history,
                           size: 18,
-                          color: DestiladorColors.textSecondary,
+                          color: palette.textSecondary,
                         ),
                         const SizedBox(width: DestiladorTokens.space2),
                         Flexible(
@@ -854,10 +974,10 @@ class _QaScreenState extends State<QaScreen> {
                             key: const Key('qa_delete_session_button'),
                             tooltip: 'Excluir conversa',
                             onPressed: _sending ? null : _deleteCurrentSession,
-                            icon: const Icon(
+                            icon: Icon(
                               Icons.delete_outline,
                               size: 18,
-                              color: DestiladorColors.danger,
+                              color: palette.danger,
                             ),
                           ),
                       ],
@@ -871,11 +991,11 @@ class _QaScreenState extends State<QaScreen> {
                 key: const Key('qa_scope_bar'),
                 padding: const EdgeInsets.all(DestiladorTokens.space3),
                 decoration: BoxDecoration(
-                  color: DestiladorColors.surface,
+                  color: palette.surface,
                   borderRadius: BorderRadius.circular(
                     DestiladorTokens.radiusSm,
                   ),
-                  border: Border.all(color: DestiladorColors.border),
+                  border: Border.all(color: palette.border),
                 ),
                 child: Wrap(
                   alignment: WrapAlignment.spaceBetween,
@@ -886,10 +1006,10 @@ class _QaScreenState extends State<QaScreen> {
                     Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const Icon(
+                        Icon(
                           Icons.filter_list,
                           size: 18,
-                          color: DestiladorColors.action,
+                          color: palette.action,
                         ),
                         const SizedBox(width: DestiladorTokens.space2),
                         Flexible(
@@ -930,18 +1050,18 @@ class _QaScreenState extends State<QaScreen> {
                   key: const Key('qa_empty_state'),
                   padding: const EdgeInsets.all(DestiladorTokens.space6),
                   decoration: BoxDecoration(
-                    color: DestiladorColors.surface,
+                    color: palette.surface,
                     borderRadius: BorderRadius.circular(
                       DestiladorTokens.radiusLg,
                     ),
-                    border: Border.all(color: DestiladorColors.border),
+                    border: Border.all(color: palette.border),
                   ),
                   child: Column(
                     children: [
-                      const Icon(
+                      Icon(
                         Icons.question_answer_outlined,
                         size: 40,
-                        color: DestiladorColors.textSecondary,
+                        color: palette.textSecondary,
                       ),
                       const SizedBox(height: DestiladorTokens.space3),
                       Text(
@@ -979,11 +1099,11 @@ class _QaScreenState extends State<QaScreen> {
                             DestiladorTokens.space3,
                           ),
                           decoration: BoxDecoration(
-                            color: const Color(0xFF1A2D21),
+                            color: palette.accentSurface,
                             borderRadius: BorderRadius.circular(
                               DestiladorTokens.radiusSm,
                             ),
-                            border: Border.all(color: DestiladorColors.border),
+                            border: Border.all(color: palette.border),
                           ),
                           child: Text(
                             turn.question,
@@ -1003,6 +1123,14 @@ class _QaScreenState extends State<QaScreen> {
                             response: turn.response,
                             formatRange: _formatReferenceRange,
                             onCopy: () => _copyWithCitations(turn.response),
+                            onSaveAsNote: () =>
+                                _saveAnswerAsNote(turn.response),
+                            isSavingNote: _savingNoteResponses.contains(
+                              turn.response,
+                            ),
+                            isNoteSaved: _savedNoteResponses.contains(
+                              turn.response,
+                            ),
                             onOpenReference: widget.onOpenReference,
                           ),
                       ],
@@ -1021,11 +1149,11 @@ class _QaScreenState extends State<QaScreen> {
                         key: const Key('qa_pending_question'),
                         padding: const EdgeInsets.all(DestiladorTokens.space3),
                         decoration: BoxDecoration(
-                          color: const Color(0xFF1A2D21),
+                          color: palette.accentSurface,
                           borderRadius: BorderRadius.circular(
                             DestiladorTokens.radiusSm,
                           ),
-                          border: Border.all(color: DestiladorColors.border),
+                          border: Border.all(color: palette.border),
                         ),
                         child: Text(
                           _pendingQuestion!,
@@ -1037,20 +1165,20 @@ class _QaScreenState extends State<QaScreen> {
                         key: const Key('qa_pending_progress'),
                         padding: const EdgeInsets.all(DestiladorTokens.space4),
                         decoration: BoxDecoration(
-                          color: DestiladorColors.surface,
+                          color: palette.surface,
                           borderRadius: BorderRadius.circular(
                             DestiladorTokens.radiusLg,
                           ),
-                          border: Border.all(color: DestiladorColors.border),
+                          border: Border.all(color: palette.border),
                         ),
                         child: Row(
                           children: [
-                            const SizedBox(
+                            SizedBox(
                               width: 18,
                               height: 18,
                               child: CircularProgressIndicator(
                                 strokeWidth: 2,
-                                color: DestiladorColors.action,
+                                color: palette.action,
                               ),
                             ),
                             const SizedBox(width: DestiladorTokens.space3),
@@ -1058,7 +1186,7 @@ class _QaScreenState extends State<QaScreen> {
                               child: Text(
                                 'Buscando evidências no escopo selecionado…',
                                 style: textTheme.bodyMedium?.copyWith(
-                                  color: DestiladorColors.textSecondary,
+                                  color: palette.textSecondary,
                                 ),
                               ),
                             ),
@@ -1074,9 +1202,9 @@ class _QaScreenState extends State<QaScreen> {
         // Barra de entrada de pergunta
         Container(
           padding: const EdgeInsets.all(DestiladorTokens.space3),
-          decoration: const BoxDecoration(
-            color: DestiladorColors.bg,
-            border: Border(top: BorderSide(color: DestiladorColors.border)),
+          decoration: BoxDecoration(
+            color: palette.bg,
+            border: Border(top: BorderSide(color: palette.border)),
           ),
           child: SafeArea(
             top: false,
@@ -1101,12 +1229,12 @@ class _QaScreenState extends State<QaScreen> {
                   key: const Key('qa_send_button'),
                   onPressed: _sending ? null : _sendQuestion,
                   icon: _sending
-                      ? const SizedBox(
+                      ? SizedBox(
                           width: 16,
                           height: 16,
                           child: CircularProgressIndicator(
                             strokeWidth: 2,
-                            color: DestiladorColors.bg,
+                            color: palette.onAction,
                           ),
                         )
                       : const Icon(Icons.send),
@@ -1129,12 +1257,13 @@ class _InsufficientEvidenceCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    final palette = DestiladorThemeColors.of(context);
     return Container(
       padding: const EdgeInsets.all(DestiladorTokens.space4),
       decoration: BoxDecoration(
-        color: const Color(0xFF2B2518),
+        color: palette.warningSurface,
         borderRadius: BorderRadius.circular(DestiladorTokens.radiusLg),
-        border: Border.all(color: DestiladorColors.warning),
+        border: Border.all(color: palette.warning),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1144,12 +1273,10 @@ class _InsufficientEvidenceCard extends StatelessWidget {
             runSpacing: DestiladorTokens.space1,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              const Icon(Icons.info_outline, color: DestiladorColors.warning),
+              Icon(Icons.info_outline, color: palette.warning),
               Text(
                 'Evidência insuficiente',
-                style: textTheme.titleMedium?.copyWith(
-                  color: DestiladorColors.warning,
-                ),
+                style: textTheme.titleMedium?.copyWith(color: palette.warning),
               ),
             ],
           ),
@@ -1175,12 +1302,18 @@ class _AnsweredCard extends StatelessWidget {
     required this.response,
     required this.formatRange,
     required this.onCopy,
+    required this.onSaveAsNote,
+    required this.isSavingNote,
+    required this.isNoteSaved,
     required this.onOpenReference,
   });
 
   final QaResponse response;
   final String Function(QaReference ref) formatRange;
   final VoidCallback onCopy;
+  final VoidCallback onSaveAsNote;
+  final bool isSavingNote;
+  final bool isNoteSaved;
   final void Function(
     String sourceId,
     String sourceTitle,
@@ -1193,12 +1326,13 @@ class _AnsweredCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    final palette = DestiladorThemeColors.of(context);
     return Container(
       padding: const EdgeInsets.all(DestiladorTokens.space4),
       decoration: BoxDecoration(
-        color: DestiladorColors.surface,
+        color: palette.surface,
         borderRadius: BorderRadius.circular(DestiladorTokens.radiusLg),
-        border: Border.all(color: DestiladorColors.border),
+        border: Border.all(color: palette.border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1209,7 +1343,7 @@ class _AnsweredCard extends StatelessWidget {
             Text(
               'Referências',
               style: textTheme.labelLarge?.copyWith(
-                color: DestiladorColors.textSecondary,
+                color: palette.textSecondary,
               ),
             ),
             const SizedBox(height: DestiladorTokens.space2),
@@ -1219,7 +1353,7 @@ class _AnsweredCard extends StatelessWidget {
               return Padding(
                 padding: const EdgeInsets.only(bottom: DestiladorTokens.space2),
                 child: Material(
-                  color: const Color(0xFF16201A),
+                  color: palette.surfaceLow,
                   borderRadius: BorderRadius.circular(
                     DestiladorTokens.radiusSm,
                   ),
@@ -1244,12 +1378,12 @@ class _AnsweredCard extends StatelessWidget {
                         borderRadius: BorderRadius.circular(
                           DestiladorTokens.radiusSm,
                         ),
-                        border: Border.all(color: DestiladorColors.border),
+                        border: Border.all(color: palette.border),
                       ),
                       child: Text(
                         '[$range] ${ref.sourceTitle} — "${ref.quote}"',
                         style: textTheme.bodyMedium?.copyWith(
-                          color: DestiladorColors.action,
+                          color: palette.action,
                           fontFeatures: DestiladorTokens.tabularFigures,
                         ),
                       ),
@@ -1260,11 +1394,31 @@ class _AnsweredCard extends StatelessWidget {
             }),
           ],
           const SizedBox(height: DestiladorTokens.space2),
-          OutlinedButton.icon(
-            key: const Key('qa_copy_citations_button'),
-            onPressed: onCopy,
-            icon: const Icon(Icons.copy),
-            label: const Text('Copiar com citações'),
+          Wrap(
+            spacing: DestiladorTokens.space2,
+            runSpacing: DestiladorTokens.space2,
+            children: [
+              OutlinedButton.icon(
+                key: const Key('qa_copy_citations_button'),
+                onPressed: onCopy,
+                icon: const Icon(Icons.copy),
+                label: const Text('Copiar com citações'),
+              ),
+              OutlinedButton.icon(
+                key: const Key('qa_save_note_button'),
+                onPressed: isSavingNote ? null : onSaveAsNote,
+                icon: Icon(
+                  isNoteSaved
+                      ? Icons.bookmark_added_outlined
+                      : Icons.note_add_outlined,
+                ),
+                label: Text(
+                  isSavingNote
+                      ? 'Salvando…'
+                      : (isNoteSaved ? 'Salva como nota' : 'Salvar como nota'),
+                ),
+              ),
+            ],
           ),
         ],
       ),

@@ -6,6 +6,7 @@ import '../../core/models.dart';
 import '../../core/models_pr08.dart';
 import '../../core/taxonomy_loader.dart';
 import '../../core/theme.dart';
+import '../../core/ui_labels.dart';
 import '../../shared/destructive_confirm_dialog.dart';
 import '../../shared/filter_chip_dropdown.dart';
 import '../../shared/inline_error_banner.dart';
@@ -23,6 +24,7 @@ class LibraryScreen extends StatefulWidget {
     this.onOpenHighlight,
     this.onOpenActiveJob,
     this.onConnectOrPair,
+    this.onBulkExport,
     this.activeJobId,
     this.activeJobTitle,
     this.refreshToken = 0,
@@ -35,6 +37,14 @@ class LibraryScreen extends StatefulWidget {
   final ValueChanged<HighlightItem>? onOpenHighlight;
   final ValueChanged<String>? onOpenActiveJob;
   final VoidCallback? onConnectOrPair;
+  final void Function({
+    List<String>? scopeSourceIds,
+    String? collectionId,
+    String? collectionName,
+    List<String>? tagIds,
+    List<String>? tagNames,
+  })?
+  onBulkExport;
   final String? activeJobId;
   final String? activeJobTitle;
   final int refreshToken;
@@ -64,6 +74,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
   String? _resolvedActiveJobTitle;
   String? _deletingId;
   final Set<String> _organizingIds = <String>{};
+  bool _selectionMode = false;
+  final Set<String> _selectedSourceIds = <String>{};
   _LibraryViewMode _viewMode = _LibraryViewMode.sources;
   List<HighlightItem> _highlights = const <HighlightItem>[];
   List<HighlightItem> _reviewQueue = const <HighlightItem>[];
@@ -617,16 +629,69 @@ class _LibraryScreenState extends State<LibraryScreen> {
     }
   }
 
+  void _triggerFilteredExport() {
+    final callback = widget.onBulkExport;
+    if (callback == null) return;
+    String? collectionName;
+    if (_selectedCollectionId.isNotEmpty) {
+      for (final c in _collections) {
+        if (c.id == _selectedCollectionId) {
+          collectionName = c.name;
+          break;
+        }
+      }
+    }
+    List<String>? tagIds;
+    List<String>? tagNames;
+    if (_selectedTag.isNotEmpty) {
+      for (final t in _tags) {
+        if (t.name == _selectedTag || t.id == _selectedTag) {
+          tagIds = <String>[t.id];
+          tagNames = <String>[t.name];
+          break;
+        }
+      }
+    }
+    callback(
+      collectionId: _selectedCollectionId.isNotEmpty
+          ? _selectedCollectionId
+          : null,
+      collectionName: collectionName,
+      tagIds: tagIds,
+      tagNames: tagNames,
+    );
+  }
+
+  void _triggerSelectedExport() {
+    final callback = widget.onBulkExport;
+    if (callback == null || _selectedSourceIds.isEmpty) return;
+    final ids = _sources
+        .where((s) => _selectedSourceIds.contains(s.id))
+        .map((s) => s.id)
+        .toList(growable: false);
+    if (ids.isEmpty) return;
+    setState(() {
+      _selectionMode = false;
+      _selectedSourceIds.clear();
+    });
+    callback(scopeSourceIds: ids);
+  }
+
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    final palette = DestiladorThemeColors.of(context);
     final showingHighlights =
         _viewMode == _LibraryViewMode.highlights && widget.readingApi != null;
+    final canExportFiltered =
+        widget.onBulkExport != null &&
+        !showingHighlights &&
+        (_selectedCollectionId.isNotEmpty || _selectedTag.isNotEmpty);
 
     return RefreshIndicator(
       onRefresh: _refreshActiveView,
-      color: DestiladorColors.action,
-      backgroundColor: DestiladorColors.surface,
+      color: palette.action,
+      backgroundColor: palette.surface,
       child: CustomScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
         slivers: [
@@ -652,6 +717,39 @@ class _LibraryScreenState extends State<LibraryScreen> {
                         spacing: DestiladorTokens.space2,
                         runSpacing: DestiladorTokens.space2,
                         children: [
+                          if (widget.onBulkExport != null &&
+                              !showingHighlights &&
+                              _sources.isNotEmpty)
+                            OutlinedButton.icon(
+                              key: const Key('library_select_mode_button'),
+                              onPressed: () {
+                                setState(() {
+                                  _selectionMode = !_selectionMode;
+                                  if (!_selectionMode) {
+                                    _selectedSourceIds.clear();
+                                  }
+                                });
+                              },
+                              icon: Icon(
+                                _selectionMode
+                                    ? Icons.close
+                                    : Icons.checklist_outlined,
+                                size: 18,
+                              ),
+                              label: Text(
+                                _selectionMode ? 'Cancelar' : 'Selecionar',
+                              ),
+                            ),
+                          if (canExportFiltered)
+                            OutlinedButton.icon(
+                              key: const Key('library_export_filtered_button'),
+                              onPressed: _triggerFilteredExport,
+                              icon: const Icon(
+                                Icons.archive_outlined,
+                                size: 18,
+                              ),
+                              label: const Text('Exportar filtro'),
+                            ),
                           if (_collectionsApi != null)
                             OutlinedButton.icon(
                               key: const Key('library_manage_groups_button'),
@@ -807,17 +905,74 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 },
                 onClearFilters: _hasActiveFilters ? _clearFilters : null,
               ),
+              if (_selectionMode) ...[
+                const SizedBox(height: DestiladorTokens.space3),
+                Container(
+                  key: const Key('library_bulk_export_bar'),
+                  padding: const EdgeInsets.all(DestiladorTokens.space3),
+                  decoration: BoxDecoration(
+                    color: DestiladorThemeColors.of(context).accentSurface,
+                    borderRadius: BorderRadius.circular(
+                      DestiladorTokens.radiusSm,
+                    ),
+                    border: Border.all(
+                      color: DestiladorThemeColors.of(context).action,
+                    ),
+                  ),
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: DestiladorTokens.space2,
+                    runSpacing: DestiladorTokens.space2,
+                    children: [
+                      Text(
+                        _selectedSourceIds.isEmpty
+                            ? 'Selecione fontes para exportar em lote (ZIP).'
+                            : '${_selectedSourceIds.length} selecionada(s)',
+                        style: textTheme.labelLarge,
+                      ),
+                      Wrap(
+                        spacing: DestiladorTokens.space2,
+                        runSpacing: DestiladorTokens.space2,
+                        children: [
+                          FilledButton.icon(
+                            key: const Key('library_export_selected_button'),
+                            onPressed: _selectedSourceIds.isEmpty
+                                ? null
+                                : _triggerSelectedExport,
+                            icon: const Icon(Icons.archive_outlined, size: 18),
+                            label: Text(
+                              'Exportar selecionadas (${_selectedSourceIds.length})',
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () {
+                              setState(() {
+                                _selectionMode = false;
+                                _selectedSourceIds.clear();
+                              });
+                            },
+                            child: const Text('Cancelar'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
               const SizedBox(height: DestiladorTokens.space4),
             ],
           ),
         ),
       ),
       if (_loading)
-        const SliverPadding(
-          padding: EdgeInsets.symmetric(vertical: 48),
+        SliverPadding(
+          padding: const EdgeInsets.symmetric(vertical: 48),
           sliver: SliverToBoxAdapter(
             child: Center(
-              child: CircularProgressIndicator(color: DestiladorColors.action),
+              child: CircularProgressIndicator(
+                color: DestiladorThemeColors.of(context).action,
+              ),
             ),
           ),
         )
@@ -849,6 +1004,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
             itemCount: _sources.length,
             itemBuilder: (context, index) {
               final item = _sources[index];
+              final isSelected = _selectedSourceIds.contains(item.id);
               return Padding(
                 padding: const EdgeInsets.only(bottom: DestiladorTokens.space3),
                 child: _SourceTile(
@@ -857,7 +1013,30 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   statusColor: _statusColor(item.status),
                   isDeleting: _deletingId == item.id,
                   isOrganizing: _organizingIds.contains(item.id),
-                  onTap: () => widget.onOpenSource(item),
+                  selectionMode: _selectionMode,
+                  selected: isSelected,
+                  onToggleSelect: () {
+                    setState(() {
+                      if (isSelected) {
+                        _selectedSourceIds.remove(item.id);
+                      } else {
+                        _selectedSourceIds.add(item.id);
+                      }
+                    });
+                  },
+                  onTap: () {
+                    if (_selectionMode) {
+                      setState(() {
+                        if (isSelected) {
+                          _selectedSourceIds.remove(item.id);
+                        } else {
+                          _selectedSourceIds.add(item.id);
+                        }
+                      });
+                    } else {
+                      widget.onOpenSource(item);
+                    }
+                  },
                   onOrganize: _collectionsApi != null
                       ? () => _openOrganizeDialog(item)
                       : null,
@@ -874,6 +1053,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     BuildContext context,
     TextTheme textTheme,
   ) {
+    final palette = DestiladorThemeColors.of(context);
     final headerChildren = <Widget>[
       if (_highlightsError != null) ...[
         InlineErrorBanner(
@@ -890,18 +1070,16 @@ class _LibraryScreenState extends State<LibraryScreen> {
             key: const Key('highlights_daily_review_section'),
             padding: const EdgeInsets.all(DestiladorTokens.space4),
             decoration: BoxDecoration(
-              color: const Color(0xFF16241C),
+              color: palette.accentSurface,
               borderRadius: BorderRadius.circular(DestiladorTokens.radiusLg),
-              border: Border.all(color: DestiladorColors.action),
+              border: Border.all(color: palette.action),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
                   'Revisão rápida (${_reviewQueue.length})',
-                  style: textTheme.titleMedium?.copyWith(
-                    color: DestiladorColors.action,
-                  ),
+                  style: textTheme.titleMedium?.copyWith(color: palette.action),
                 ),
                 const SizedBox(height: DestiladorTokens.space2),
                 ..._reviewQueue.map((item) {
@@ -913,11 +1091,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
                     ),
                     padding: const EdgeInsets.all(DestiladorTokens.space3),
                     decoration: BoxDecoration(
-                      color: DestiladorColors.surface,
+                      color: palette.surface,
                       borderRadius: BorderRadius.circular(
                         DestiladorTokens.radiusSm,
                       ),
-                      border: Border.all(color: DestiladorColors.border),
+                      border: Border.all(color: palette.border),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -927,7 +1105,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                           Text(
                             item.sourceTitle!,
                             style: textTheme.labelMedium?.copyWith(
-                              color: DestiladorColors.textSecondary,
+                              color: palette.textSecondary,
                             ),
                           ),
                         const SizedBox(height: DestiladorTokens.space1),
@@ -938,7 +1116,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                           Text(
                             item.note!.trim(),
                             style: textTheme.bodySmall?.copyWith(
-                              color: DestiladorColors.textSecondary,
+                              color: palette.textSecondary,
                             ),
                           ),
                         ],
@@ -1102,11 +1280,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
         ),
       ),
       if (_loadingHighlights)
-        const SliverPadding(
-          padding: EdgeInsets.symmetric(vertical: 40),
+        SliverPadding(
+          padding: const EdgeInsets.symmetric(vertical: 40),
           sliver: SliverToBoxAdapter(
             child: Center(
-              child: CircularProgressIndicator(color: DestiladorColors.action),
+              child: CircularProgressIndicator(color: palette.action),
             ),
           ),
         )
@@ -1123,16 +1301,16 @@ class _LibraryScreenState extends State<LibraryScreen> {
               key: const Key('highlights_empty_state'),
               padding: const EdgeInsets.all(DestiladorTokens.space6),
               decoration: BoxDecoration(
-                color: DestiladorColors.surface,
+                color: palette.surface,
                 borderRadius: BorderRadius.circular(DestiladorTokens.radiusLg),
-                border: Border.all(color: DestiladorColors.border),
+                border: Border.all(color: palette.border),
               ),
               child: Column(
                 children: [
-                  const Icon(
+                  Icon(
                     Icons.bookmark_border,
                     size: 36,
-                    color: DestiladorColors.textSecondary,
+                    color: palette.textSecondary,
                   ),
                   const SizedBox(height: DestiladorTokens.space2),
                   Text(
@@ -1179,7 +1357,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 padding: const EdgeInsets.only(bottom: DestiladorTokens.space2),
                 child: Material(
                   key: Key('global_highlight_card_${item.id}'),
-                  color: DestiladorColors.surface,
+                  color: palette.surface,
                   borderRadius: BorderRadius.circular(
                     DestiladorTokens.radiusMd,
                   ),
@@ -1196,7 +1374,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                         borderRadius: BorderRadius.circular(
                           DestiladorTokens.radiusMd,
                         ),
-                        border: Border.all(color: DestiladorColors.border),
+                        border: Border.all(color: palette.border),
                       ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1209,7 +1387,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                                       ? item.sourceTitle!
                                       : 'Fonte',
                                   style: textTheme.labelLarge?.copyWith(
-                                    color: DestiladorColors.action,
+                                    color: palette.action,
                                   ),
                                 ),
                               ),
@@ -1229,7 +1407,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                             Text(
                               item.note!.trim(),
                               style: textTheme.bodySmall?.copyWith(
-                                color: DestiladorColors.textSecondary,
+                                color: palette.textSecondary,
                               ),
                             ),
                           ],
@@ -1254,6 +1432,7 @@ class _ActiveJobBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = DestiladorThemeColors.of(context);
     final trimmed = sourceTitle?.trim();
     final label = (trimmed != null && trimmed.isNotEmpty)
         ? 'Processando: $trimmed'
@@ -1262,9 +1441,9 @@ class _ActiveJobBanner extends StatelessWidget {
       key: const Key('library_active_job_banner'),
       padding: const EdgeInsets.all(DestiladorTokens.space3),
       decoration: BoxDecoration(
-        color: const Color(0xFF1A2D21),
+        color: palette.accentSurface,
         borderRadius: BorderRadius.circular(DestiladorTokens.radiusSm),
-        border: Border.all(color: DestiladorColors.action),
+        border: Border.all(color: palette.action),
       ),
       child: Wrap(
         alignment: WrapAlignment.spaceBetween,
@@ -1275,7 +1454,7 @@ class _ActiveJobBanner extends StatelessWidget {
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(Icons.sync, color: DestiladorColors.action, size: 20),
+              Icon(Icons.sync, color: palette.action, size: 20),
               const SizedBox(width: DestiladorTokens.space2),
               Flexible(
                 child: Text(
@@ -1307,13 +1486,14 @@ class _ConnectionBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = DestiladorThemeColors.of(context);
     return Container(
       key: const Key('library_connection_banner'),
       padding: const EdgeInsets.all(DestiladorTokens.space3),
       decoration: BoxDecoration(
-        color: const Color(0xFF2D1E1E),
+        color: palette.dangerSurface,
         borderRadius: BorderRadius.circular(DestiladorTokens.radiusSm),
-        border: Border.all(color: DestiladorColors.danger),
+        border: Border.all(color: palette.danger),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1322,7 +1502,7 @@ class _ConnectionBanner extends StatelessWidget {
             children: [
               Icon(
                 isUnauthorized ? Icons.lock_outline : Icons.cloud_off,
-                color: DestiladorColors.danger,
+                color: palette.danger,
               ),
               const SizedBox(width: DestiladorTokens.space2),
               Expanded(
@@ -1331,7 +1511,7 @@ class _ConnectionBanner extends StatelessWidget {
                       ? 'Autenticação necessária'
                       : 'Sem conexão ao motor local',
                   style: Theme.of(context).textTheme.titleMedium
-                      ?.copyWith(color: DestiladorColors.danger),
+                      ?.copyWith(color: palette.danger),
                 ),
               ),
             ],
@@ -1579,6 +1759,9 @@ class _SourceTile extends StatelessWidget {
     required this.statusColor,
     required this.isDeleting,
     required this.isOrganizing,
+    this.selectionMode = false,
+    this.selected = false,
+    this.onToggleSelect,
     required this.onTap,
     this.onOrganize,
     required this.onDelete,
@@ -1589,6 +1772,9 @@ class _SourceTile extends StatelessWidget {
   final Color statusColor;
   final bool isDeleting;
   final bool isOrganizing;
+  final bool selectionMode;
+  final bool selected;
+  final VoidCallback? onToggleSelect;
   final VoidCallback onTap;
   final VoidCallback? onOrganize;
   final VoidCallback onDelete;
@@ -1598,8 +1784,9 @@ class _SourceTile extends StatelessWidget {
     final textTheme = Theme.of(context).textTheme;
     final palette = DestiladorThemeColors.of(context);
     final isBusy = isDeleting || isOrganizing;
+    final isTimed = isTimedSourceKind(item.kind);
     return Material(
-      color: palette.surface,
+      color: selected ? palette.accentSurface : palette.surface,
       borderRadius: BorderRadius.circular(DestiladorTokens.radiusLg),
       child: InkWell(
         onTap: isBusy ? null : onTap,
@@ -1607,7 +1794,9 @@ class _SourceTile extends StatelessWidget {
         child: Container(
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(DestiladorTokens.radiusLg),
-            border: Border.all(color: palette.border),
+            border: Border.all(
+              color: selected ? palette.action : palette.border,
+            ),
           ),
           padding: const EdgeInsets.all(DestiladorTokens.space4),
           child: Column(
@@ -1616,15 +1805,27 @@ class _SourceTile extends StatelessWidget {
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Container(
-                    width: 4,
-                    height: 24,
-                    margin: const EdgeInsets.only(right: 10, top: 2),
-                    decoration: BoxDecoration(
-                      color: statusColor,
-                      borderRadius: BorderRadius.circular(2),
+                  if (selectionMode)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 4),
+                      child: Checkbox(
+                        key: Key('source_select_${item.id}'),
+                        value: selected,
+                        onChanged: isBusy
+                            ? null
+                            : (_) => onToggleSelect?.call(),
+                      ),
+                    )
+                  else
+                    Container(
+                      width: 4,
+                      height: 24,
+                      margin: const EdgeInsets.only(right: 10, top: 2),
+                      decoration: BoxDecoration(
+                        color: statusColor,
+                        borderRadius: BorderRadius.circular(2),
+                      ),
                     ),
-                  ),
                   Expanded(
                     child: Text(item.title, style: textTheme.titleMedium),
                   ),
@@ -1672,12 +1873,21 @@ class _SourceTile extends StatelessWidget {
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   Text(
-                    item.formattedDuration,
-                    style: textTheme.bodySmall?.copyWith(
-                      fontFeatures: DestiladorTokens.tabularFigures,
-                      color: palette.text,
+                    formatSourceKindLabel(item.kind),
+                    key: Key('source_kind_badge_${item.id}'),
+                    style: textTheme.labelSmall?.copyWith(
+                      color: palette.textSecondary,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
+                  if (isTimed)
+                    Text(
+                      item.formattedDuration,
+                      style: textTheme.bodySmall?.copyWith(
+                        fontFeatures: DestiladorTokens.tabularFigures,
+                        color: palette.text,
+                      ),
+                    ),
                   Text(
                     '${item.insightsCount} insights',
                     style: textTheme.bodySmall,
@@ -1723,19 +1933,19 @@ class _SourceTile extends StatelessWidget {
                 Row(
                   key: Key('source_organizing_indicator_${item.id}'),
                   children: [
-                    const SizedBox(
+                    SizedBox(
                       width: 14,
                       height: 14,
                       child: CircularProgressIndicator(
                         strokeWidth: 2,
-                        color: DestiladorColors.action,
+                        color: palette.action,
                       ),
                     ),
                     const SizedBox(width: DestiladorTokens.space2),
                     Text(
                       'Atualizando vínculos…',
                       style: textTheme.bodySmall?.copyWith(
-                        color: DestiladorColors.action,
+                        color: palette.action,
                       ),
                     ),
                   ],
@@ -1747,8 +1957,8 @@ class _SourceTile extends StatelessWidget {
                 const SizedBox(height: DestiladorTokens.space3),
                 LinearProgressIndicator(
                   value: item.progress!.clamp(0.0, 1.0),
-                  color: DestiladorColors.action,
-                  backgroundColor: DestiladorColors.border,
+                  color: palette.action,
+                  backgroundColor: palette.border,
                   borderRadius: BorderRadius.circular(4),
                 ),
               ],
@@ -1884,8 +2094,9 @@ class _OrganizeGroupsDialogState extends State<_OrganizeGroupsDialog> {
               if (_error != null) ...[
                 Text(
                   _error!,
-                  style: Theme.of(context).textTheme.bodySmall
-                      ?.copyWith(color: DestiladorColors.danger),
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: DestiladorThemeColors.of(context).danger,
+                  ),
                 ),
                 const SizedBox(height: DestiladorTokens.space2),
               ],
@@ -2213,7 +2424,7 @@ class _ManageGroupsDialogState extends State<_ManageGroupsDialog> {
                 Text(
                   _error!,
                   style: textTheme.bodySmall?.copyWith(
-                    color: DestiladorColors.danger,
+                    color: DestiladorThemeColors.of(context).danger,
                   ),
                 ),
                 const SizedBox(height: DestiladorTokens.space2),
@@ -2249,10 +2460,10 @@ class _ManageGroupsDialogState extends State<_ManageGroupsDialog> {
                           onPressed: _busy
                               ? null
                               : () => _deleteCollection(col),
-                          icon: const Icon(
+                          icon: Icon(
                             Icons.delete_outline,
                             size: 20,
-                            color: DestiladorColors.danger,
+                            color: DestiladorThemeColors.of(context).danger,
                           ),
                         ),
                       ],
@@ -2287,10 +2498,10 @@ class _ManageGroupsDialogState extends State<_ManageGroupsDialog> {
                           key: Key('manage_delete_tag_${tag.id}'),
                           tooltip: 'Excluir tag',
                           onPressed: _busy ? null : () => _deleteTag(tag),
-                          icon: const Icon(
+                          icon: Icon(
                             Icons.delete_outline,
                             size: 20,
-                            color: DestiladorColors.danger,
+                            color: DestiladorThemeColors.of(context).danger,
                           ),
                         ),
                       ],

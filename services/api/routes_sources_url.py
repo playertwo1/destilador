@@ -23,6 +23,7 @@ from packages.providers.url_rss import (
     parse_rss_enclosures,
     safe_fetch_with_redirects_async,
 )
+from packages.providers.youtube_captions import extract_youtube_video_id
 from packages.storage.db import Database
 
 MAX_BATCH_ITEMS = 50
@@ -49,11 +50,11 @@ def _auto_title_from_url(url: str) -> str:
 
 
 class SourceUrlCreateRequest(BaseModel):
-    """Payload de criação de fonte via URL direta, artigo web ou feed RSS autorizado."""
+    """Payload de criação de fonte via URL direta, artigo web, YouTube ou feed RSS autorizado."""
 
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal["url", "rss", "article"]
+    kind: Literal["url", "rss", "article", "youtube"]
     url: str = Field(min_length=1, max_length=2048)
     title: str = Field(min_length=1, max_length=500)
     language: str = Field(default="pt", min_length=2, max_length=16)
@@ -63,11 +64,11 @@ class SourceUrlCreateRequest(BaseModel):
 
 
 class SourceUrlBatchItemRequest(BaseModel):
-    """Entrada individual de criação em lote via URL direta, artigo web ou feed RSS."""
+    """Entrada individual de criação em lote via URL direta, artigo web, YouTube ou feed RSS."""
 
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal["url", "rss", "article"]
+    kind: Literal["url", "rss", "article", "youtube"]
     url: str = Field(min_length=1, max_length=2048)
     title: str | None = Field(default=None, max_length=500)
     language: str | None = Field(default=None, min_length=2, max_length=16)
@@ -224,6 +225,8 @@ def create_sources_url_router(
         external_id = payload.external_id.strip() if payload.external_id else None
         if external_id == "":
             external_id = None
+        if payload.kind == "youtube" and external_id is None:
+            external_id = extract_youtube_video_id(canonical_url)
 
         dup_id: str | None = None
         source_id: str | None = None
@@ -402,6 +405,8 @@ def create_sources_url_router(
                 external_id = item.external_id.strip() if item.external_id else None
                 if external_id == "":
                     external_id = None
+                if item.kind == "youtube" and external_id is None:
+                    external_id = extract_youtube_video_id(canonical_url)
                 return [
                     {
                         "type": "candidate",

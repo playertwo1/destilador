@@ -1,7 +1,10 @@
+// ignore_for_file: deprecated_member_use_from_same_package
+
 import 'package:flutter/material.dart';
 
 /// Paleta editorial escura padrão do Destilador (`design.md` e §6),
 /// com contraste WCAG 2.1 AA para texto (>= 4.5:1) e controles (>= 3.0:1).
+@Deprecated('Use DestiladorThemeColors.of(context) instead.')
 abstract final class DestiladorColors {
   static const Color bg = Color(0xFF101713);
   static const Color surface = Color(0xFF202B24);
@@ -75,6 +78,10 @@ class DestiladorThemeColors extends ThemeExtension<DestiladorThemeColors> {
     required this.focusHalo,
     required this.danger,
     required this.warning,
+    required this.dangerSurface,
+    required this.warningSurface,
+    required this.accentSurface,
+    required this.onDanger,
     required this.selectedSurface,
     required this.navIndicator,
   });
@@ -93,6 +100,10 @@ class DestiladorThemeColors extends ThemeExtension<DestiladorThemeColors> {
   final Color focusHalo;
   final Color danger;
   final Color warning;
+  final Color dangerSurface;
+  final Color warningSurface;
+  final Color accentSurface;
+  final Color onDanger;
   final Color selectedSurface;
   final Color navIndicator;
 
@@ -112,6 +123,10 @@ class DestiladorThemeColors extends ThemeExtension<DestiladorThemeColors> {
     focusHalo: DestiladorColors.focusHalo,
     danger: DestiladorColors.danger,
     warning: DestiladorColors.warning,
+    dangerSurface: Color(0xFF2D1E1E),
+    warningSurface: Color(0xFF2B2518),
+    accentSurface: Color(0xFF1A2D21),
+    onDanger: Color(0xFF101713),
     selectedSurface: Color(0xFF1C2E23),
     navIndicator: Color(0xFF2A4232),
   );
@@ -132,6 +147,10 @@ class DestiladorThemeColors extends ThemeExtension<DestiladorThemeColors> {
     focusHalo: Color(0xFFFFFFFF),
     danger: Color(0xFFB3261E),
     warning: Color(0xFF8A5300),
+    dangerSurface: Color(0xFFFDECEA),
+    warningSurface: Color(0xFFFEF6E4),
+    accentSurface: Color(0xFFE7F4EC),
+    onDanger: Color(0xFFFFFFFF),
     selectedSurface: Color(0xFFE2F1E8),
     navIndicator: Color(0xFFD0E8D9),
   );
@@ -152,6 +171,10 @@ class DestiladorThemeColors extends ThemeExtension<DestiladorThemeColors> {
     focusHalo: Color(0xFF000000),
     danger: Color(0xFFFF9E9E),
     warning: Color(0xFFFFD166),
+    dangerSurface: Color(0xFF260B0B),
+    warningSurface: Color(0xFF241A00),
+    accentSurface: Color(0xFF0C2416),
+    onDanger: Color(0xFF000000),
     selectedSurface: Color(0xFF16291E),
     navIndicator: Color(0xFF1E3A2A),
   );
@@ -172,6 +195,10 @@ class DestiladorThemeColors extends ThemeExtension<DestiladorThemeColors> {
     focusHalo: Color(0xFFFFFFFF),
     danger: Color(0xFF8C0009),
     warning: Color(0xFF6B3E00),
+    dangerSurface: Color(0xFFFFF0F1),
+    warningSurface: Color(0xFFFFF8E6),
+    accentSurface: Color(0xFFE6F5EC),
+    onDanger: Color(0xFFFFFFFF),
     selectedSurface: Color(0xFFD8EBDF),
     navIndicator: Color(0xFFC2E0CE),
   );
@@ -196,6 +223,10 @@ class DestiladorThemeColors extends ThemeExtension<DestiladorThemeColors> {
     Color? focusHalo,
     Color? danger,
     Color? warning,
+    Color? dangerSurface,
+    Color? warningSurface,
+    Color? accentSurface,
+    Color? onDanger,
     Color? selectedSurface,
     Color? navIndicator,
   }) {
@@ -214,6 +245,10 @@ class DestiladorThemeColors extends ThemeExtension<DestiladorThemeColors> {
       focusHalo: focusHalo ?? this.focusHalo,
       danger: danger ?? this.danger,
       warning: warning ?? this.warning,
+      dangerSurface: dangerSurface ?? this.dangerSurface,
+      warningSurface: warningSurface ?? this.warningSurface,
+      accentSurface: accentSurface ?? this.accentSurface,
+      onDanger: onDanger ?? this.onDanger,
       selectedSurface: selectedSurface ?? this.selectedSurface,
       navIndicator: navIndicator ?? this.navIndicator,
     );
@@ -241,6 +276,13 @@ class DestiladorThemeColors extends ThemeExtension<DestiladorThemeColors> {
       focusHalo: Color.lerp(focusHalo, other.focusHalo, t) ?? focusHalo,
       danger: Color.lerp(danger, other.danger, t) ?? danger,
       warning: Color.lerp(warning, other.warning, t) ?? warning,
+      dangerSurface:
+          Color.lerp(dangerSurface, other.dangerSurface, t) ?? dangerSurface,
+      warningSurface:
+          Color.lerp(warningSurface, other.warningSurface, t) ?? warningSurface,
+      accentSurface:
+          Color.lerp(accentSurface, other.accentSurface, t) ?? accentSurface,
+      onDanger: Color.lerp(onDanger, other.onDanger, t) ?? onDanger,
       selectedSurface:
           Color.lerp(selectedSurface, other.selectedSurface, t) ??
           selectedSurface,

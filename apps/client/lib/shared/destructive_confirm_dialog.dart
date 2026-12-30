@@ -17,6 +17,7 @@ Future<bool> showDestructiveConfirmDialog(
     context: context,
     builder: (dialogContext) {
       final textTheme = Theme.of(dialogContext).textTheme;
+      final palette = DestiladorThemeColors.of(dialogContext);
       return AlertDialog(
         key: const Key('destructive_confirm_dialog'),
         title: Text(title, style: textTheme.titleLarge),
@@ -35,7 +36,7 @@ Future<bool> showDestructiveConfirmDialog(
                 Text(
                   message,
                   style: textTheme.bodyMedium?.copyWith(
-                    color: DestiladorColors.textSecondary,
+                    color: palette.textSecondary,
                   ),
                 ),
               ],
@@ -51,8 +52,8 @@ Future<bool> showDestructiveConfirmDialog(
           FilledButton(
             key: const Key('destructive_confirm_accept'),
             style: FilledButton.styleFrom(
-              backgroundColor: DestiladorColors.danger,
-              foregroundColor: DestiladorColors.bg,
+              backgroundColor: palette.danger,
+              foregroundColor: palette.onDanger,
             ),
             onPressed: () => Navigator.of(dialogContext).pop(true),
             child: Text(confirmLabel),

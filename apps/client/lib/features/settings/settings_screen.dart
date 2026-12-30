@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../core/api_client.dart';
 import '../../core/api_client_pr08.dart';
@@ -67,6 +68,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   List<SessionRecord> _sessions = const <SessionRecord>[];
   String? _statusMessage;
   String? _errorMessage;
+  String? _baseUrlFieldError;
+  String? _backupsError;
   bool _hasLoadError = false;
 
   bool get _isMobileCompanion =>
@@ -145,16 +148,38 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _loadBackups() async {
+    if (_isMobileCompanion) return;
+    if (mounted) {
+      setState(() => _backupsError = null);
+    }
     try {
       final items = await widget.readingApi.listBackups();
       if (!mounted) return;
-      setState(() => _backups = items);
-    } catch (_) {
-      // Listagem de backups é opcional quando o motor está desconectado.
+      setState(() {
+        _backups = items;
+        _backupsError = null;
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _backupsError = e.message);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _backupsError = 'Erro ao listar backups: $e');
     }
   }
 
   Future<void> _disconnectLocalDevice() async {
+    final confirmed = await showDestructiveConfirmDialog(
+      context,
+      title: 'Desconectar deste dispositivo?',
+      itemLabel: formatHostSummary(_baseUrlController.text),
+      message:
+          'O token de acesso local será removido deste dispositivo. '
+          'Você precisará parear novamente para reconectar ao computador.',
+      confirmLabel: 'Desconectar',
+    );
+    if (!confirmed || !mounted) return;
+
     await widget.stateStore.saveToken(null);
     final client = widget.apiClient;
     if (client is HttpDestiladorApiClient) {
@@ -190,8 +215,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _saveBaseUrl() async {
     final url = _baseUrlController.text.trim();
-    if (url.isEmpty) {
-      setState(() => _errorMessage = 'Informe uma URL válida para o motor.');
+    final parsed = Uri.tryParse(url);
+    final isValid =
+        parsed != null &&
+        (parsed.scheme == 'http' || parsed.scheme == 'https') &&
+        parsed.host.trim().isNotEmpty;
+    if (!isValid) {
+      setState(() {
+        _baseUrlFieldError = 'Informe um endereço http:// ou https:// válido (ex.: http://127.0.0.1:8765).';
+        _errorMessage = 'Informe uma URL válida para o motor.';
+      });
       return;
     }
     await widget.stateStore.saveBaseUrl(url);
@@ -201,10 +234,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
     if (!mounted) return;
     setState(() {
+      _baseUrlFieldError = null;
       _errorMessage = null;
       _statusMessage = 'URL do motor salva.';
     });
     widget.onAuthUpdated?.call();
+    await _loadInitial();
   }
 
   Future<bool> _patchSettings(Map<String, dynamic> patch) async {
@@ -393,79 +428,102 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _lastBackup?.filename ??
         (availableBackups.isNotEmpty ? availableBackups.first.filename : '');
     final controller = TextEditingController(text: initialFilename);
+    final palette = DestiladorThemeColors.of(context);
+    String? dialogError;
     final filename = await showDialog<String>(
       context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          title: const Text('Restaurar backup?'),
-          content: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 440),
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'A restauração substitui os dados atuais após validação de integridade.',
-                  ),
-                  if (availableBackups.isNotEmpty) ...[
-                    const SizedBox(height: DestiladorTokens.space3),
-                    Text(
-                      'Backups disponíveis',
-                      style: Theme.of(context).textTheme.labelLarge,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) {
+          final currentValue = controller.text.trim();
+          return AlertDialog(
+            title: const Text('Restaurar backup?'),
+            content: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 440),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'A restauração substitui os dados atuais após validação de integridade.',
                     ),
-                    const SizedBox(height: DestiladorTokens.space2),
-                    for (final b in availableBackups)
-                      Padding(
-                        padding: const EdgeInsets.only(
-                          bottom: DestiladorTokens.space1,
-                        ),
-                        child: ChoiceChip(
-                          key: Key('settings_backup_choice_${b.filename}'),
-                          label: Text(
-                            b.bytes > 0
-                                ? '${b.filename} (${formatByteSize(b.bytes)})'
-                                : b.filename,
-                          ),
-                          selected: controller.text.trim() == b.filename,
-                          onSelected: (_) {
-                            setDialogState(() {
-                              controller.text = b.filename;
-                            });
-                          },
-                        ),
+                    if (availableBackups.isNotEmpty) ...[
+                      const SizedBox(height: DestiladorTokens.space3),
+                      Text(
+                        'Backups disponíveis',
+                        style: Theme.of(dialogContext).textTheme.labelLarge,
                       ),
-                  ],
-                  const SizedBox(height: DestiladorTokens.space3),
-                  TextField(
-                    key: const Key('settings_restore_filename_field'),
-                    controller: controller,
-                    decoration: const InputDecoration(
-                      labelText: 'Arquivo de backup',
-                      hintText: 'destilador-backup.sqlite3',
+                      const SizedBox(height: DestiladorTokens.space2),
+                      for (final b in availableBackups)
+                        Padding(
+                          padding: const EdgeInsets.only(
+                            bottom: DestiladorTokens.space1,
+                          ),
+                          child: ChoiceChip(
+                            key: Key('settings_backup_choice_${b.filename}'),
+                            label: Text(
+                              b.bytes > 0
+                                  ? '${b.filename} (${formatByteSize(b.bytes)})'
+                                  : b.filename,
+                            ),
+                            selected: currentValue == b.filename,
+                            onSelected: (_) {
+                              setDialogState(() {
+                                controller.text = b.filename;
+                                dialogError = null;
+                              });
+                            },
+                          ),
+                        ),
+                    ],
+                    const SizedBox(height: DestiladorTokens.space3),
+                    TextField(
+                      key: const Key('settings_restore_filename_field'),
+                      controller: controller,
+                      onChanged: (_) {
+                        setDialogState(() {
+                          dialogError = null;
+                        });
+                      },
+                      decoration: InputDecoration(
+                        labelText: 'Arquivo de backup',
+                        hintText: 'destilador-backup.sqlite3',
+                        errorText: dialogError,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: const Text('Cancelar'),
-            ),
-            FilledButton(
-              key: const Key('settings_restore_confirm_button'),
-              onPressed: () {
-                final value = controller.text.trim();
-                if (value.isNotEmpty) {
-                  Navigator.of(context).pop(value);
-                }
-              },
-              child: const Text('Confirmar restauração'),
-            ),
-          ],
-        ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton(
+                key: const Key('settings_restore_confirm_button'),
+                style: FilledButton.styleFrom(
+                  backgroundColor: palette.danger,
+                  foregroundColor: palette.onDanger,
+                ),
+                onPressed: currentValue.isEmpty
+                    ? null
+                    : () {
+                        final value = controller.text.trim();
+                        if (value.isEmpty) {
+                          setDialogState(() {
+                            dialogError =
+                                'Informe o nome do arquivo de backup.';
+                          });
+                          return;
+                        }
+                        Navigator.of(dialogContext).pop(value);
+                      },
+                child: const Text('Confirmar restauração'),
+              ),
+            ],
+          );
+        },
       ),
     );
     controller.dispose();
@@ -493,6 +551,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
         expectedSha256: expectedSha,
       );
       if (!mounted) return;
+      await _loadInitial();
+      if (!mounted) return;
+      widget.onAuthUpdated?.call();
       setState(() {
         _restoringBackup = false;
         _statusMessage = 'Backup restaurado: $filename';
@@ -581,413 +642,610 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    final palette = DestiladorThemeColors.of(context);
 
     if (_loading) {
-      return const Center(
-        child: CircularProgressIndicator(color: DestiladorColors.action),
-      );
+      return Center(child: CircularProgressIndicator(color: palette.action));
     }
 
-    return ListView(
-      padding: const EdgeInsets.all(DestiladorTokens.space4),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text('Ajustes', style: textTheme.headlineMedium),
-        const SizedBox(height: DestiladorTokens.space4),
-        if (_errorMessage != null) ...[
-          InlineErrorBanner(
-            key: const Key('settings_error_banner'),
-            message: _errorMessage!,
-            onRetry: _hasLoadError ? _retryLoadInitial : null,
-            retryButtonKey: const Key('settings_error_retry_button'),
-          ),
-          const SizedBox(height: DestiladorTokens.space3),
-        ],
-        if (_statusMessage != null) ...[
-          Container(
-            key: const Key('settings_status_banner'),
-            padding: const EdgeInsets.all(DestiladorTokens.space3),
-            decoration: BoxDecoration(
-              color: const Color(0xFF1A2D21),
-              borderRadius: BorderRadius.circular(DestiladorTokens.radiusSm),
-              border: Border.all(color: DestiladorColors.action),
+        if (_errorMessage != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              DestiladorTokens.space4,
+              DestiladorTokens.space3,
+              DestiladorTokens.space4,
+              0,
             ),
-            child: Text(
-              _statusMessage!,
-              style: textTheme.bodyMedium?.copyWith(
-                color: DestiladorColors.action,
-              ),
+            child: InlineErrorBanner(
+              key: const Key('settings_error_banner'),
+              message: _errorMessage!,
+              onRetry: _hasLoadError ? _retryLoadInitial : null,
+              retryButtonKey: const Key('settings_error_retry_button'),
             ),
           ),
-          const SizedBox(height: DestiladorTokens.space3),
-        ],
-
-        if (_isMobileCompanion) ...[
-          _SettingsSectionCard(
-            title: 'Pareamento com o computador',
-            icon: Icons.devices_outlined,
-            children: [
-              Text(
-                'Computador conectado: ${formatHostSummary(_baseUrlController.text)}',
-                style: textTheme.bodyMedium,
-              ),
-              const SizedBox(height: DestiladorTokens.space3),
-              Wrap(
-                spacing: DestiladorTokens.space2,
-                runSpacing: DestiladorTokens.space2,
-                children: [
-                  if (widget.onConnectOrPair != null)
-                    FilledButton.icon(
-                      key: const Key('settings_connect_pair_button'),
-                      onPressed: widget.onConnectOrPair,
-                      icon: const Icon(Icons.vpn_key_outlined),
-                      label: const Text('Conectar / Parear'),
-                    ),
-                  OutlinedButton.icon(
-                    key: const Key('settings_disconnect_local_button'),
-                    onPressed: _disconnectLocalDevice,
-                    icon: const Icon(Icons.logout),
-                    label: const Text('Desconectar deste dispositivo'),
-                  ),
-                ],
-              ),
-            ],
-          ),
-          const SizedBox(height: DestiladorTokens.space4),
-        ],
-
-        // Seção 1 — Motor e Provedor
-        _SettingsSectionCard(
-          title: 'Motor e Provedor',
-          icon: Icons.dns_outlined,
-          children: [
-            TextField(
-              key: const Key('settings_base_url_field'),
-              controller: _baseUrlController,
-              decoration: const InputDecoration(
-                labelText: 'URL do motor',
-                hintText: 'http://127.0.0.1:8765',
-              ),
+        if (_statusMessage != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              DestiladorTokens.space4,
+              DestiladorTokens.space3,
+              DestiladorTokens.space4,
+              0,
             ),
-            const SizedBox(height: DestiladorTokens.space3),
-            OutlinedButton.icon(
-              key: const Key('settings_save_url_button'),
-              onPressed: _saveBaseUrl,
-              icon: const Icon(Icons.save_outlined),
-              label: const Text('Salvar URL'),
-            ),
-            const SizedBox(height: DestiladorTokens.space4),
-            Text('Provedor padrão', style: textTheme.labelLarge),
-            const SizedBox(height: DestiladorTokens.space2),
-            Wrap(
-              spacing: DestiladorTokens.space2,
-              runSpacing: DestiladorTokens.space2,
-              children: _availableProviderOptions()
-                  .map((option) {
-                    final selected = _selectedProvider == option.id;
-                    return ChoiceChip(
-                      key: Key('settings_provider_${option.id}'),
-                      label: Text(option.label),
-                      selected: selected,
-                      onSelected: (_) => _selectProvider(option.id),
-                    );
-                  })
-                  .toList(growable: false),
-            ),
-            if (isRemoteProviderProfile(_selectedProvider)) ...[
-              const SizedBox(height: DestiladorTokens.space3),
-              TextField(
-                key: const Key('settings_provider_api_key_field'),
-                controller: _providerApiKeyController,
-                obscureText: true,
-                enableSuggestions: false,
-                autocorrect: false,
-                decoration: const InputDecoration(
-                  labelText: 'Chave de API para teste (opcional)',
-                  hintText: 'Usada apenas neste teste; nunca salva em disco',
-                  helperText: 'Deixe em branco para testar a chave já configurada no motor.',
+            child: Semantics(
+              liveRegion: true,
+              child: Container(
+                key: const Key('settings_status_banner'),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: DestiladorTokens.space3,
+                  vertical: DestiladorTokens.space2,
                 ),
-              ),
-            ],
-            const SizedBox(height: DestiladorTokens.space3),
-            FilledButton.icon(
-              key: const Key('settings_test_provider_button'),
-              onPressed: _testingProvider ? null : _testProvider,
-              icon: const Icon(Icons.network_check),
-              label: Text(_testingProvider ? 'Testando…' : 'Testar conexão'),
-            ),
-            if (_providerTestResult != null) ...[
-              const SizedBox(height: DestiladorTokens.space3),
-              Container(
-                key: const Key('settings_provider_test_result'),
-                padding: const EdgeInsets.all(DestiladorTokens.space3),
                 decoration: BoxDecoration(
-                  color: _providerTestResult!.available
-                      ? const Color(0xFF1A2D21)
-                      : const Color(0xFF2B2518),
+                  color: palette.accentSurface,
                   borderRadius: BorderRadius.circular(
                     DestiladorTokens.radiusSm,
                   ),
-                  border: Border.all(
-                    color: _providerTestResult!.available
-                        ? DestiladorColors.action
-                        : DestiladorColors.warning,
-                  ),
+                  border: Border.all(color: palette.action),
                 ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                child: Row(
                   children: [
-                    Text(
-                      '${_providerTestResult!.profile} — ${_providerTestResult!.status}',
-                      style: textTheme.labelLarge?.copyWith(
-                        color: _providerTestResult!.available
-                            ? DestiladorColors.action
-                            : DestiladorColors.warning,
+                    Icon(
+                      Icons.check_circle_outline,
+                      size: 18,
+                      color: palette.action,
+                    ),
+                    const SizedBox(width: DestiladorTokens.space2),
+                    Expanded(
+                      child: Text(
+                        _statusMessage!,
+                        style: textTheme.bodyMedium?.copyWith(
+                          color: palette.text,
+                        ),
                       ),
                     ),
-                    const SizedBox(height: DestiladorTokens.space1),
-                    Text(
-                      _providerTestResult!.message,
-                      style: textTheme.bodySmall,
+                    IconButton(
+                      key: const Key('settings_status_dismiss_button'),
+                      tooltip: 'Fechar aviso',
+                      constraints: const BoxConstraints(
+                        minWidth: DestiladorTokens.minTouchTarget,
+                        minHeight: DestiladorTokens.minTouchTarget,
+                      ),
+                      onPressed: () => setState(() => _statusMessage = null),
+                      icon: Icon(
+                        Icons.close,
+                        size: 18,
+                        color: palette.textSecondary,
+                      ),
                     ),
                   ],
                 ),
               ),
-            ],
-          ],
-        ),
-        const SizedBox(height: DestiladorTokens.space4),
+            ),
+          ),
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.all(DestiladorTokens.space4),
+            children: [
+              Text('Ajustes', style: textTheme.headlineMedium),
+              const SizedBox(height: DestiladorTokens.space4),
 
-        // Seção 2 — Privacidade e Integrações
-        _SettingsSectionCard(
-          title: 'Privacidade e Integrações',
-          icon: Icons.privacy_tip_outlined,
-          children: [
-            SwitchListTile(
-              key: const Key('settings_remote_toggle'),
-              contentPadding: EdgeInsets.zero,
-              value: _remoteEnabled,
-              title: const Text('Permitir provedores remotos'),
-              subtitle: const Text(
-                'Desligado por padrão. Ao ativar, trechos de transcrição podem '
-                'ser enviados a provedores externos selecionados.',
-              ),
-              onChanged: _toggleRemote,
-            ),
-            const Divider(height: DestiladorTokens.space4),
-            SwitchListTile(
-              key: const Key('settings_integrations_toggle'),
-              contentPadding: EdgeInsets.zero,
-              value: false,
-              title: const Text('Integrações Lúmen / Segundamente'),
-              subtitle: const Text(
-                'Indisponível nesta versão. A entrega externa ainda não foi '
-                'implementada; use Exportação em Markdown/JSON.',
-              ),
-              onChanged: null,
-            ),
-          ],
-        ),
-        const SizedBox(height: DestiladorTokens.space4),
-
-        // Seção 3 — Dados e Pareamento
-        _SettingsSectionCard(
-          title: 'Dados e Pareamento',
-          icon: Icons.backup_outlined,
-          children: [
-            Text('Backup da biblioteca', style: textTheme.titleMedium),
-            const SizedBox(height: DestiladorTokens.space2),
-            Wrap(
-              spacing: DestiladorTokens.space2,
-              runSpacing: DestiladorTokens.space2,
-              children: [
-                FilledButton.icon(
-                  key: const Key('settings_create_backup_button'),
-                  onPressed: _creatingBackup ? null : _createBackup,
-                  icon: const Icon(Icons.archive_outlined),
-                  label: Text(_creatingBackup ? 'Criando…' : 'Criar backup'),
-                ),
-                OutlinedButton.icon(
-                  key: const Key('settings_restore_backup_button'),
-                  onPressed: _restoringBackup ? null : _confirmRestoreBackup,
-                  icon: const Icon(Icons.restore),
-                  label: Text(
-                    _restoringBackup ? 'Restaurando…' : 'Restaurar backup',
-                  ),
-                ),
-              ],
-            ),
-            if (_lastBackup != null) ...[
-              const SizedBox(height: DestiladorTokens.space3),
-              Container(
-                key: const Key('settings_last_backup_info'),
-                padding: const EdgeInsets.all(DestiladorTokens.space3),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF16201A),
-                  borderRadius: BorderRadius.circular(
-                    DestiladorTokens.radiusSm,
-                  ),
-                  border: Border.all(color: DestiladorColors.border),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+              if (_isMobileCompanion) ...[
+                _SettingsSectionCard(
+                  title: 'Pareamento com o computador',
+                  icon: Icons.devices_outlined,
                   children: [
                     Text(
-                      'Arquivo: ${_lastBackup!.filename}',
+                      'Computador conectado: ${formatHostSummary(_baseUrlController.text)}',
+                      style: textTheme.bodyMedium,
+                    ),
+                    const SizedBox(height: DestiladorTokens.space3),
+                    Wrap(
+                      spacing: DestiladorTokens.space2,
+                      runSpacing: DestiladorTokens.space2,
+                      children: [
+                        if (widget.onConnectOrPair != null)
+                          FilledButton.icon(
+                            key: const Key('settings_connect_pair_button'),
+                            onPressed: widget.onConnectOrPair,
+                            icon: const Icon(Icons.vpn_key_outlined),
+                            label: const Text('Conectar / Parear'),
+                          ),
+                        OutlinedButton.icon(
+                          key: const Key('settings_disconnect_local_button'),
+                          onPressed: _disconnectLocalDevice,
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: palette.danger,
+                            side: BorderSide(color: palette.danger),
+                          ),
+                          icon: const Icon(Icons.logout),
+                          label: const Text('Desconectar deste dispositivo'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+                const SizedBox(height: DestiladorTokens.space4),
+                _SettingsSectionCard(
+                  key: const Key('settings_companion_host_card'),
+                  title: 'Motor pareado',
+                  icon: Icons.dns_outlined,
+                  children: [
+                    Text(
+                      'Host: ${formatHostSummary(_baseUrlController.text)}',
                       style: textTheme.bodyMedium,
                     ),
                     const SizedBox(height: DestiladorTokens.space1),
                     Text(
-                      'SHA-256: ${_lastBackup!.dbSha256}',
+                      'Provedor ativo: ${formatProviderProfileLabel(_selectedProvider)}',
                       style: textTheme.bodySmall?.copyWith(
-                        fontFeatures: DestiladorTokens.tabularFigures,
+                        color: palette.textSecondary,
+                      ),
+                    ),
+                    const SizedBox(height: DestiladorTokens.space2),
+                    Text(
+                      'Configurações do motor, provedores e backups são gerenciadas no aplicativo do computador.',
+                      style: textTheme.bodySmall?.copyWith(
+                        color: palette.textSecondary,
                       ),
                     ),
                   ],
                 ),
-              ),
-            ],
-            const Divider(height: DestiladorTokens.space6),
-            Text('Pareamento de dispositivos', style: textTheme.titleMedium),
-            const SizedBox(height: DestiladorTokens.space2),
-            OutlinedButton.icon(
-              key: const Key('settings_generate_pairing_button'),
-              onPressed: _generatingPairing ? null : _generatePairingCode,
-              icon: const Icon(Icons.qr_code_2),
-              label: Text(
-                _generatingPairing ? 'Gerando…' : 'Gerar código de pareamento',
-              ),
-            ),
-            if (_pairingCode != null) ...[
-              const SizedBox(height: DestiladorTokens.space3),
-              Container(
-                key: const Key('settings_pairing_code_info'),
-                padding: const EdgeInsets.all(DestiladorTokens.space3),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF1A2D21),
-                  borderRadius: BorderRadius.circular(
-                    DestiladorTokens.radiusSm,
-                  ),
-                  border: Border.all(color: DestiladorColors.action),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                const SizedBox(height: DestiladorTokens.space4),
+              ] else ...[
+                // Seção 1 — Motor e Provedor
+                _SettingsSectionCard(
+                  title: 'Motor e Provedor',
+                  icon: Icons.dns_outlined,
                   children: [
-                    Text(
-                      'Código: ${_pairingCode!.code}',
-                      style: textTheme.titleLarge?.copyWith(
-                        color: DestiladorColors.action,
-                        fontFeatures: DestiladorTokens.tabularFigures,
+                    TextField(
+                      key: const Key('settings_base_url_field'),
+                      controller: _baseUrlController,
+                      onChanged: (_) {
+                        if (_baseUrlFieldError != null) {
+                          setState(() => _baseUrlFieldError = null);
+                        }
+                      },
+                      decoration: InputDecoration(
+                        labelText: 'URL do motor',
+                        hintText: 'http://127.0.0.1:8765',
+                        errorText: _baseUrlFieldError,
                       ),
                     ),
-                    if (_pairingCode!.expiresAt.isNotEmpty) ...[
-                      const SizedBox(height: DestiladorTokens.space1),
-                      Text(
-                        'Expira em: ${_pairingCode!.expiresAt}',
-                        style: textTheme.bodySmall,
+                    const SizedBox(height: DestiladorTokens.space3),
+                    OutlinedButton.icon(
+                      key: const Key('settings_save_url_button'),
+                      onPressed: _saveBaseUrl,
+                      icon: const Icon(Icons.save_outlined),
+                      label: const Text('Salvar URL'),
+                    ),
+                    const SizedBox(height: DestiladorTokens.space4),
+                    Text('Provedor padrão', style: textTheme.labelLarge),
+                    const SizedBox(height: DestiladorTokens.space2),
+                    Wrap(
+                      spacing: DestiladorTokens.space2,
+                      runSpacing: DestiladorTokens.space2,
+                      children: _availableProviderOptions()
+                          .map((option) {
+                            final selected = _selectedProvider == option.id;
+                            return ChoiceChip(
+                              key: Key('settings_provider_${option.id}'),
+                              label: Text(option.label),
+                              selected: selected,
+                              onSelected: (_) => _selectProvider(option.id),
+                            );
+                          })
+                          .toList(growable: false),
+                    ),
+                    if (isRemoteProviderProfile(_selectedProvider)) ...[
+                      const SizedBox(height: DestiladorTokens.space3),
+                      TextField(
+                        key: const Key('settings_provider_api_key_field'),
+                        controller: _providerApiKeyController,
+                        obscureText: true,
+                        enableSuggestions: false,
+                        autocorrect: false,
+                        decoration: const InputDecoration(
+                          labelText: 'Chave de API para teste (opcional)',
+                          hintText:
+                              'Usada apenas neste teste; nunca salva em disco',
+                          helperText: 'Deixe em branco para testar a chave já configurada no motor.',
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: DestiladorTokens.space3),
+                    FilledButton.icon(
+                      key: const Key('settings_test_provider_button'),
+                      onPressed: _testingProvider ? null : _testProvider,
+                      icon: const Icon(Icons.network_check),
+                      label: Text(
+                        _testingProvider ? 'Testando…' : 'Testar conexão',
+                      ),
+                    ),
+                    if (_providerTestResult != null) ...[
+                      const SizedBox(height: DestiladorTokens.space3),
+                      Container(
+                        key: const Key('settings_provider_test_result'),
+                        padding: const EdgeInsets.all(DestiladorTokens.space3),
+                        decoration: BoxDecoration(
+                          color: _providerTestResult!.available
+                              ? palette.accentSurface
+                              : palette.warningSurface,
+                          borderRadius: BorderRadius.circular(
+                            DestiladorTokens.radiusSm,
+                          ),
+                          border: Border.all(
+                            color: _providerTestResult!.available
+                                ? palette.action
+                                : palette.warning,
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '${formatProviderProfileLabel(_providerTestResult!.profile)} — ${formatProviderTestStatusLabel(_providerTestResult!.status)}',
+                              style: textTheme.labelLarge?.copyWith(
+                                color: _providerTestResult!.available
+                                    ? palette.action
+                                    : palette.warning,
+                              ),
+                            ),
+                            const SizedBox(height: DestiladorTokens.space1),
+                            Text(
+                              _providerTestResult!.message,
+                              style: textTheme.bodySmall,
+                            ),
+                          ],
+                        ),
                       ),
                     ],
                   ],
                 ),
-              ),
-            ],
-            const SizedBox(height: DestiladorTokens.space4),
-            Text('Sessões', style: textTheme.titleMedium),
-            const SizedBox(height: DestiladorTokens.space2),
-            if (_sessions.isEmpty)
-              Text('Nenhuma sessão listada.', style: textTheme.bodySmall)
-            else
-              ...List<Widget>.generate(_sessions.length, (i) {
-                final session = _sessions[i];
-                final isRevoking = _revokingSessionId == session.id;
-                final isRevoked =
-                    session.revokedAt != null && session.revokedAt!.isNotEmpty;
-                return Padding(
-                  padding: const EdgeInsets.only(
-                    bottom: DestiladorTokens.space2,
-                  ),
-                  child: Container(
-                    key: Key('settings_session_${session.id}'),
-                    padding: const EdgeInsets.all(DestiladorTokens.space3),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF16201A),
-                      borderRadius: BorderRadius.circular(
-                        DestiladorTokens.radiusSm,
-                      ),
-                      border: Border.all(color: DestiladorColors.border),
+                const SizedBox(height: DestiladorTokens.space4),
+              ],
+
+              // Seção 2 — Privacidade e Integrações
+              _SettingsSectionCard(
+                title: 'Privacidade e Integrações',
+                icon: Icons.privacy_tip_outlined,
+                children: [
+                  SwitchListTile(
+                    key: const Key('settings_remote_toggle'),
+                    contentPadding: EdgeInsets.zero,
+                    value: _remoteEnabled,
+                    title: const Text('Permitir provedores remotos'),
+                    subtitle: const Text(
+                      'Desligado por padrão. Ao ativar, trechos de transcrição podem '
+                      'ser enviados a provedores externos selecionados.',
                     ),
-                    child: Wrap(
-                      alignment: WrapAlignment.spaceBetween,
-                      crossAxisAlignment: WrapCrossAlignment.center,
+                    onChanged: _toggleRemote,
+                  ),
+                  const Divider(height: DestiladorTokens.space4),
+                  SwitchListTile(
+                    key: const Key('settings_integrations_toggle'),
+                    contentPadding: EdgeInsets.zero,
+                    value: false,
+                    title: const Text('Integrações Lúmen / Segundamente'),
+                    subtitle: const Text(
+                      'Indisponível nesta versão. A entrega externa ainda não foi '
+                      'implementada; use Exportação em Markdown/JSON.',
+                    ),
+                    onChanged: null,
+                  ),
+                ],
+              ),
+              const SizedBox(height: DestiladorTokens.space4),
+
+              // Seção 3 — Dados e Pareamento
+              _SettingsSectionCard(
+                title: _isMobileCompanion ? 'Sessões' : 'Dados e Pareamento',
+                icon: _isMobileCompanion
+                    ? Icons.devices_other_outlined
+                    : Icons.backup_outlined,
+                children: [
+                  if (!_isMobileCompanion) ...[
+                    Text('Backup da biblioteca', style: textTheme.titleMedium),
+                    const SizedBox(height: DestiladorTokens.space2),
+                    Wrap(
                       spacing: DestiladorTokens.space2,
                       runSpacing: DestiladorTokens.space2,
                       children: [
-                        Column(
+                        FilledButton.icon(
+                          key: const Key('settings_create_backup_button'),
+                          onPressed: _creatingBackup ? null : _createBackup,
+                          icon: const Icon(Icons.archive_outlined),
+                          label: Text(
+                            _creatingBackup ? 'Criando…' : 'Criar backup',
+                          ),
+                        ),
+                        OutlinedButton.icon(
+                          key: const Key('settings_restore_backup_button'),
+                          onPressed: _restoringBackup
+                              ? null
+                              : _confirmRestoreBackup,
+                          icon: const Icon(Icons.restore),
+                          label: Text(
+                            _restoringBackup
+                                ? 'Restaurando…'
+                                : 'Restaurar backup',
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (_backupsError != null) ...[
+                      const SizedBox(height: DestiladorTokens.space2),
+                      InlineErrorBanner(
+                        key: const Key('settings_backups_error_banner'),
+                        message: _backupsError!,
+                        onRetry: _loadBackups,
+                        retryButtonKey: const Key(
+                          'settings_backups_retry_button',
+                        ),
+                      ),
+                    ],
+                    if (_lastBackup != null) ...[
+                      const SizedBox(height: DestiladorTokens.space3),
+                      Container(
+                        key: const Key('settings_last_backup_info'),
+                        padding: const EdgeInsets.all(DestiladorTokens.space3),
+                        decoration: BoxDecoration(
+                          color: palette.surfaceLow,
+                          borderRadius: BorderRadius.circular(
+                            DestiladorTokens.radiusSm,
+                          ),
+                          border: Border.all(color: palette.border),
+                        ),
+                        child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
                           children: [
                             Text(
-                              session.label,
-                              style: textTheme.bodyMedium?.copyWith(
-                                fontWeight: FontWeight.w600,
-                              ),
+                              'Arquivo: ${_lastBackup!.filename}',
+                              style: textTheme.bodyMedium,
                             ),
-                            if (session.createdAt.isNotEmpty)
-                              Text(
-                                'Criada: ${session.createdAt}',
-                                style: textTheme.bodySmall,
-                              ),
-                            if (isRevoked)
-                              Text(
-                                'Revogada em: ${session.revokedAt}',
-                                style: textTheme.bodySmall?.copyWith(
-                                  color: DestiladorColors.textSecondary,
+                            if (_lastBackup!.dbSha256.isNotEmpty)
+                              Material(
+                                type: MaterialType.transparency,
+                                child: ExpansionTile(
+                                  key: const Key(
+                                    'settings_backup_tech_details',
+                                  ),
+                                  tilePadding: EdgeInsets.zero,
+                                  childrenPadding: const EdgeInsets.only(
+                                    bottom: DestiladorTokens.space1,
+                                  ),
+                                  title: Text(
+                                    'Detalhes técnicos',
+                                    style: textTheme.bodySmall?.copyWith(
+                                      color: palette.textSecondary,
+                                    ),
+                                  ),
+                                  children: [
+                                    Align(
+                                      alignment: Alignment.centerLeft,
+                                      child: SelectableText(
+                                        'SHA-256: ${_lastBackup!.dbSha256}',
+                                        style: textTheme.bodySmall?.copyWith(
+                                          fontFeatures:
+                                              DestiladorTokens.tabularFigures,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
                           ],
                         ),
-                        if (isRevoked)
-                          Container(
-                            key: Key('settings_session_revoked_${session.id}'),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: DestiladorTokens.space2,
-                              vertical: DestiladorTokens.space1,
-                            ),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF2D1E1E),
-                              borderRadius: BorderRadius.circular(
-                                DestiladorTokens.radiusSm,
-                              ),
-                              border: Border.all(
-                                color: DestiladorColors.border,
-                              ),
-                            ),
-                            child: Text(
-                              'Revogada',
-                              style: textTheme.labelMedium?.copyWith(
-                                color: DestiladorColors.textSecondary,
-                              ),
-                            ),
-                          )
-                        else
-                          OutlinedButton(
-                            key: Key('settings_revoke_session_${session.id}'),
-                            onPressed: isRevoking
-                                ? null
-                                : () => _revokeSession(session),
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: DestiladorColors.danger,
-                              side: const BorderSide(
-                                color: DestiladorColors.danger,
-                              ),
-                            ),
-                            child: Text(isRevoking ? 'Revogando…' : 'Revogar'),
+                      ),
+                    ],
+                    if (_backups.isNotEmpty) ...[
+                      const SizedBox(height: DestiladorTokens.space3),
+                      Text(
+                        'Backups salvos (${_backups.length})',
+                        style: textTheme.labelLarge,
+                      ),
+                      const SizedBox(height: DestiladorTokens.space1),
+                      for (final backup in _backups)
+                        Padding(
+                          padding: const EdgeInsets.only(
+                            bottom: DestiladorTokens.space1,
                           ),
-                      ],
+                          child: Text(
+                            backup.bytes > 0
+                                ? '• ${backup.filename} (${formatByteSize(backup.bytes)})'
+                                : '• ${backup.filename}',
+                            key: Key('settings_backup_item_${backup.filename}'),
+                            style: textTheme.bodySmall?.copyWith(
+                              color: palette.textSecondary,
+                              fontFeatures: DestiladorTokens.tabularFigures,
+                            ),
+                          ),
+                        ),
+                    ],
+                    const Divider(height: DestiladorTokens.space6),
+                    Text(
+                      'Pareamento de dispositivos',
+                      style: textTheme.titleMedium,
                     ),
-                  ),
-                );
-              }),
-          ],
+                    const SizedBox(height: DestiladorTokens.space2),
+                    OutlinedButton.icon(
+                      key: const Key('settings_generate_pairing_button'),
+                      onPressed: _generatingPairing
+                          ? null
+                          : _generatePairingCode,
+                      icon: const Icon(Icons.qr_code_2),
+                      label: Text(
+                        _generatingPairing
+                            ? 'Gerando…'
+                            : 'Gerar código de pareamento',
+                      ),
+                    ),
+                    if (_pairingCode != null) ...[
+                      const SizedBox(height: DestiladorTokens.space3),
+                      Container(
+                        key: const Key('settings_pairing_code_info'),
+                        padding: const EdgeInsets.all(DestiladorTokens.space3),
+                        decoration: BoxDecoration(
+                          color: palette.accentSurface,
+                          borderRadius: BorderRadius.circular(
+                            DestiladorTokens.radiusSm,
+                          ),
+                          border: Border.all(color: palette.action),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Wrap(
+                              spacing: DestiladorTokens.space2,
+                              runSpacing: DestiladorTokens.space2,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                SelectableText(
+                                  'Código: ${_pairingCode!.code}',
+                                  style: textTheme.titleLarge?.copyWith(
+                                    color: palette.action,
+                                    fontFeatures:
+                                        DestiladorTokens.tabularFigures,
+                                  ),
+                                ),
+                                OutlinedButton.icon(
+                                  key: const Key(
+                                    'settings_copy_pairing_code_button',
+                                  ),
+                                  onPressed: () async {
+                                    await Clipboard.setData(
+                                      ClipboardData(text: _pairingCode!.code),
+                                    );
+                                    if (!mounted) return;
+                                    setState(() {
+                                      _statusMessage =
+                                          'Código de pareamento copiado.';
+                                    });
+                                  },
+                                  icon: const Icon(Icons.copy, size: 16),
+                                  label: const Text('Copiar código'),
+                                ),
+                              ],
+                            ),
+                            if (_pairingCode!.expiresAt.isNotEmpty) ...[
+                              const SizedBox(height: DestiladorTokens.space1),
+                              Text(
+                                'Expira em: ${_pairingCode!.expiresAt}',
+                                style: textTheme.bodySmall,
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: DestiladorTokens.space4),
+                    Text('Sessões', style: textTheme.titleMedium),
+                    const SizedBox(height: DestiladorTokens.space2),
+                  ],
+                  if (_sessions.isEmpty)
+                    Text('Nenhuma sessão listada.', style: textTheme.bodySmall)
+                  else
+                    ...List<Widget>.generate(_sessions.length, (i) {
+                      final session = _sessions[i];
+                      final isRevoking = _revokingSessionId == session.id;
+                      final isRevoked =
+                          session.revokedAt != null &&
+                          session.revokedAt!.isNotEmpty;
+                      return Padding(
+                        padding: const EdgeInsets.only(
+                          bottom: DestiladorTokens.space2,
+                        ),
+                        child: Container(
+                          key: Key('settings_session_${session.id}'),
+                          padding: const EdgeInsets.all(
+                            DestiladorTokens.space3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: palette.surfaceLow,
+                            borderRadius: BorderRadius.circular(
+                              DestiladorTokens.radiusSm,
+                            ),
+                            border: Border.all(color: palette.border),
+                          ),
+                          child: Wrap(
+                            alignment: WrapAlignment.spaceBetween,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            spacing: DestiladorTokens.space2,
+                            runSpacing: DestiladorTokens.space2,
+                            children: [
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    session.label,
+                                    style: textTheme.bodyMedium?.copyWith(
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  if (session.createdAt.isNotEmpty)
+                                    Text(
+                                      'Criada: ${session.createdAt}',
+                                      style: textTheme.bodySmall,
+                                    ),
+                                  if (isRevoked)
+                                    Text(
+                                      'Revogada em: ${session.revokedAt}',
+                                      style: textTheme.bodySmall?.copyWith(
+                                        color: palette.textSecondary,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                              if (isRevoked)
+                                Container(
+                                  key: Key(
+                                    'settings_session_revoked_${session.id}',
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: DestiladorTokens.space2,
+                                    vertical: DestiladorTokens.space1,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: palette.dangerSurface,
+                                    borderRadius: BorderRadius.circular(
+                                      DestiladorTokens.radiusSm,
+                                    ),
+                                    border: Border.all(color: palette.border),
+                                  ),
+                                  child: Text(
+                                    'Revogada',
+                                    style: textTheme.labelMedium?.copyWith(
+                                      color: palette.textSecondary,
+                                    ),
+                                  ),
+                                )
+                              else
+                                OutlinedButton(
+                                  key: Key(
+                                    'settings_revoke_session_${session.id}',
+                                  ),
+                                  onPressed: isRevoking
+                                      ? null
+                                      : () => _revokeSession(session),
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: palette.danger,
+                                    side: BorderSide(color: palette.danger),
+                                  ),
+                                  child: Text(
+                                    isRevoking ? 'Revogando…' : 'Revogar',
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      );
+                    }),
+                ],
+              ),
+            ],
+          ),
         ),
       ],
     );
@@ -996,6 +1254,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
 class _SettingsSectionCard extends StatelessWidget {
   const _SettingsSectionCard({
+    super.key,
     required this.title,
     required this.icon,
     required this.children,
@@ -1007,11 +1266,12 @@ class _SettingsSectionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = DestiladorThemeColors.of(context);
     return Material(
-      color: DestiladorColors.surface,
+      color: palette.surface,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(DestiladorTokens.radiusLg),
-        side: const BorderSide(color: DestiladorColors.border),
+        side: BorderSide(color: palette.border),
       ),
       child: Padding(
         padding: const EdgeInsets.all(DestiladorTokens.space4),
@@ -1020,7 +1280,7 @@ class _SettingsSectionCard extends StatelessWidget {
           children: [
             Row(
               children: [
-                Icon(icon, color: DestiladorColors.action),
+                Icon(icon, color: palette.action),
                 const SizedBox(width: DestiladorTokens.space2),
                 Expanded(
                   child: Text(

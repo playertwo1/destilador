@@ -46,6 +46,7 @@ class EvidenceItem {
     required this.formattedRange,
     required this.timestampPrecision,
     required this.quote,
+    this.segmentOrdinal,
   });
 
   final String segmentId;
@@ -55,6 +56,7 @@ class EvidenceItem {
   final String formattedRange;
   final String timestampPrecision;
   final String quote;
+  final int? segmentOrdinal;
 
   factory EvidenceItem.fromJson(Map<String, dynamic> json) {
     final startMs = _asInt(json['start_ms'] ?? json['startMs']) ?? 0;
@@ -75,6 +77,7 @@ class EvidenceItem {
                   'segment')
               .toString(),
       quote: (json['quote'] ?? '').toString(),
+      segmentOrdinal: _asInt(json['segment_ordinal'] ?? json['segmentOrdinal']),
     );
   }
 }
@@ -182,11 +185,15 @@ class SourceInsightsResponse {
     required this.sourceId,
     required this.items,
     required this.relevanceMap,
+    this.sourceKind,
+    this.isTimed,
   });
 
   final String sourceId;
   final List<InsightItem> items;
   final List<RelevanceBucket> relevanceMap;
+  final String? sourceKind;
+  final bool? isTimed;
 
   factory SourceInsightsResponse.fromJson(Map<String, dynamic> json) {
     final rawItems = json['items'];
@@ -228,10 +235,13 @@ class SourceInsightsResponse {
               .toList(growable: false)
         : parsedBuckets;
 
+    final rawIsTimed = json['is_timed'] ?? json['isTimed'];
     return SourceInsightsResponse(
       sourceId: (json['source_id'] ?? json['sourceId'] ?? '').toString(),
       items: items,
       relevanceMap: relevanceMap,
+      sourceKind: (json['source_kind'] ?? json['sourceKind'])?.toString(),
+      isTimed: rawIsTimed == null ? null : _asBool(rawIsTimed, fallback: true),
     );
   }
 }
@@ -245,6 +255,8 @@ class TranscriptInfo {
     required this.language,
     this.durationMs,
     this.modelName,
+    this.sourceKind,
+    this.isTimed,
   });
 
   final String id;
@@ -253,8 +265,11 @@ class TranscriptInfo {
   final String language;
   final int? durationMs;
   final String? modelName;
+  final String? sourceKind;
+  final bool? isTimed;
 
   factory TranscriptInfo.fromJson(Map<String, dynamic> json) {
+    final rawIsTimed = json['is_timed'] ?? json['isTimed'];
     return TranscriptInfo(
       id: (json['id'] ?? '').toString(),
       sourceId: (json['source_id'] ?? json['sourceId'] ?? '').toString(),
@@ -262,6 +277,8 @@ class TranscriptInfo {
       language: (json['language'] ?? 'pt-BR').toString(),
       durationMs: _asInt(json['duration_ms'] ?? json['durationMs']),
       modelName: (json['model_name'] ?? json['modelName'])?.toString(),
+      sourceKind: (json['source_kind'] ?? json['sourceKind'])?.toString(),
+      isTimed: rawIsTimed == null ? null : _asBool(rawIsTimed, fallback: true),
     );
   }
 }
@@ -776,6 +793,8 @@ class ExportResult {
     this.markdownPreset,
     this.includeFrontmatter,
     this.filenamePattern,
+    this.sourceCount,
+    this.archiveEntries = const <String>[],
   });
 
   final String exportId;
@@ -790,6 +809,8 @@ class ExportResult {
   final String? markdownPreset;
   final bool? includeFrontmatter;
   final String? filenamePattern;
+  final int? sourceCount;
+  final List<String> archiveEntries;
 
   factory ExportResult.fromJson(Map<String, dynamic> json) {
     final rawFrontmatter =
@@ -819,6 +840,10 @@ class ExportResult {
           : _asBool(rawFrontmatter),
       filenamePattern: (json['filename_pattern'] ?? json['filenamePattern'])
           ?.toString(),
+      sourceCount: _asInt(json['source_count'] ?? json['sourceCount']),
+      archiveEntries: _asStringList(
+        json['archive_entries'] ?? json['archiveEntries'],
+      ),
     );
   }
 }

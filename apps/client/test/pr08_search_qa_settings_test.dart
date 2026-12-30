@@ -333,6 +333,8 @@ class _FakeReadingApi implements DestiladorReadingApi {
   Future<ExportResult> createExport({
     String? sourceId,
     List<String>? scopeSourceIds,
+    String? collectionId,
+    List<String>? tagIds,
     String format = 'md',
     bool includeTranscript = false,
     bool includeTimestamps = true,
@@ -490,10 +492,7 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(readingApi.lastSearchQuery, 'C++ pytest -q');
-        expect(
-          find.text('Fallback textual — embeddings indisponíveis'),
-          findsOneWidget,
-        );
+        expect(find.text('Busca por palavras (modo básico)'), findsOneWidget);
         expect(find.text('57:13–57:21'), findsOneWidget);
         expect(find.text('Palestra C++'), findsOneWidget);
 
@@ -792,7 +791,10 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(readingApi.lastTestedProfile, 'mock');
-        expect(find.textContaining('mock — configured'), findsOneWidget);
+        expect(
+          find.textContaining('Modo demonstração (local) — Disponível'),
+          findsOneWidget,
+        );
 
         // Criar backup
         await tester.ensureVisible(
@@ -805,8 +807,13 @@ void main() {
         await tester.pumpAndSettle();
         expect(
           find.textContaining('destilador-2026-12-25.sqlite3'),
-          findsOneWidget,
+          findsWidgets,
         );
+        await tester.ensureVisible(
+          find.byKey(const Key('settings_backup_tech_details')),
+        );
+        await tester.tap(find.byKey(const Key('settings_backup_tech_details')));
+        await tester.pumpAndSettle();
         expect(find.textContaining('abc123def456'), findsOneWidget);
 
         // Restaurar backup

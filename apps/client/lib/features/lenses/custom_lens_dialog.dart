@@ -165,6 +165,7 @@ class _CustomLensDialogState extends State<CustomLensDialog> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final palette = DestiladorThemeColors.of(context);
     final promptLength = _promptController.text.length;
 
     return AlertDialog(
@@ -252,21 +253,21 @@ class _CustomLensDialogState extends State<CustomLensDialog> {
                   key: const Key('custom_lens_preview'),
                   padding: const EdgeInsets.all(DestiladorTokens.space3),
                   decoration: BoxDecoration(
-                    color: DestiladorColors.bg,
+                    color: palette.bg,
                     borderRadius: BorderRadius.circular(
                       DestiladorTokens.radiusSm,
                     ),
-                    border: Border.all(color: DestiladorColors.border),
+                    border: Border.all(color: palette.border),
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
                       Row(
                         children: <Widget>[
-                          const Icon(
+                          Icon(
                             Icons.preview_outlined,
                             size: 16,
-                            color: DestiladorColors.textSecondary,
+                            color: palette.textSecondary,
                           ),
                           const SizedBox(width: DestiladorTokens.space2),
                           Expanded(
@@ -281,7 +282,7 @@ class _CustomLensDialogState extends State<CustomLensDialog> {
                       Text(
                         _buildPromptPreview(),
                         style: theme.textTheme.bodySmall?.copyWith(
-                          color: DestiladorColors.text,
+                          color: palette.text,
                         ),
                       ),
                     ],
@@ -292,18 +293,18 @@ class _CustomLensDialogState extends State<CustomLensDialog> {
                   Container(
                     padding: const EdgeInsets.all(DestiladorTokens.space3),
                     decoration: BoxDecoration(
-                      color: DestiladorColors.danger.withValues(alpha: 0.12),
+                      color: palette.dangerSurface,
                       borderRadius: BorderRadius.circular(
                         DestiladorTokens.radiusSm,
                       ),
-                      border: Border.all(color: DestiladorColors.danger),
+                      border: Border.all(color: palette.danger),
                     ),
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
-                        const Icon(
+                        Icon(
                           Icons.error_outline,
-                          color: DestiladorColors.danger,
+                          color: palette.danger,
                           size: 18,
                         ),
                         const SizedBox(width: DestiladorTokens.space2),
@@ -311,7 +312,7 @@ class _CustomLensDialogState extends State<CustomLensDialog> {
                           child: Text(
                             _submitError!,
                             style: theme.textTheme.bodySmall?.copyWith(
-                              color: DestiladorColors.text,
+                              color: palette.text,
                             ),
                           ),
                         ),
@@ -333,12 +334,12 @@ class _CustomLensDialogState extends State<CustomLensDialog> {
           key: const Key('custom_lens_submit_button'),
           onPressed: _submitting ? null : _submit,
           child: _submitting
-              ? const SizedBox(
+              ? SizedBox(
                   width: 18,
                   height: 18,
                   child: CircularProgressIndicator(
                     strokeWidth: 2,
-                    color: DestiladorColors.bg,
+                    color: palette.onAction,
                   ),
                 )
               : const Text('Salvar lente'),

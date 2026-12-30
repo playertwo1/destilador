@@ -28,20 +28,21 @@ class ActionableEmptyState extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    final palette = DestiladorThemeColors.of(context);
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(DestiladorTokens.space4),
       decoration: BoxDecoration(
-        color: DestiladorColors.surface,
+        color: palette.surface,
         borderRadius: BorderRadius.circular(DestiladorTokens.radiusLg),
-        border: Border.all(color: DestiladorColors.border),
+        border: Border.all(color: palette.border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           if (icon != null) ...<Widget>[
-            Icon(icon, size: 28, color: DestiladorColors.textSecondary),
+            Icon(icon, size: 28, color: palette.textSecondary),
             const SizedBox(height: DestiladorTokens.space2),
           ],
           if (title != null && title!.trim().isNotEmpty) ...<Widget>[
@@ -50,9 +51,7 @@ class ActionableEmptyState extends StatelessWidget {
           ],
           Text(
             message,
-            style: textTheme.bodyMedium?.copyWith(
-              color: DestiladorColors.textSecondary,
-            ),
+            style: textTheme.bodyMedium?.copyWith(color: palette.textSecondary),
           ),
           if (actionLabel != null && onAction != null) ...<Widget>[
             const SizedBox(height: DestiladorTokens.space3),

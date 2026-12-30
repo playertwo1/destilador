@@ -132,6 +132,9 @@ void main() {
       await tester.tap(find.byKey(const Key('import_permission_checkbox')));
       await tester.pumpAndSettle();
 
+      await tester.ensureVisible(
+        find.byKey(const Key('import_preflight_button')),
+      );
       await tester.tap(find.byKey(const Key('import_preflight_button')));
       await tester.pumpAndSettle();
 
@@ -139,7 +142,10 @@ void main() {
       expect(api.singlePreflightCalls.first['kind'], 'document');
       expect(api.singlePreflightCalls.first['filename'], 'artigo.pdf');
       expect(find.byKey(const Key('import_preflight_card')), findsOneWidget);
-      expect(find.text('Transcrição (ASR): não necessária'), findsOneWidget);
+      expect(
+        find.text('Transcrição automática: não necessária'),
+        findsOneWidget,
+      );
     },
   );
 

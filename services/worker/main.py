@@ -46,6 +46,7 @@ from packages.providers.url_rss import (
 from packages.storage.blobs import BlobStore
 from packages.storage.db import Database
 from packages.storage.jobs import PIPELINE_STAGES, JobRepository
+from packages.storage.repositories import SettingsRepository
 from services.api.config import ApiConfig
 from services.worker.engine import StageContext, StageHandler, WorkerEngine
 from services.worker.extractor import extract_lenses_for_transcript
@@ -280,8 +281,69 @@ def _build_ingesting_handler(db: Database, data_dir: Path) -> StageHandler:
                 source_id=ctx.source_id,
                 segments=article.segments,
                 language=language,
-                method="human_caption",
+                method="document_extract",
                 model_name="html-readability",
+            )
+            has_media = True
+            has_transcript = True
+
+        if not has_transcript and not has_media and source_kind == "youtube":
+            canonical_url = str(source_row["canonical_url"] or "").strip()
+            if not canonical_url:
+                raise DestiladorError(
+                    ErrorCode.VALIDATION_ERROR,
+                    "Fonte do YouTube sem canonical_url para ingestão.",
+                    status_code=422,
+                )
+            from packages.providers.youtube_captions import fetch_youtube_captions
+
+            settings = SettingsRepository(db).get_settings()
+            raw_prefs = settings.get("youtube_preferred_languages")
+            preferred_langs = (
+                [str(item) for item in raw_prefs if isinstance(item, str) and item.strip()]
+                if isinstance(raw_prefs, list)
+                else None
+            )
+            yt_result = fetch_youtube_captions(
+                canonical_url,
+                preferred_languages=preferred_langs,
+                resolver=make_cached_resolver(),
+            )
+            sha256, safe_rel_path, byte_size = blob_store.put_bytes(
+                yt_result.snapshot_bytes,
+                ext=".txt",
+            )
+            created_at = utc_now_iso()
+            duration_ms = max(s.end_ms for s in yt_result.segments) if yt_result.segments else None
+            with db.connect() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO media_assets (
+                        id, source_id, sha256, safe_relative_path, mime, bytes, retained, created_at
+                    )
+                    VALUES (?, ?, ?, ?, 'text/plain', ?, 1, ?)
+                    """,
+                    (
+                        new_uuid(),
+                        ctx.source_id,
+                        sha256,
+                        safe_rel_path,
+                        byte_size,
+                        created_at,
+                    ),
+                )
+                if duration_ms is not None:
+                    conn.execute(
+                        "UPDATE sources SET duration_ms = ? WHERE id = ?",
+                        (duration_ms, ctx.source_id),
+                    )
+            persist_subtitle_transcript(
+                db=db,
+                source_id=ctx.source_id,
+                segments=yt_result.segments,
+                language=yt_result.language or language,
+                method=yt_result.method,
+                model_name="youtube-captions",
             )
             has_media = True
             has_transcript = True

@@ -12,6 +12,7 @@ from packages.domain.proof import derive_precision, format_ms_range, has_word_ti
 from packages.storage.db import Database, chunked
 
 RELEVANCE_WINDOW_MS = 60_000
+RELEVANCE_SECTION_BUCKET_SIZE = 10
 
 _INSIGHT_SELECT_SQL = """
     SELECT
@@ -60,6 +61,7 @@ def _build_evidence_item(row: Any) -> dict[str, Any]:
     return {
         "segment_id": row["segment_id"],
         "source_id": row["source_id"],
+        "segment_ordinal": int(row["segment_ordinal"]),
         "start_ms": start_ms,
         "end_ms": end_ms,
         "timestamp_precision": str(precision),
@@ -86,6 +88,7 @@ def _fetch_evidence_by_insight(
                 e.segment_id,
                 e.quote,
                 e.position,
+                s.ordinal AS segment_ordinal,
                 s.start_ms,
                 s.end_ms,
                 s.text AS segment_text,
@@ -141,8 +144,12 @@ def _build_insight_item(
     return item
 
 
-def _build_relevance_map(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Agrega relevância em janelas de 60s derivadas exclusivamente de evidências válidas."""
+def _build_relevance_map(
+    items: list[dict[str, Any]],
+    *,
+    is_timed: bool = True,
+) -> list[dict[str, Any]]:
+    """Agrega relevância em janelas de 60s (mídia) ou faixas de trechos (texto)."""
     buckets: dict[int, dict[str, Any]] = {}
     for item in items:
         if item.get("status") != "valid":
@@ -151,24 +158,42 @@ def _build_relevance_map(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         seen_windows: set[int] = set()
         for ev in item.get("evidence", []):
             start_ms = int(ev["start_ms"])
-            window_idx = start_ms // RELEVANCE_WINDOW_MS
+            end_ms = int(ev["end_ms"])
+            if is_timed:
+                window_idx = start_ms // RELEVANCE_WINDOW_MS
+            else:
+                ordinal = max(0, int(ev.get("segment_ordinal", 0)))
+                window_idx = ordinal // RELEVANCE_SECTION_BUCKET_SIZE
             if window_idx in seen_windows:
                 continue
             seen_windows.add(window_idx)
             bucket = buckets.get(window_idx)
             if bucket is None:
-                window_start_ms = window_idx * RELEVANCE_WINDOW_MS
-                window_end_ms = window_start_ms + RELEVANCE_WINDOW_MS
+                if is_timed:
+                    window_start_ms = window_idx * RELEVANCE_WINDOW_MS
+                    window_end_ms = window_start_ms + RELEVANCE_WINDOW_MS
+                    formatted_range = format_ms_range(window_start_ms, window_end_ms)
+                else:
+                    window_start_ms = start_ms
+                    window_end_ms = end_ms
+                    start_section = window_idx * RELEVANCE_SECTION_BUCKET_SIZE + 1
+                    end_section = (window_idx + 1) * RELEVANCE_SECTION_BUCKET_SIZE
+                    formatted_range = f"Trechos {start_section}–{end_section}"
                 bucket = {
                     "window_index": window_idx,
                     "window_start_ms": window_start_ms,
                     "window_end_ms": window_end_ms,
-                    "formatted_range": format_ms_range(window_start_ms, window_end_ms),
+                    "formatted_range": formatted_range,
                     "insight_count": 0,
                     "max_relevance": 0,
                     "score": 0,
                 }
                 buckets[window_idx] = bucket
+            elif not is_timed:
+                if start_ms < bucket["window_start_ms"]:
+                    bucket["window_start_ms"] = start_ms
+                if end_ms > bucket["window_end_ms"]:
+                    bucket["window_end_ms"] = end_ms
             bucket["insight_count"] += 1
             if relevance > bucket["max_relevance"]:
                 bucket["max_relevance"] = relevance
@@ -192,7 +217,7 @@ def create_insights_router(db: Database, auth_dep: Any) -> APIRouter:
     ) -> dict[str, Any]:
         with db.connect() as conn:
             source_row = conn.execute(
-                "SELECT id FROM sources WHERE id = ? AND deleted_at IS NULL",
+                "SELECT id, kind FROM sources WHERE id = ? AND deleted_at IS NULL",
                 (source_id,),
             ).fetchone()
             if source_row is None:
@@ -201,6 +226,16 @@ def create_insights_router(db: Database, auth_dep: Any) -> APIRouter:
                     "Fonte não encontrada.",
                     status_code=404,
                 )
+            latest_tr = conn.execute(
+                """
+                SELECT method
+                FROM transcripts
+                WHERE source_id = ?
+                ORDER BY created_at DESC
+                LIMIT 1
+                """,
+                (source_id,),
+            ).fetchone()
 
             clauses = ["r.source_id = ?"]
             params: list[Any] = [source_id]
@@ -234,12 +269,19 @@ def create_insights_router(db: Database, auth_dep: Any) -> APIRouter:
             insight_ids = [row["id"] for row in insight_rows]
             evidence_by_insight = _fetch_evidence_by_insight(conn, insight_ids)
 
+        source_kind = str(source_row["kind"] or "").strip().lower()
+        latest_method = str(latest_tr["method"] or "").strip().lower() if latest_tr else ""
+        is_timed = (
+            source_kind not in ("document", "article") and latest_method != "document_extract"
+        )
         items = [
             _build_insight_item(row, evidence_by_insight.get(row["id"], [])) for row in insight_rows
         ]
-        relevance_map = _build_relevance_map(items)
+        relevance_map = _build_relevance_map(items, is_timed=is_timed)
         return {
             "source_id": source_id,
+            "source_kind": source_kind,
+            "is_timed": is_timed,
             "items": items,
             "relevance_map": relevance_map,
         }

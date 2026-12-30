@@ -196,6 +196,7 @@ class SettingsOut(BaseModel):
     export_markdown_preset: str = "default"
     export_include_frontmatter: bool = False
     export_filename_pattern: str = "title_slug"
+    youtube_preferred_languages: list[str] = Field(default_factory=lambda: ["pt", "pt-BR", "en"])
     updated_at: str | None = None
 
 
@@ -214,6 +215,7 @@ class SettingsPatch(BaseModel):
     export_markdown_preset: Literal["default", "obsidian", "logseq", "minimal"] | None = None
     export_include_frontmatter: bool | None = None
     export_filename_pattern: Literal["export_id", "title_slug", "date_title_slug"] | None = None
+    youtube_preferred_languages: list[str] | None = Field(default=None, max_length=20)
 
 
 class BackupOut(BaseModel):
