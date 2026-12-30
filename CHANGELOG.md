@@ -6,6 +6,10 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e
 
 ## [Unreleased]
 
+### Adicionado
+- Importação de vídeos do YouTube pelas legendas públicas, sem baixar mídia (#17).
+- Exportação em massa em ZIP por coleção, tag, filtro ou seleção múltipla na Biblioteca, com uma nota Markdown por fonte (#21).
+
 ## [0.1.0-alpha.3] - 2026-12-30 (pré-lançamento)
 
 ### Adicionado
