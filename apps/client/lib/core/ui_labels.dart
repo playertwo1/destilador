@@ -160,3 +160,74 @@ String formatByteSize(int bytes) {
   }
   return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
 }
+
+String formatSearchModeLabel(String mode) {
+  switch (mode.trim().toLowerCase()) {
+    case 'hybrid':
+      return 'Busca inteligente';
+    case 'lexical_fallback':
+      return 'Busca por palavras (modo básico)';
+    case 'lexical':
+    default:
+      return 'Busca por palavras';
+  }
+}
+
+String formatStreamModeLabel(String mode) {
+  switch (mode.trim().toLowerCase()) {
+    case 'sse':
+    case 'live':
+    case 'realtime':
+      return 'Tempo real';
+    case 'polling':
+    case 'polling_fallback':
+    case 'pollingfallback':
+    case 'periodic':
+    default:
+      return 'Atualização periódica';
+  }
+}
+
+String formatTranscriptPrecisionLabel(String token) {
+  switch (token.trim().toLowerCase()) {
+    case 'subtitle_segment':
+      return 'Por legenda';
+    case 'word':
+      return 'Por palavra';
+    case 'segment':
+    default:
+      return 'Por trecho';
+  }
+}
+
+String formatProviderStatusLabel(String status) {
+  switch (status.trim().toLowerCase()) {
+    case 'configured':
+    case 'available':
+    case 'ok':
+    case 'ready':
+      return 'Configurado';
+    case 'unavailable':
+      return 'Indisponível';
+    case 'disabled':
+      return 'Desativado';
+    case 'error':
+    case 'failed':
+      return 'Erro na verificação';
+    default:
+      return 'Indisponível';
+  }
+}
+
+String formatExportFilenamePatternLabel(String pattern) {
+  switch (pattern.trim().toLowerCase()) {
+    case 'title_slug':
+      return 'Nome pelo título';
+    case 'date_title_slug':
+      return 'Data + Título';
+    case 'export_id':
+      return 'ID da exportação';
+    default:
+      return 'Nome pelo título';
+  }
+}

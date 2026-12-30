@@ -1137,7 +1137,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
                               border: Border.all(color: palette.action),
                             ),
                             child: Text(
-                              precision,
+                              formatTranscriptPrecisionLabel(precision),
                               style: textTheme.labelMedium?.copyWith(
                                 color: palette.action,
                               ),

@@ -6,6 +6,7 @@ import '../../core/models.dart';
 import '../../core/models_pr08.dart';
 import '../../core/taxonomy_loader.dart';
 import '../../core/theme.dart';
+import '../../core/ui_labels.dart';
 import '../../shared/filter_chip_dropdown.dart';
 import '../../shared/inline_error_banner.dart';
 
@@ -208,17 +209,7 @@ class _SearchScreenState extends State<SearchScreen> {
     return 'Tag: Selecionada';
   }
 
-  String _searchModeLabel(String mode) {
-    switch (mode.toLowerCase()) {
-      case 'lexical_fallback':
-        return 'Fallback textual — embeddings indisponíveis';
-      case 'hybrid':
-        return 'Busca híbrida (FTS5 + vetorial)';
-      case 'lexical':
-      default:
-        return 'Busca textual (FTS5)';
-    }
-  }
+  String _searchModeLabel(String mode) => formatSearchModeLabel(mode);
 
   String _formatHitRange(SearchHit hit) {
     final formatted = hit.formattedRange;
