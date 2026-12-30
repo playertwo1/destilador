@@ -1497,7 +1497,7 @@ class _AnsweredCard extends StatelessWidget {
                         isSavedAsNote
                             ? Icons.bookmark_added_outlined
                             : Icons.note_add_outlined,
-                        color: isSavedAsNote ? DestiladorColors.action : null,
+                        color: isSavedAsNote ? palette.action : null,
                       ),
                 label: Text(
                   isSavingNote
