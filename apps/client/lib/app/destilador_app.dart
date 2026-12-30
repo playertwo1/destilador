@@ -940,6 +940,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
           readingApi: _readingApi,
           sourceId: sourceId,
           sourceTitle: title,
+          sourceKind: _selectedSource?.kind,
           initialLensKey: _selectedResultLensKey,
           onLensChanged: (lensKey) {
             _selectedResultLensKey = lensKey;
@@ -979,6 +980,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
           readingApi: _readingApi,
           sourceId: sourceId,
           sourceTitle: title,
+          sourceKind: _selectedSource?.kind,
           highlightSegmentId: _highlightSegmentId,
           highlightStartMs: _highlightStartMs,
           highlightEndMs: _highlightEndMs,

@@ -43,6 +43,7 @@ class ResultScreen extends StatefulWidget {
     required this.readingApi,
     required this.sourceId,
     required this.sourceTitle,
+    this.sourceKind,
     this.initialLensKey,
     this.onLensChanged,
     required this.onOpenEvidence,
@@ -55,6 +56,7 @@ class ResultScreen extends StatefulWidget {
   final DestiladorReadingApi readingApi;
   final String sourceId;
   final String sourceTitle;
+  final String? sourceKind;
   final String? initialLensKey;
   final void Function(String? lensKey)? onLensChanged;
   final void Function(
@@ -137,6 +139,37 @@ class _ResultScreenState extends State<ResultScreen> {
         _loading = false;
       });
     }
+  }
+
+  bool get _isTimed {
+    final res = _response;
+    if (res?.isTimed != null) return res!.isTimed!;
+    if (res?.sourceKind != null && res!.sourceKind!.trim().isNotEmpty) {
+      return isTimedSourceKind(res.sourceKind);
+    }
+    if (widget.sourceKind != null && widget.sourceKind!.trim().isNotEmpty) {
+      return isTimedSourceKind(widget.sourceKind);
+    }
+    return true;
+  }
+
+  String _evidenceLocationLabel(EvidenceItem ev) {
+    if (_isTimed) return ev.formattedRange;
+    if (ev.segmentOrdinal != null) {
+      return formatSegmentOrdinalLabel(ev.segmentOrdinal!);
+    }
+    if (ev.formattedRange.startsWith('Trecho')) {
+      return ev.formattedRange;
+    }
+    return 'Trecho';
+  }
+
+  String _highlightLocationLabel(HighlightItem hl) {
+    if (_isTimed) return hl.formattedRange;
+    if (hl.formattedRange.startsWith('Trecho')) {
+      return hl.formattedRange;
+    }
+    return 'Trecho destacado';
   }
 
   List<String> get _availableLensKeys {
@@ -368,6 +401,7 @@ class _ResultScreenState extends State<ResultScreen> {
   }
 
   Widget _buildQuickActions() {
+    final isTimed = _isTimed;
     return Wrap(
       spacing: DestiladorTokens.space2,
       runSpacing: DestiladorTokens.space2,
@@ -375,8 +409,11 @@ class _ResultScreenState extends State<ResultScreen> {
         if (widget.onOpenTranscript != null)
           OutlinedButton.icon(
             onPressed: widget.onOpenTranscript,
-            icon: const Icon(Icons.subtitles_outlined, size: 18),
-            label: const Text('Transcrição'),
+            icon: Icon(
+              isTimed ? Icons.subtitles_outlined : Icons.article_outlined,
+              size: 18,
+            ),
+            label: Text(isTimed ? 'Transcrição' : 'Texto original'),
           ),
         if (widget.onOpenExport != null)
           OutlinedButton.icon(
@@ -396,6 +433,7 @@ class _ResultScreenState extends State<ResultScreen> {
 
   Widget _buildRelevanceMapSection(TextTheme textTheme) {
     final buckets = _response?.relevanceMap ?? const <RelevanceBucket>[];
+    final isTimed = _isTimed;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(DestiladorTokens.space4),
@@ -406,8 +444,12 @@ class _ResultScreenState extends State<ResultScreen> {
             const SizedBox(height: DestiladorTokens.space1),
             Text(
               buckets.isEmpty
-                  ? 'Nenhuma janela com evidência validada ainda.'
-                  : '${buckets.length} janela(s) derivada(s) exclusivamente de evidências válidas. Toque em uma barra para abrir a transcrição.',
+                  ? (isTimed
+                        ? 'Nenhuma janela com evidência validada ainda.'
+                        : 'Nenhum trecho com evidência validada ainda.')
+                  : (isTimed
+                        ? '${buckets.length} janela(s) derivada(s) exclusivamente de evidências válidas. Toque em uma barra para abrir a transcrição.'
+                        : '${buckets.length} faixa(s) de trechos derivada(s) exclusivamente de evidências válidas. Toque em uma barra para abrir o texto original.'),
               style: textTheme.bodySmall,
             ),
             if (buckets.isNotEmpty) ...<Widget>[
@@ -415,8 +457,9 @@ class _ResultScreenState extends State<ResultScreen> {
               for (final bucket in buckets) ...<Widget>[
                 Semantics(
                   button: true,
-                  label:
-                      'Janela ${bucket.formattedRange}: ${bucket.insightCount} insight(s), pontuação ${bucket.score.toStringAsFixed(0)}. Abrir na transcrição.',
+                  label: isTimed
+                      ? 'Janela ${bucket.formattedRange}: ${bucket.insightCount} insight(s), pontuação ${bucket.score.toStringAsFixed(0)}. Abrir na transcrição.'
+                      : '${bucket.formattedRange}: ${bucket.insightCount} insight(s), pontuação ${bucket.score.toStringAsFixed(0)}. Abrir no texto original.',
                   child: InkWell(
                     borderRadius: BorderRadius.circular(
                       DestiladorTokens.radiusSm,
@@ -667,7 +710,7 @@ class _ResultScreenState extends State<ResultScreen> {
               for (final ev in insight.evidence) ...<Widget>[
                 Semantics(
                   button: true,
-                  label: 'Evidência ${ev.formattedRange}: ${ev.quote}',
+                  label: 'Evidência ${_evidenceLocationLabel(ev)}: ${ev.quote}',
                   child: InkWell(
                     borderRadius: BorderRadius.circular(
                       DestiladorTokens.radiusSm,
@@ -703,7 +746,7 @@ class _ResultScreenState extends State<ResultScreen> {
                               crossAxisAlignment: WrapCrossAlignment.center,
                               children: <Widget>[
                                 Text(
-                                  ev.formattedRange,
+                                  _evidenceLocationLabel(ev),
                                   style: textTheme.labelLarge?.copyWith(
                                     color: DestiladorThemeColors.of(context)
                                         .action,
@@ -711,10 +754,11 @@ class _ResultScreenState extends State<ResultScreen> {
                                         DestiladorTokens.tabularFigures,
                                   ),
                                 ),
-                                Text(
-                                  ev.timestampPrecision,
-                                  style: textTheme.bodySmall,
-                                ),
+                                if (_isTimed)
+                                  Text(
+                                    ev.timestampPrecision,
+                                    style: textTheme.bodySmall,
+                                  ),
                               ],
                             ),
                             if (ev.quote.isNotEmpty) ...<Widget>[
@@ -856,7 +900,7 @@ class _ResultScreenState extends State<ResultScreen> {
                         child: Semantics(
                           button: true,
                           label:
-                              'Abrir destaque em ${hl.formattedRange}: ${hl.quote}',
+                              'Abrir destaque em ${_highlightLocationLabel(hl)}: ${hl.quote}',
                           child: InkWell(
                             key: Key('result-highlight-jump-${hl.id}'),
                             onTap: () => widget.onOpenEvidence(
@@ -886,7 +930,7 @@ class _ResultScreenState extends State<ResultScreen> {
                                           WrapCrossAlignment.center,
                                       children: <Widget>[
                                         Text(
-                                          hl.formattedRange,
+                                          _highlightLocationLabel(hl),
                                           style: textTheme.labelLarge?.copyWith(
                                             color: DestiladorColors.warning,
                                             fontFeatures:
