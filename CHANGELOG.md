@@ -6,11 +6,19 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e
 
 ## [Unreleased]
 
+### Alterado
+- Ajustes: confirmação antes de desconectar, validação do endereço do motor, avisos sempre visíveis, cópia do código de pareamento e lista de backups (#18).
+- Ajustes no Android: o topo mostra o computador pareado e o estado real da conexão; endereço, provedor, provedores remotos e backup passam a ser alterados só no computador (#18).
+
+## [0.1.0-alpha.4] - 2026-12-30 (pré-lançamento)
+
+Inclui também tudo o que está listado na 0.1.0-alpha.3, que não foi publicada.
+
 ### Adicionado
 - Importação de vídeos do YouTube pelas legendas públicas, sem baixar mídia (#17).
 - Exportação em massa em ZIP por coleção, tag, filtro ou seleção múltipla na Biblioteca, com uma nota Markdown por fonte (#21).
 
-## [0.1.0-alpha.3] - 2026-12-30 (pré-lançamento)
+## [0.1.0-alpha.3] - 2026-12-30 (não publicada, incluída na 0.1.0-alpha.4)
 
 ### Adicionado
 - Ação "Salvar como nota" nos cartões de resposta da Consulta Citada (#16).

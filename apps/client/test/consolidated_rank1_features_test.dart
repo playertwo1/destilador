@@ -847,7 +847,9 @@ void main() {
           await tester.tap(find.byKey(const Key('settings_save_url_button')));
           await tester.pumpAndSettle();
           expect(
-            find.textContaining('Informe um endereço http:// ou https://'),
+            find.textContaining(
+              'Informe uma URL válida com http:// ou https://',
+            ),
             findsOneWidget,
           );
 
@@ -870,12 +872,12 @@ void main() {
 
           // Backup error surfaces inline with retry
           await tester.scrollUntilVisible(
-            find.byKey(const Key('settings_backups_error_banner')),
+            find.byKey(const Key('settings_backups_error')),
             300,
             scrollable: find.byType(Scrollable).first,
           );
           expect(
-            find.byKey(const Key('settings_backups_error_banner')),
+            find.byKey(const Key('settings_backups_error')),
             findsOneWidget,
           );
           expect(find.text('Tentar novamente'), findsWidgets);
@@ -915,12 +917,12 @@ void main() {
           await tester.pumpAndSettle();
 
           await tester.scrollUntilVisible(
-            find.byKey(const Key('settings_companion_host_card')),
+            find.byKey(const Key('settings_paired_host_details_card')),
             200,
             scrollable: find.byType(Scrollable).first,
           );
           expect(
-            find.byKey(const Key('settings_companion_host_card')),
+            find.byKey(const Key('settings_paired_host_details_card')),
             findsOneWidget,
           );
           expect(

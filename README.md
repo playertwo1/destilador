@@ -13,8 +13,8 @@ Uma pessoa assiste a uma palestra de duas horas. Dias depois lembra da técnica,
 
 A pasta fonte preserva os anexos descompactados. Conteúdo público não define licença de redistribuição.
 
-## Pré-lançamento atual: 0.1.0-alpha.3
-Pacotes Windows x64 e Android ficam nas [releases](https://github.com/playertwo1/destilador/releases) quando publicados. Esta versão permite salvar respostas citadas como nota, ler documentos e artigos como texto (sem marcas de tempo) e mantém o tema escolhido entre execuções. Detalhes no [CHANGELOG](CHANGELOG.md).
+## Pré-lançamento atual: 0.1.0-alpha.4
+Pacotes Windows x64 e Android ficam nas [releases](https://github.com/playertwo1/destilador/releases) quando publicados. Esta versão importa vídeos do YouTube pelas legendas públicas, exporta várias fontes de uma vez em ZIP, permite salvar respostas citadas como nota, ler documentos e artigos como texto (sem marcas de tempo) e mantém o tema escolhido entre execuções. Detalhes no [CHANGELOG](CHANGELOG.md).
 
 ## Referências por tela
 
