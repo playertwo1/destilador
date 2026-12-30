@@ -403,6 +403,19 @@ def _raise_for_http_error(status_code: int) -> None:
     )
 
 
+def _ensure_allowed_host(url: str, allowed_hosts: frozenset[str] | None) -> None:
+    """Bloqueia hosts fora da lista permitida antes de qualquer conexão."""
+    if allowed_hosts is None:
+        return
+    hostname = (urlsplit(url).hostname or "").lower().rstrip(".")
+    if hostname not in allowed_hosts:
+        raise DestiladorError(
+            ErrorCode.FORBIDDEN,
+            "O endereço remoto não pertence aos domínios permitidos para esta fonte.",
+            status_code=403,
+        )
+
+
 def safe_fetch_with_redirects(
     url: str,
     fetcher: FetcherFn | None = None,
@@ -410,13 +423,17 @@ def safe_fetch_with_redirects(
     max_redirects: int = 3,
     max_bytes: int = 5 * 1024 * 1024,
     timeout_s: float = 10.0,
+    allowed_hosts: frozenset[str] | None = None,
 ) -> tuple[str, bytes, dict[str, str]]:
     """Executa GET seguro validando DNS/IP na URL inicial e em cada redirect.
 
     `fetcher`, quando fornecido, recebe `(url, timeout_s, max_bytes)` e deve retornar
     `(status_code, headers, body_bytes)`.
+
+    `allowed_hosts`, quando fornecido, restringe a URL inicial e cada redirect a esses hosts.
     """
     current_url, resolved_ips = _resolve_and_validate_url(url, resolver=resolver)
+    _ensure_allowed_host(current_url, allowed_hosts)
     redirects = 0
 
     while True:
@@ -435,6 +452,7 @@ def safe_fetch_with_redirects(
             current_url, resolved_ips = _resolve_next_redirect(
                 current_url, headers, redirects, max_redirects, resolver
             )
+            _ensure_allowed_host(current_url, allowed_hosts)
             redirects += 1
             continue
 
@@ -804,6 +822,12 @@ class SupportedUrlAdapter:
         hostname = (parsed.hostname or "").lower().rstrip(".")
         path_lower = parsed.path.lower()
         normalized_kind = kind.strip().lower()
+
+        if normalized_kind == "youtube":
+            from packages.providers.youtube_captions import normalize_youtube_url
+
+            canonical_watch_url, _ = normalize_youtube_url(normalized_url)
+            return canonical_watch_url
 
         if hostname in self.allowed_hosts:
             return normalized_url
