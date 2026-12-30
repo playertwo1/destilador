@@ -525,10 +525,9 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(readingApi.lastSearchQuery, 'C++ pytest -q');
-        expect(
-          find.text('Fallback textual — embeddings indisponíveis'),
-          findsOneWidget,
-        );
+        expect(find.text('Busca por palavras (modo básico)'), findsOneWidget);
+        expect(find.textContaining('FTS5'), findsNothing);
+        expect(find.textContaining('embeddings'), findsNothing);
         expect(find.text('57:13–57:21'), findsOneWidget);
         expect(find.text('Palestra C++'), findsOneWidget);
 
@@ -1305,7 +1304,11 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(readingApi.lastTestedProfile, 'mock');
-        expect(find.textContaining('mock — configured'), findsOneWidget);
+        expect(
+          find.textContaining('Modo demonstração (local) — Configurado'),
+          findsOneWidget,
+        );
+        expect(find.textContaining('mock — configured'), findsNothing);
 
         // Criar backup
         await tester.ensureVisible(
@@ -1320,6 +1323,14 @@ void main() {
           find.textContaining('destilador-2026-12-25.sqlite3'),
           findsOneWidget,
         );
+        expect(find.textContaining('SHA-256'), findsNothing);
+        await tester.ensureVisible(
+          find.byKey(const Key('settings_backup_technical_details')),
+        );
+        await tester.tap(
+          find.byKey(const Key('settings_backup_technical_details')),
+        );
+        await tester.pumpAndSettle();
         expect(find.textContaining('abc123def456'), findsOneWidget);
 
         // Restaurar backup

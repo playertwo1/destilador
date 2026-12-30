@@ -737,7 +737,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      '${_providerTestResult!.profile} — ${_providerTestResult!.status}',
+                      '${formatProviderProfileLabel(_providerTestResult!.profile)} — '
+                      '${formatProviderStatusLabel(_providerTestResult!.status)}',
                       style: textTheme.labelLarge?.copyWith(
                         color: _providerTestResult!.available
                             ? DestiladorColors.action
@@ -835,12 +836,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       'Arquivo: ${_lastBackup!.filename}',
                       style: textTheme.bodyMedium,
                     ),
-                    const SizedBox(height: DestiladorTokens.space1),
-                    Text(
-                      'SHA-256: ${_lastBackup!.dbSha256}',
-                      style: textTheme.bodySmall?.copyWith(
-                        fontFeatures: DestiladorTokens.tabularFigures,
+                    ExpansionTile(
+                      key: const Key('settings_backup_technical_details'),
+                      tilePadding: EdgeInsets.zero,
+                      childrenPadding: const EdgeInsets.only(
+                        top: DestiladorTokens.space1,
                       ),
+                      shape: const Border(),
+                      collapsedShape: const Border(),
+                      initiallyExpanded: false,
+                      title: Text(
+                        'Detalhes técnicos',
+                        style: textTheme.bodySmall,
+                      ),
+                      children: [
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: SelectableText(
+                            'SHA-256: ${_lastBackup!.dbSha256}',
+                            style: textTheme.bodySmall?.copyWith(
+                              fontFeatures: DestiladorTokens.tabularFigures,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),

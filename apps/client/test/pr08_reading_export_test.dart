@@ -720,7 +720,8 @@ void main() {
       // Expande painel de detalhes para verificar precisão, origem e tempo manual
       await tester.tap(find.byKey(const Key('transcript-details-toggle')));
       await tester.pumpAndSettle();
-      expect(find.text('subtitle_segment'), findsOneWidget);
+      expect(find.text('Por legenda'), findsOneWidget);
+      expect(find.text('subtitle_segment'), findsNothing);
       expect(find.text('https://example.org/ep1'), findsOneWidget);
       expect(find.text('Ir para tempo'), findsOneWidget);
 
@@ -791,6 +792,12 @@ void main() {
       expect(api.lastIncludeTranscript, isFalse);
       expect(find.textContaining('Trecho UTF-8 café.'), findsOneWidget);
       expect(find.textContaining('provided_subtitle'), findsOneWidget);
+      expect(find.textContaining('SHA-256: abc123def456'), findsNothing);
+      await tester.ensureVisible(
+        find.byKey(const Key('export_technical_details')),
+      );
+      await tester.tap(find.byKey(const Key('export_technical_details')));
+      await tester.pumpAndSettle();
       expect(find.textContaining('SHA-256: abc123def456'), findsOneWidget);
 
       // Salva localmente

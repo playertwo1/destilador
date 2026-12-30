@@ -7,6 +7,7 @@ import '../../core/api_client_pr08.dart';
 import '../../core/models.dart';
 import '../../core/session_store.dart';
 import '../../core/theme.dart';
+import '../../core/ui_labels.dart';
 import '../../shared/destructive_confirm_dialog.dart';
 
 /// Etapas exibidas em coluna na Tela 04 (em ordem do pipeline).
@@ -151,24 +152,24 @@ class _ProcessingScreenState extends State<ProcessingScreen>
           if (!mounted) return;
           if (_job != null && _job!.isTerminal) return;
           _activatePollingFallback(
-            'Conexão ao vivo (SSE) indisponível. Atualizando por polling a cada '
-            '${widget.pollInterval.inSeconds}s.',
+            'Atualização em tempo real indisponível. Atualizando automaticamente '
+            'a cada ${widget.pollInterval.inSeconds}s.',
           );
         },
         onDone: () {
           if (!mounted) return;
           if (_job != null && _job!.isTerminal) return;
           _activatePollingFallback(
-            'Stream SSE encerrado antes da conclusão. Continuando em modo polling '
-            'a cada ${widget.pollInterval.inSeconds}s.',
+            'Conexão em tempo real encerrada antes da conclusão. Atualizando '
+            'automaticamente a cada ${widget.pollInterval.inSeconds}s.',
           );
         },
         cancelOnError: true,
       );
     } catch (_) {
       _activatePollingFallback(
-        'Não foi possível iniciar SSE. Atualizando por polling a cada '
-        '${widget.pollInterval.inSeconds}s.',
+        'Não foi possível iniciar a atualização em tempo real. Atualizando '
+        'automaticamente a cada ${widget.pollInterval.inSeconds}s.',
       );
     }
   }
@@ -656,9 +657,9 @@ class _ProcessingScreenState extends State<ProcessingScreen>
   Widget _buildStreamModeBadge(ThemeData theme, DestiladorThemeColors palette) {
     final isFallback = _streamMode == _JobStreamMode.pollingFallback;
     final badgeColor = isFallback ? palette.warning : palette.action;
-    final badgeText = isFallback
-        ? 'Polling (fallback)'
-        : 'Atualização ao vivo (SSE)';
+    final badgeText = formatStreamModeLabel(
+      isFallback ? 'polling_fallback' : 'sse',
+    );
 
     return Container(
       key: const Key('job_stream_mode_badge'),
