@@ -20,6 +20,9 @@ import 'package:destilador_client/features/result/result_screen.dart';
 import 'package:destilador_client/features/search/search_screen.dart';
 import 'package:destilador_client/features/settings/settings_screen.dart';
 import 'package:destilador_client/features/transcript/transcript_screen.dart';
+import 'package:destilador_client/shared/actionable_empty_state.dart';
+import 'package:destilador_client/shared/destructive_confirm_dialog.dart';
+import 'package:destilador_client/shared/inline_error_banner.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -441,7 +444,393 @@ void main() {
             greaterThanOrEqualTo(3.0),
             reason: '$name focusRing on surface',
           );
+
+          final isHighContrast = name.startsWith('highContrast');
+          final minTextRatio = isHighContrast ? 7.0 : 4.5;
+
+          expect(
+            _contrastRatio(palette.text, palette.bg),
+            greaterThanOrEqualTo(minTextRatio),
+            reason: '$name primary text on bg',
+          );
+          expect(
+            _contrastRatio(palette.text, palette.surface),
+            greaterThanOrEqualTo(minTextRatio),
+            reason: '$name primary text on surface',
+          );
+          expect(
+            _contrastRatio(palette.text, palette.surfaceLow),
+            greaterThanOrEqualTo(minTextRatio),
+            reason: '$name text on surfaceLow',
+          );
+          expect(
+            _contrastRatio(palette.text, palette.surfaceHigh),
+            greaterThanOrEqualTo(minTextRatio),
+            reason: '$name text on surfaceHigh',
+          );
+          expect(
+            _contrastRatio(palette.danger, palette.dangerSurface),
+            greaterThanOrEqualTo(minTextRatio),
+            reason: '$name danger on dangerSurface',
+          );
+          expect(
+            _contrastRatio(palette.text, palette.dangerSurface),
+            greaterThanOrEqualTo(minTextRatio),
+            reason: '$name text on dangerSurface',
+          );
+          expect(
+            _contrastRatio(palette.warning, palette.warningSurface),
+            greaterThanOrEqualTo(minTextRatio),
+            reason: '$name warning on warningSurface',
+          );
+          expect(
+            _contrastRatio(palette.text, palette.warningSurface),
+            greaterThanOrEqualTo(minTextRatio),
+            reason: '$name text on warningSurface',
+          );
+          expect(
+            _contrastRatio(palette.action, palette.accentSurface),
+            greaterThanOrEqualTo(minTextRatio),
+            reason: '$name action on accentSurface',
+          );
+          expect(
+            _contrastRatio(palette.text, palette.accentSurface),
+            greaterThanOrEqualTo(minTextRatio),
+            reason: '$name text on accentSurface',
+          );
+          expect(
+            _contrastRatio(palette.onDanger, palette.danger),
+            greaterThanOrEqualTo(minTextRatio),
+            reason: '$name onDanger on danger',
+          );
         }
+      },
+    );
+
+    test('static guard: no DestiladorColors or hardcoded Color(0xFF...) outside core/theme.dart', () {
+      final libDir = Directory('lib');
+      expect(libDir.existsSync(), isTrue);
+
+      final forbiddenPattern = RegExp(
+        r'DestiladorColors\.|Color\(0xFF[0-9A-Fa-f]{6}\)',
+      );
+      final violations = <String>[];
+
+      for (final entity in libDir.listSync(recursive: true)) {
+        if (entity is! File || !entity.path.endsWith('.dart')) continue;
+        final normalizedPath = entity.path.replaceAll('\\', '/');
+        if (normalizedPath.endsWith('lib/core/theme.dart')) continue;
+
+        final lines = entity.readAsLinesSync();
+        for (var i = 0; i < lines.length; i++) {
+          if (forbiddenPattern.hasMatch(lines[i])) {
+            violations.add('$normalizedPath:${i + 1}: ${lines[i].trim()}');
+          }
+        }
+      }
+
+      expect(
+        violations,
+        isEmpty,
+        reason:
+            'All UI widgets must use DestiladorThemeColors.of(context):\n'
+            '${violations.join('\n')}',
+      );
+    });
+
+    testWidgets(
+      'shared primitives and key screens render themed surfaces in Light and High-Contrast modes',
+      (tester) async {
+        final palettesByTheme = <String, ThemeData>{
+          'light': buildDestiladorLightTheme(),
+          'highContrastLight': buildDestiladorHighContrastLightTheme(),
+          'highContrastDark': buildDestiladorHighContrastDarkTheme(),
+        };
+
+        for (final entry in palettesByTheme.entries) {
+          final themeName = entry.key;
+          final theme = entry.value;
+          final expected = theme.extension<DestiladorThemeColors>()!;
+
+          // 1. InlineErrorBanner
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: theme,
+              themeAnimationDuration: Duration.zero,
+              home: Scaffold(
+                body: InlineErrorBanner(
+                  message: 'Falha ao carregar dados',
+                  onRetry: () {},
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          final bannerContainer = tester.widget<Container>(
+            find.byType(Container).first,
+          );
+          final bannerDecoration = bannerContainer.decoration! as BoxDecoration;
+          expect(
+            bannerDecoration.color,
+            expected.dangerSurface,
+            reason: '$themeName InlineErrorBanner surface',
+          );
+          expect(
+            (bannerDecoration.border! as Border).top.color,
+            expected.danger,
+            reason: '$themeName InlineErrorBanner border',
+          );
+
+          // 2. ActionableEmptyState
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: theme,
+              themeAnimationDuration: Duration.zero,
+              home: const Scaffold(
+                body: ActionableEmptyState(
+                  icon: Icons.inbox_outlined,
+                  title: 'Nada por aqui',
+                  message: 'Adicione conteúdo para começar.',
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          final emptyContainer = tester.widget<Container>(
+            find.byType(Container).first,
+          );
+          final emptyDecoration = emptyContainer.decoration! as BoxDecoration;
+          expect(
+            emptyDecoration.color,
+            expected.surface,
+            reason: '$themeName ActionableEmptyState surface',
+          );
+          expect(
+            (emptyDecoration.border! as Border).top.color,
+            expected.border,
+            reason: '$themeName ActionableEmptyState border',
+          );
+
+          // 3. DestructiveConfirmDialog
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: theme,
+              home: Builder(
+                builder: (context) => Scaffold(
+                  body: ElevatedButton(
+                    onPressed: () {
+                      showDestructiveConfirmDialog(
+                        context,
+                        title: 'Excluir item?',
+                        itemLabel: 'Item A',
+                        message: 'Ação irreversível.',
+                        confirmLabel: 'Excluir',
+                      );
+                    },
+                    child: const Text('Abrir'),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.tap(find.text('Abrir'));
+          await tester.pumpAndSettle();
+          final confirmButton = tester.widget<FilledButton>(
+            find.byKey(const Key('destructive_confirm_accept')),
+          );
+          expect(
+            confirmButton.style?.backgroundColor?.resolve(<WidgetState>{}),
+            expected.danger,
+            reason: '$themeName DestructiveConfirmDialog confirm background',
+          );
+          expect(
+            confirmButton.style?.foregroundColor?.resolve(<WidgetState>{}),
+            expected.onDanger,
+            reason: '$themeName DestructiveConfirmDialog confirm foreground',
+          );
+          await tester.tap(find.byKey(const Key('destructive_confirm_cancel')));
+          await tester.pumpAndSettle();
+
+          // 4. SettingsScreen uses themed surface cards
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: theme,
+              home: Scaffold(
+                body: SettingsScreen(
+                  apiClient: _Ac21FakeApi(),
+                  readingApi: _Ac21FakeReadingApi(),
+                  stateStore: MemoryClientStateStore(),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(
+            find.byWidgetPredicate(
+              (w) => w is Material && w.color == expected.surface,
+            ),
+            findsWidgets,
+            reason: '$themeName SettingsScreen section card surface',
+          );
+
+          // 5. QaScreen renders themed surfaces cleanly
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: theme,
+              home: Scaffold(
+                body: QaScreen(
+                  apiClient: _Ac21FakeApi(),
+                  readingApi: _Ac21FakeReadingApi(),
+                  onOpenReference: (_, _, _, _, _) {},
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+
+          // 6. LibraryScreen renders cleanly in theme
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: theme,
+              home: Scaffold(
+                body: LibraryScreen(
+                  apiClient: _Ac21FakeApi(
+                    healthError: const ApiException(
+                      503,
+                      'unavailable',
+                      'Offline',
+                    ),
+                  ),
+                  onNewContent: () {},
+                  onOpenSource: (_) {},
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+        }
+      },
+    );
+
+    test(
+      'FileClientStateStore persists theme_mode without writing secrets',
+      () async {
+        final tempDir = await Directory.systemTemp.createTemp(
+          'destilador_theme_store_',
+        );
+        addTearDown(() async {
+          if (tempDir.existsSync()) {
+            await tempDir.delete(recursive: true);
+          }
+        });
+
+        final stateFile = File('${tempDir.path}/client_state.json');
+        final store = FileClientStateStore(
+          file: stateFile,
+          tokenStore: MemoryTokenStore(),
+        );
+
+        expect(await store.loadThemeMode(), isNull);
+
+        await store.saveThemeMode('light');
+        expect(await store.loadThemeMode(), 'light');
+
+        final rawJson =
+            jsonDecode(await stateFile.readAsString()) as Map<String, dynamic>;
+        expect(rawJson['theme_mode'], 'light');
+        expect(rawJson.containsKey('token'), isFalse);
+
+        await store.saveThemeMode('system');
+        expect(await store.loadThemeMode(), 'system');
+
+        // Unrecognized value in disk file is still readable as raw string and
+        // safely ignored by DestiladorApp (which falls back to ThemeMode.dark).
+        await store.saveThemeMode(null);
+        expect(await store.loadThemeMode(), isNull);
+      },
+    );
+
+    testWidgets(
+      'DestiladorApp persists and restores ThemeMode across restarts and falls back safely',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 800));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final store = MemoryClientStateStore();
+
+        // First launch: default dark -> cycle to light -> persisted
+        await tester.pumpWidget(
+          DestiladorApp(
+            key: const ValueKey<String>('launch-1'),
+            apiClient: _Ac21FakeApi(),
+            readingApi: _Ac21FakeReadingApi(),
+            stateStore: store,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode,
+          ThemeMode.dark,
+        );
+
+        await tester.tap(find.byKey(const Key('shell_theme_toggle_button')));
+        await tester.pumpAndSettle();
+        expect(await store.loadThemeMode(), 'light');
+
+        // Second launch (fresh State, same store): restores ThemeMode.light
+        await tester.pumpWidget(
+          DestiladorApp(
+            key: const ValueKey<String>('launch-2'),
+            apiClient: _Ac21FakeApi(),
+            readingApi: _Ac21FakeReadingApi(),
+            stateStore: store,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode,
+          ThemeMode.light,
+        );
+        expect(find.text('Tema: Claro'), findsOneWidget);
+
+        // Cycle to system and verify restore on third launch
+        await tester.tap(find.byKey(const Key('shell_theme_toggle_button')));
+        await tester.pumpAndSettle();
+        expect(await store.loadThemeMode(), 'system');
+
+        await tester.pumpWidget(
+          DestiladorApp(
+            key: const ValueKey<String>('launch-3'),
+            apiClient: _Ac21FakeApi(),
+            readingApi: _Ac21FakeReadingApi(),
+            stateStore: store,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode,
+          ThemeMode.system,
+        );
+        expect(find.text('Tema: Sistema'), findsOneWidget);
+
+        // Unrecognized persisted value falls back safely to ThemeMode.dark
+        await store.saveThemeMode('unknown_theme_value');
+        await tester.pumpWidget(
+          DestiladorApp(
+            key: const ValueKey<String>('launch-4'),
+            apiClient: _Ac21FakeApi(),
+            readingApi: _Ac21FakeReadingApi(),
+            stateStore: store,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode,
+          ThemeMode.dark,
+        );
+        expect(find.text('Tema: Escuro'), findsOneWidget);
       },
     );
 
@@ -719,7 +1108,8 @@ void main() {
         );
         await tester.pump(const Duration(milliseconds: 50));
 
-        expect(find.text('Atualização ao vivo (SSE)'), findsOneWidget);
+        expect(find.text('Tempo real'), findsOneWidget);
+        expect(find.text('Atualização ao vivo (SSE)'), findsNothing);
         final live = tester.widget<Semantics>(
           find.byKey(const Key('job_state_live_region')),
         );
@@ -774,7 +1164,8 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.text('Polling (fallback)'), findsOneWidget);
+        expect(find.text('Atualização periódica'), findsOneWidget);
+        expect(find.text('Polling (fallback)'), findsNothing);
         expect(
           find.byKey(const Key('job_sse_fallback_banner')),
           findsOneWidget,
