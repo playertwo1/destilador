@@ -408,8 +408,8 @@ class _LensesScreenState extends State<LensesScreen> {
                   key: const Key('lenses_source_summary'),
                   style: theme.textTheme.bodyMedium?.copyWith(
                     color: _hasValidSource
-                        ? DestiladorColors.textSecondary
-                        : DestiladorColors.warning,
+                        ? DestiladorThemeColors.of(context).textSecondary
+                        : DestiladorThemeColors.of(context).warning,
                   ),
                 ),
                 const SizedBox(height: DestiladorTokens.space4),
@@ -463,18 +463,20 @@ class _LensesScreenState extends State<LensesScreen> {
                   Container(
                     padding: const EdgeInsets.all(DestiladorTokens.space3),
                     decoration: BoxDecoration(
-                      color: DestiladorColors.danger.withValues(alpha: 0.12),
+                      color: DestiladorThemeColors.of(context).dangerSurface,
                       borderRadius: BorderRadius.circular(
                         DestiladorTokens.radiusSm,
                       ),
-                      border: Border.all(color: DestiladorColors.danger),
+                      border: Border.all(
+                        color: DestiladorThemeColors.of(context).danger,
+                      ),
                     ),
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
-                        const Icon(
+                        Icon(
                           Icons.error_outline,
-                          color: DestiladorColors.danger,
+                          color: DestiladorThemeColors.of(context).danger,
                           size: 18,
                         ),
                         const SizedBox(width: DestiladorTokens.space2),
@@ -482,7 +484,7 @@ class _LensesScreenState extends State<LensesScreen> {
                           child: Text(
                             _actionError!,
                             style: theme.textTheme.bodySmall?.copyWith(
-                              color: DestiladorColors.text,
+                              color: DestiladorThemeColors.of(context).text,
                             ),
                           ),
                         ),
@@ -499,10 +501,10 @@ class _LensesScreenState extends State<LensesScreen> {
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
-                        const Icon(
+                        Icon(
                           Icons.info_outline,
                           size: 18,
-                          color: DestiladorColors.warning,
+                          color: DestiladorThemeColors.of(context).warning,
                         ),
                         const SizedBox(width: DestiladorTokens.space2),
                         Expanded(
@@ -510,7 +512,8 @@ class _LensesScreenState extends State<LensesScreen> {
                             _blockedReason(),
                             key: const Key('start_distill_blocked_reason'),
                             style: theme.textTheme.bodySmall?.copyWith(
-                              color: DestiladorColors.textSecondary,
+                              color: DestiladorThemeColors.of(context)
+                                  .textSecondary,
                             ),
                           ),
                         ),
@@ -523,12 +526,12 @@ class _LensesScreenState extends State<LensesScreen> {
                     key: const Key('start_distill_button'),
                     onPressed: _canStart ? _startDistill : null,
                     icon: _starting
-                        ? const SizedBox(
+                        ? SizedBox(
                             width: 18,
                             height: 18,
                             child: CircularProgressIndicator(
                               strokeWidth: 2,
-                              color: DestiladorColors.bg,
+                              color: DestiladorThemeColors.of(context).onAction,
                             ),
                           )
                         : const Icon(Icons.play_arrow_rounded),
@@ -550,19 +553,20 @@ class _LensesScreenState extends State<LensesScreen> {
   }
 
   Widget _buildLoadError(ThemeData theme) {
+    final palette = DestiladorThemeColors.of(context);
     return Container(
       padding: const EdgeInsets.all(DestiladorTokens.space4),
       decoration: BoxDecoration(
-        color: DestiladorColors.surface,
+        color: palette.surface,
         borderRadius: BorderRadius.circular(DestiladorTokens.radiusLg),
-        border: Border.all(color: DestiladorColors.danger),
+        border: Border.all(color: palette.danger),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Row(
             children: <Widget>[
-              const Icon(Icons.error_outline, color: DestiladorColors.danger),
+              Icon(Icons.error_outline, color: palette.danger),
               const SizedBox(width: DestiladorTokens.space2),
               Expanded(
                 child: Text(
@@ -598,6 +602,7 @@ class _LensesScreenState extends State<LensesScreen> {
   }
 
   Widget _buildLensTile(ThemeData theme, LensItem lens) {
+    final palette = DestiladorThemeColors.of(context);
     final selected = _selectedLensIds.contains(lens.id);
     final example = _exampleFor(lens);
 
@@ -608,7 +613,7 @@ class _LensesScreenState extends State<LensesScreen> {
         label: '${lens.title}. ${lens.description}',
         button: true,
         child: Material(
-          color: selected ? const Color(0xFF1F3327) : DestiladorColors.surface,
+          color: selected ? palette.selectedSurface : palette.surface,
           borderRadius: BorderRadius.circular(DestiladorTokens.radiusMd),
           child: InkWell(
             key: Key('lens_item_${lens.id}'),
@@ -622,9 +627,7 @@ class _LensesScreenState extends State<LensesScreen> {
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(DestiladorTokens.radiusMd),
                 border: Border.all(
-                  color: selected
-                      ? DestiladorColors.action
-                      : DestiladorColors.border,
+                  color: selected ? palette.action : palette.border,
                   width: selected ? 1.5 : 1,
                 ),
               ),
@@ -655,14 +658,14 @@ class _LensesScreenState extends State<LensesScreen> {
                                 decoration: selected
                                     ? TextDecoration.underline
                                     : TextDecoration.none,
-                                decorationColor: DestiladorColors.action,
+                                decorationColor: palette.action,
                               ),
                             ),
                             if (selected)
                               Text(
                                 'Selecionada',
                                 style: theme.textTheme.labelMedium?.copyWith(
-                                  color: DestiladorColors.action,
+                                  color: palette.action,
                                 ),
                               ),
                           ],
@@ -671,7 +674,7 @@ class _LensesScreenState extends State<LensesScreen> {
                         Text(
                           lens.description,
                           style: theme.textTheme.bodyMedium?.copyWith(
-                            color: DestiladorColors.textSecondary,
+                            color: palette.textSecondary,
                           ),
                         ),
                         const SizedBox(height: DestiladorTokens.space1),
@@ -724,16 +727,18 @@ class _LensesScreenState extends State<LensesScreen> {
             key: const Key('remote_profile_warning'),
             padding: const EdgeInsets.all(DestiladorTokens.space3),
             decoration: BoxDecoration(
-              color: DestiladorColors.warning.withValues(alpha: 0.12),
+              color: DestiladorThemeColors.of(context).warningSurface,
               borderRadius: BorderRadius.circular(DestiladorTokens.radiusSm),
-              border: Border.all(color: DestiladorColors.warning),
+              border: Border.all(
+                color: DestiladorThemeColors.of(context).warning,
+              ),
             ),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                const Icon(
+                Icon(
                   Icons.warning_amber_rounded,
-                  color: DestiladorColors.warning,
+                  color: DestiladorThemeColors.of(context).warning,
                   size: 18,
                 ),
                 const SizedBox(width: DestiladorTokens.space2),
@@ -746,7 +751,7 @@ class _LensesScreenState extends State<LensesScreen> {
                         'da transcrição para fora do dispositivo. Exige consentimento '
                         'explícito.',
                         style: theme.textTheme.bodySmall?.copyWith(
-                          color: DestiladorColors.text,
+                          color: DestiladorThemeColors.of(context).text,
                         ),
                       ),
                       if (_needsRemoteConsent) ...<Widget>[

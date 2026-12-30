@@ -1539,11 +1539,11 @@ void main() {
         );
         expect(
           disconnectBtn.style?.foregroundColor?.resolve(<WidgetState>{}),
-          DestiladorColors.danger,
+          DestiladorThemeColors.dark.danger,
         );
         expect(
           disconnectBtn.style?.side?.resolve(<WidgetState>{})?.color,
-          DestiladorColors.danger,
+          DestiladorThemeColors.dark.danger,
         );
 
         // Cancelar mantém o token e não chama onAuthUpdated
@@ -1627,11 +1627,11 @@ void main() {
         );
         expect(
           confirmBtn.style?.backgroundColor?.resolve(<WidgetState>{}),
-          DestiladorColors.danger,
+          DestiladorThemeColors.dark.danger,
         );
         expect(
           confirmBtn.style?.foregroundColor?.resolve(<WidgetState>{}),
-          DestiladorColors.bg,
+          DestiladorThemeColors.dark.onDanger,
         );
 
         // ChoiceChip inicialmente selecionado, desmarca ao editar campo

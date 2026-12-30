@@ -588,7 +588,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     });
   }
 
-  Widget _buildPinnedHeader(TextTheme textTheme) {
+  Widget _buildPinnedHeader(
+    TextTheme textTheme,
+    DestiladorThemeColors palette,
+  ) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(
         DestiladorTokens.space4,
@@ -623,17 +626,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     DestiladorTokens.space1,
                   ),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF2D1E1E),
+                    color: palette.dangerSurface,
                     borderRadius: BorderRadius.circular(
                       DestiladorTokens.radiusSm,
                     ),
-                    border: Border.all(color: DestiladorColors.danger),
+                    border: Border.all(color: palette.danger),
                   ),
                   child: Row(
                     children: [
-                      const Icon(
+                      Icon(
                         Icons.error_outline,
-                        color: DestiladorColors.danger,
+                        color: palette.danger,
                         size: 20,
                       ),
                       const SizedBox(width: DestiladorTokens.space2),
@@ -645,7 +648,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           child: Text(
                             _errorMessage!,
                             style: textTheme.bodyMedium?.copyWith(
-                              color: DestiladorColors.danger,
+                              color: palette.danger,
                             ),
                           ),
                         ),
@@ -658,10 +661,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           minHeight: DestiladorTokens.minTouchTarget,
                         ),
                         onPressed: () => setState(() => _errorMessage = null),
-                        icon: const Icon(
+                        icon: Icon(
                           Icons.close,
                           size: 20,
-                          color: DestiladorColors.danger,
+                          color: palette.danger,
                         ),
                       ),
                     ],
@@ -683,17 +686,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   DestiladorTokens.space1,
                 ),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF1A2D21),
+                  color: palette.accentSurface,
                   borderRadius: BorderRadius.circular(
                     DestiladorTokens.radiusSm,
                   ),
-                  border: Border.all(color: DestiladorColors.action),
+                  border: Border.all(color: palette.action),
                 ),
                 child: Row(
                   children: [
-                    const Icon(
+                    Icon(
                       Icons.check_circle_outline,
-                      color: DestiladorColors.action,
+                      color: palette.action,
                       size: 20,
                     ),
                     const SizedBox(width: DestiladorTokens.space2),
@@ -705,7 +708,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         child: Text(
                           _statusMessage!,
                           style: textTheme.bodyMedium?.copyWith(
-                            color: DestiladorColors.action,
+                            color: palette.action,
                           ),
                         ),
                       ),
@@ -718,10 +721,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         minHeight: DestiladorTokens.minTouchTarget,
                       ),
                       onPressed: () => setState(() => _statusMessage = null),
-                      icon: const Icon(
+                      icon: Icon(
                         Icons.close,
                         size: 20,
-                        color: DestiladorColors.textSecondary,
+                        color: palette.textSecondary,
                       ),
                     ),
                   ],
@@ -734,7 +737,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  Widget _buildProviderTestResult(TextTheme textTheme) {
+  Widget _buildProviderTestResult(
+    TextTheme textTheme,
+    DestiladorThemeColors palette,
+  ) {
     final result = _providerTestResult!;
     return Container(
       key: const Key('settings_provider_test_result'),
@@ -742,13 +748,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
       padding: const EdgeInsets.all(DestiladorTokens.space3),
       decoration: BoxDecoration(
         color: result.available
-            ? const Color(0xFF1A2D21)
-            : const Color(0xFF2B2518),
+            ? palette.accentSurface
+            : palette.warningSurface,
         borderRadius: BorderRadius.circular(DestiladorTokens.radiusSm),
         border: Border.all(
-          color: result.available
-              ? DestiladorColors.action
-              : DestiladorColors.warning,
+          color: result.available ? palette.action : palette.warning,
         ),
       ),
       child: Column(
@@ -758,9 +762,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             '${formatProviderProfileLabel(result.profile)} — '
             '${formatProviderStatusLabel(result.status)}',
             style: textTheme.labelLarge?.copyWith(
-              color: result.available
-                  ? DestiladorColors.action
-                  : DestiladorColors.warning,
+              color: result.available ? palette.action : palette.warning,
             ),
           ),
           const SizedBox(height: DestiladorTokens.space1),
@@ -770,7 +772,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  List<Widget> _buildSessionsList(TextTheme textTheme) {
+  List<Widget> _buildSessionsList(
+    TextTheme textTheme,
+    DestiladorThemeColors palette,
+  ) {
     if (_sessions.isEmpty) {
       return <Widget>[
         Text('Nenhuma sessão listada.', style: textTheme.bodySmall),
@@ -788,9 +793,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
           width: double.infinity,
           padding: const EdgeInsets.all(DestiladorTokens.space3),
           decoration: BoxDecoration(
-            color: const Color(0xFF16201A),
+            color: palette.surfaceLow,
             borderRadius: BorderRadius.circular(DestiladorTokens.radiusSm),
-            border: Border.all(color: DestiladorColors.border),
+            border: Border.all(color: palette.border),
           ),
           child: Wrap(
             alignment: WrapAlignment.spaceBetween,
@@ -817,7 +822,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     Text(
                       'Revogada em: ${session.revokedAt}',
                       style: textTheme.bodySmall?.copyWith(
-                        color: DestiladorColors.textSecondary,
+                        color: palette.textSecondary,
                       ),
                     ),
                 ],
@@ -830,16 +835,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     vertical: DestiladorTokens.space1,
                   ),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF2D1E1E),
+                    color: palette.dangerSurface,
                     borderRadius: BorderRadius.circular(
                       DestiladorTokens.radiusSm,
                     ),
-                    border: Border.all(color: DestiladorColors.border),
+                    border: Border.all(color: palette.border),
                   ),
                   child: Text(
                     'Revogada',
                     style: textTheme.labelMedium?.copyWith(
-                      color: DestiladorColors.textSecondary,
+                      color: palette.textSecondary,
                     ),
                   ),
                 )
@@ -848,8 +853,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   key: Key('settings_revoke_session_${session.id}'),
                   onPressed: isRevoking ? null : () => _revokeSession(session),
                   style: OutlinedButton.styleFrom(
-                    foregroundColor: DestiladorColors.danger,
-                    side: const BorderSide(color: DestiladorColors.danger),
+                    foregroundColor: palette.danger,
+                    side: BorderSide(color: palette.danger),
                   ),
                   child: Text(isRevoking ? 'Revogando…' : 'Revogar'),
                 ),
@@ -863,6 +868,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   List<Widget> _buildMobileCompanionCards(
     BuildContext context,
     TextTheme textTheme,
+    DestiladorThemeColors palette,
   ) {
     final hostSummary = formatHostSummary(_baseUrlController.text);
     final isOnline = !_hasLoadError;
@@ -883,9 +889,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 height: 8,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color: isOnline
-                      ? DestiladorColors.action
-                      : DestiladorColors.warning,
+                  color: isOnline ? palette.action : palette.warning,
                 ),
               ),
               const SizedBox(width: DestiladorTokens.space2),
@@ -893,7 +897,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 child: Text(
                   isOnline ? 'Rede privada · Online' : 'Rede privada · Offline',
                   style: textTheme.bodyMedium?.copyWith(
-                    color: DestiladorColors.textSecondary,
+                    color: palette.textSecondary,
                   ),
                 ),
               ),
@@ -928,8 +932,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
               key: const Key('settings_disconnect_local_button'),
               onPressed: _disconnectLocalDevice,
               style: OutlinedButton.styleFrom(
-                foregroundColor: DestiladorColors.danger,
-                side: const BorderSide(color: DestiladorColors.danger),
+                foregroundColor: palette.danger,
+                side: BorderSide(color: palette.danger),
               ),
               icon: const Icon(Icons.logout),
               label: const Text('Desconectar deste dispositivo'),
@@ -937,7 +941,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           if (_providerTestResult != null) ...[
             const SizedBox(height: DestiladorTokens.space3),
-            _buildProviderTestResult(textTheme),
+            _buildProviderTestResult(textTheme, palette),
           ],
         ],
       ),
@@ -969,12 +973,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _SettingsSectionCard(
         title: 'Sessões',
         icon: Icons.shield_outlined,
-        children: _buildSessionsList(textTheme),
+        children: _buildSessionsList(textTheme, palette),
       ),
     ];
   }
 
-  List<Widget> _buildDesktopCards(TextTheme textTheme) {
+  List<Widget> _buildDesktopCards(
+    TextTheme textTheme,
+    DestiladorThemeColors palette,
+  ) {
     final listedBackups = <BackupInfo>[
       ?_lastBackup,
       ..._backups.where((b) => b.filename != _lastBackup?.filename),
@@ -1048,7 +1055,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           if (_providerTestResult != null) ...[
             const SizedBox(height: DestiladorTokens.space3),
-            _buildProviderTestResult(textTheme),
+            _buildProviderTestResult(textTheme, palette),
           ],
         ],
       ),
@@ -1134,11 +1141,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   width: double.infinity,
                   padding: const EdgeInsets.all(DestiladorTokens.space3),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF16201A),
+                    color: palette.surfaceLow,
                     borderRadius: BorderRadius.circular(
                       DestiladorTokens.radiusSm,
                     ),
-                    border: Border.all(color: DestiladorColors.border),
+                    border: Border.all(color: palette.border),
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -1210,9 +1217,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
               width: double.infinity,
               padding: const EdgeInsets.all(DestiladorTokens.space3),
               decoration: BoxDecoration(
-                color: const Color(0xFF1A2D21),
+                color: palette.accentSurface,
                 borderRadius: BorderRadius.circular(DestiladorTokens.radiusSm),
-                border: Border.all(color: DestiladorColors.action),
+                border: Border.all(color: palette.action),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -1221,7 +1228,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     'Código: ${_pairingCode!.code}',
                     key: const Key('settings_pairing_code_value'),
                     style: textTheme.titleLarge?.copyWith(
-                      color: DestiladorColors.action,
+                      color: palette.action,
                       fontFeatures: DestiladorTokens.tabularFigures,
                     ),
                   ),
@@ -1246,7 +1253,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const SizedBox(height: DestiladorTokens.space4),
           Text('Sessões', style: textTheme.titleMedium),
           const SizedBox(height: DestiladorTokens.space2),
-          ..._buildSessionsList(textTheme),
+          ..._buildSessionsList(textTheme, palette),
         ],
       ),
     ];
@@ -1255,17 +1262,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    final palette = DestiladorThemeColors.of(context);
 
     if (_loading) {
-      return const Center(
-        child: CircularProgressIndicator(color: DestiladorColors.action),
-      );
+      return Center(child: CircularProgressIndicator(color: palette.action));
     }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _buildPinnedHeader(textTheme),
+        _buildPinnedHeader(textTheme, palette),
         Expanded(
           child: ListView(
             padding: const EdgeInsets.fromLTRB(
@@ -1275,8 +1281,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
               DestiladorTokens.space4,
             ),
             children: _isMobileCompanion
-                ? _buildMobileCompanionCards(context, textTheme)
-                : _buildDesktopCards(textTheme),
+                ? _buildMobileCompanionCards(context, textTheme, palette)
+                : _buildDesktopCards(textTheme, palette),
           ),
         ),
       ],
@@ -1315,6 +1321,7 @@ class _RestoreBackupDialogState extends State<_RestoreBackupDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final palette = DestiladorThemeColors.of(context);
     return AlertDialog(
       title: const Text('Restaurar backup?'),
       content: ConstrainedBox(
@@ -1383,8 +1390,8 @@ class _RestoreBackupDialogState extends State<_RestoreBackupDialog> {
         FilledButton(
           key: const Key('settings_restore_confirm_button'),
           style: FilledButton.styleFrom(
-            backgroundColor: DestiladorColors.danger,
-            foregroundColor: DestiladorColors.bg,
+            backgroundColor: palette.danger,
+            foregroundColor: palette.onDanger,
           ),
           onPressed: () {
             final value = _controller.text.trim();
@@ -1412,6 +1419,7 @@ class _PairedHostDetailRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    final palette = DestiladorThemeColors.of(context);
     final textScale = MediaQuery.textScalerOf(context).scale(1);
     if (textScale >= DestiladorTokens.autoCollapseTextScale) {
       return Column(
@@ -1419,9 +1427,7 @@ class _PairedHostDetailRow extends StatelessWidget {
         children: [
           Text(
             label,
-            style: textTheme.bodyMedium?.copyWith(
-              color: DestiladorColors.textSecondary,
-            ),
+            style: textTheme.bodyMedium?.copyWith(color: palette.textSecondary),
           ),
           const SizedBox(height: DestiladorTokens.space1),
           Text(value, style: textTheme.bodyMedium),
@@ -1435,9 +1441,7 @@ class _PairedHostDetailRow extends StatelessWidget {
           flex: 2,
           child: Text(
             label,
-            style: textTheme.bodyMedium?.copyWith(
-              color: DestiladorColors.textSecondary,
-            ),
+            style: textTheme.bodyMedium?.copyWith(color: palette.textSecondary),
           ),
         ),
         const SizedBox(width: DestiladorTokens.space3),
@@ -1468,11 +1472,12 @@ class _SettingsSectionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = DestiladorThemeColors.of(context);
     return Material(
-      color: DestiladorColors.surface,
+      color: palette.surface,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(DestiladorTokens.radiusLg),
-        side: const BorderSide(color: DestiladorColors.border),
+        side: BorderSide(color: palette.border),
       ),
       child: Padding(
         padding: const EdgeInsets.all(DestiladorTokens.space4),
@@ -1481,7 +1486,7 @@ class _SettingsSectionCard extends StatelessWidget {
           children: [
             Row(
               children: [
-                Icon(icon, color: DestiladorColors.action),
+                Icon(icon, color: palette.action),
                 const SizedBox(width: DestiladorTokens.space2),
                 Expanded(
                   child: Text(

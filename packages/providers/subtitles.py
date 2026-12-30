@@ -300,14 +300,15 @@ def persist_subtitle_transcript(
                     """,
                     (seg_id, source_id, seg.text),
                 )
-        conn.execute(
-            """
-            UPDATE sources
-            SET duration_ms = COALESCE(duration_ms, ?)
-            WHERE id = ?
-            """,
-            (duration_ms, source_id),
-        )
+        if method != "document_extract":
+            conn.execute(
+                """
+                UPDATE sources
+                SET duration_ms = COALESCE(duration_ms, ?)
+                WHERE id = ?
+                """,
+                (duration_ms, source_id),
+            )
 
     return {
         "id": transcript_id,

@@ -1,3 +1,5 @@
+import 'ui_labels.dart';
+
 /// Exceção padronizada da API v1 do Destilador.
 class ApiException implements Exception {
   const ApiException(
@@ -195,6 +197,8 @@ class SourceItem {
   final List<TagSummary> tags;
 
   String get formattedDuration => formatDurationMs(durationMs);
+  bool get isTimed => isTimedSourceKind(kind);
+  String get kindLabel => formatSourceKindLabel(kind);
 
   factory SourceItem.fromJson(Map<String, dynamic> json) {
     final rawCols = json['collections'];

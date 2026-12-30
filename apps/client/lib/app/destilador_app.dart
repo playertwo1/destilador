@@ -84,17 +84,55 @@ class DestiladorApp extends StatefulWidget {
 
 class _DestiladorAppState extends State<DestiladorApp> {
   late ThemeMode _themeMode;
+  bool _themeModeTouchedByUser = false;
   late DestiladorApiClient _resolvedClient;
   late DestiladorReadingApi _resolvedReading;
   late ClientStateStore _resolvedStateStore;
   HttpDestiladorApiClient? _ownedClient;
   HttpDestiladorApiClient? _ownedFallbackClient;
 
+  static ThemeMode? _parseThemeMode(String? raw) {
+    switch (raw?.trim().toLowerCase()) {
+      case 'dark':
+        return ThemeMode.dark;
+      case 'light':
+        return ThemeMode.light;
+      case 'system':
+        return ThemeMode.system;
+      default:
+        return null;
+    }
+  }
+
+  static String _serializeThemeMode(ThemeMode mode) {
+    return switch (mode) {
+      ThemeMode.dark => 'dark',
+      ThemeMode.light => 'light',
+      ThemeMode.system => 'system',
+    };
+  }
+
   @override
   void initState() {
     super.initState();
     _themeMode = widget.initialThemeMode;
     _initDependencies();
+    unawaited(_loadPersistedThemeMode());
+  }
+
+  Future<void> _loadPersistedThemeMode() async {
+    try {
+      final saved = await _resolvedStateStore.loadThemeMode();
+      final parsed = _parseThemeMode(saved);
+      if (!mounted || _themeModeTouchedByUser || parsed == null) return;
+      if (parsed != _themeMode) {
+        setState(() {
+          _themeMode = parsed;
+        });
+      }
+    } catch (_) {
+      // Fallback seguro para ThemeMode.dark / initialThemeMode.
+    }
   }
 
   void _initDependencies() {
@@ -132,6 +170,10 @@ class _DestiladorAppState extends State<DestiladorApp> {
         oldWidget.stateStore != widget.stateStore) {
       _disposeOwnedClients();
       _initDependencies();
+      if (oldWidget.stateStore != widget.stateStore) {
+        _themeModeTouchedByUser = false;
+        unawaited(_loadPersistedThemeMode());
+      }
     }
   }
 
@@ -142,13 +184,16 @@ class _DestiladorAppState extends State<DestiladorApp> {
   }
 
   void _cycleThemeMode() {
+    final nextMode = switch (_themeMode) {
+      ThemeMode.dark => ThemeMode.light,
+      ThemeMode.light => ThemeMode.system,
+      ThemeMode.system => ThemeMode.dark,
+    };
+    _themeModeTouchedByUser = true;
     setState(() {
-      _themeMode = switch (_themeMode) {
-        ThemeMode.dark => ThemeMode.light,
-        ThemeMode.light => ThemeMode.system,
-        ThemeMode.system => ThemeMode.dark,
-      };
+      _themeMode = nextMode;
     });
+    unawaited(_resolvedStateStore.saveThemeMode(_serializeThemeMode(nextMode)));
   }
 
   @override
@@ -876,6 +921,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
           );
           if (_queuedJobIds.length > 1) {
             final currentIndex = _queuedJobIds.indexOf(jobId);
+            final palette = DestiladorThemeColors.of(context);
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
@@ -885,11 +931,9 @@ class _DestiladorShellState extends State<DestiladorShell> {
                     horizontal: DestiladorTokens.space4,
                     vertical: DestiladorTokens.space2,
                   ),
-                  decoration: const BoxDecoration(
-                    color: DestiladorColors.surface,
-                    border: Border(
-                      bottom: BorderSide(color: DestiladorColors.border),
-                    ),
+                  decoration: BoxDecoration(
+                    color: palette.surface,
+                    border: Border(bottom: BorderSide(color: palette.border)),
                   ),
                   child: Wrap(
                     spacing: DestiladorTokens.space2,
@@ -940,6 +984,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
           readingApi: _readingApi,
           sourceId: sourceId,
           sourceTitle: title,
+          sourceKind: _selectedSource?.kind,
           initialLensKey: _selectedResultLensKey,
           onLensChanged: (lensKey) {
             _selectedResultLensKey = lensKey;
@@ -979,6 +1024,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
           readingApi: _readingApi,
           sourceId: sourceId,
           sourceTitle: title,
+          sourceKind: _selectedSource?.kind,
           highlightSegmentId: _highlightSegmentId,
           highlightStartMs: _highlightStartMs,
           highlightEndMs: _highlightEndMs,
@@ -1828,10 +1874,10 @@ class _FirstRunPairingScreenState extends State<_FirstRunPairingScreen> {
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
-                      const Icon(
+                      Icon(
                         Icons.devices_outlined,
                         size: 44,
-                        color: DestiladorColors.action,
+                        color: DestiladorThemeColors.of(context).action,
                       ),
                       const SizedBox(height: DestiladorTokens.space3),
                       Text(
@@ -1843,7 +1889,8 @@ class _FirstRunPairingScreenState extends State<_FirstRunPairingScreen> {
                       Text(
                         'No Destilador do computador, abra Ajustes > Gerar código de pareamento e informe os dados abaixo.',
                         style: textTheme.bodyMedium?.copyWith(
-                          color: DestiladorColors.textSecondary,
+                          color: DestiladorThemeColors.of(context)
+                              .textSecondary,
                         ),
                         textAlign: TextAlign.center,
                       ),
@@ -1882,7 +1929,7 @@ class _FirstRunPairingScreenState extends State<_FirstRunPairingScreen> {
                         Text(
                           _error!,
                           style: textTheme.bodySmall?.copyWith(
-                            color: DestiladorColors.danger,
+                            color: DestiladorThemeColors.of(context).danger,
                           ),
                         ),
                       ],
@@ -1891,12 +1938,13 @@ class _FirstRunPairingScreenState extends State<_FirstRunPairingScreen> {
                         key: const Key('first_run_pair_submit_button'),
                         onPressed: _submitting ? null : _submit,
                         icon: _submitting
-                            ? const SizedBox(
+                            ? SizedBox(
                                 width: 16,
                                 height: 16,
                                 child: CircularProgressIndicator(
                                   strokeWidth: 2,
-                                  color: DestiladorColors.bg,
+                                  color: DestiladorThemeColors.of(context)
+                                      .onAction,
                                 ),
                               )
                             : const Icon(Icons.vpn_key_outlined),
@@ -2085,7 +2133,7 @@ class _ConnectPairDialogState extends State<_ConnectPairDialog> {
               Text(
                 _error!,
                 style: Theme.of(context).textTheme.bodySmall
-                    ?.copyWith(color: DestiladorColors.danger),
+                    ?.copyWith(color: DestiladorThemeColors.of(context).danger),
               ),
             ],
           ],
@@ -2124,6 +2172,7 @@ class _PlaceholderPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    final palette = DestiladorThemeColors.of(context);
     return Center(
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(DestiladorTokens.space6),
@@ -2141,7 +2190,7 @@ class _PlaceholderPanel extends StatelessWidget {
                     icon: const Icon(Icons.arrow_back),
                   ),
                 ),
-              Icon(icon, size: 42, color: DestiladorColors.textSecondary),
+              Icon(icon, size: 42, color: palette.textSecondary),
               const SizedBox(height: DestiladorTokens.space3),
               Text(
                 title,
@@ -2152,7 +2201,7 @@ class _PlaceholderPanel extends StatelessWidget {
               Text(
                 subtitle,
                 style: textTheme.bodyMedium?.copyWith(
-                  color: DestiladorColors.textSecondary,
+                  color: palette.textSecondary,
                 ),
                 textAlign: TextAlign.center,
               ),

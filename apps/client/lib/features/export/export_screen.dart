@@ -378,6 +378,7 @@ class _ExportScreenState extends State<ExportScreen> {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    final palette = DestiladorThemeColors.of(context);
     return Scaffold(
       appBar: AppBar(
         leading: widget.onBack != null
@@ -517,7 +518,7 @@ class _ExportScreenState extends State<ExportScreen> {
                       Text(
                         'Nota: o formato SRT exporta apenas as legendas temporizadas da transcrição.',
                         style: textTheme.bodySmall?.copyWith(
-                          color: DestiladorColors.warning,
+                          color: palette.warning,
                         ),
                       ),
                     ],
@@ -680,18 +681,14 @@ class _ExportScreenState extends State<ExportScreen> {
               const SizedBox(height: DestiladorTokens.space3),
               Text(
                 _error!,
-                style: textTheme.bodyMedium?.copyWith(
-                  color: DestiladorColors.danger,
-                ),
+                style: textTheme.bodyMedium?.copyWith(color: palette.danger),
               ),
             ],
             if (_saveStatus != null) ...<Widget>[
               const SizedBox(height: DestiladorTokens.space3),
               Text(
                 _saveStatus!,
-                style: textTheme.bodyMedium?.copyWith(
-                  color: DestiladorColors.action,
-                ),
+                style: textTheme.bodyMedium?.copyWith(color: palette.action),
               ),
             ],
             if (_result != null) ...<Widget>[
@@ -746,7 +743,7 @@ class _ExportScreenState extends State<ExportScreen> {
                         Text(
                           'Origem da legenda: ${_result!.subtitleOrigin}',
                           style: textTheme.bodySmall?.copyWith(
-                            color: DestiladorColors.warning,
+                            color: palette.warning,
                           ),
                         ),
                       const SizedBox(height: DestiladorTokens.space3),
@@ -754,16 +751,16 @@ class _ExportScreenState extends State<ExportScreen> {
                         width: double.infinity,
                         padding: const EdgeInsets.all(DestiladorTokens.space3),
                         decoration: BoxDecoration(
-                          color: DestiladorColors.bg,
+                          color: palette.bg,
                           borderRadius: BorderRadius.circular(
                             DestiladorTokens.radiusSm,
                           ),
-                          border: Border.all(color: DestiladorColors.border),
+                          border: Border.all(color: palette.border),
                         ),
                         child: SelectableText(
                           _previewText ?? '',
                           style: textTheme.bodySmall?.copyWith(
-                            color: DestiladorColors.text,
+                            color: palette.text,
                           ),
                         ),
                       ),
