@@ -8,6 +8,7 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi import FastAPI, Header
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
@@ -1676,3 +1677,23 @@ def test_bulk_zip_export_duplicate_titles_and_unsafe_names(tmp_path: Path) -> No
         assert "Conteúdo da primeira nota." in zf.read(entries[0]).decode("utf-8")
         assert "Conteúdo da segunda nota." in zf.read(entries[1]).decode("utf-8")
         assert "Conteúdo com título reservado." in zf.read(entries[2]).decode("utf-8")
+
+
+@pytest.mark.parametrize(
+    "blank_filter",
+    [{"collection_id": ""}, {"collection_id": "   "}, {"tag_ids": []}, {"tag_ids": [" "]}],
+)
+@pytest.mark.parametrize("fmt", ["zip", "md"])
+def test_export_blank_group_filter_never_widens_to_whole_library(
+    tmp_path: Path, blank_filter: dict[str, Any], fmt: str
+) -> None:
+    """Filtro de coleção/tag em branco é recusado em vez de exportar todas as fontes."""
+    db = Database(tmp_path / "destilador.sqlite")
+    db.migrate()
+    exports_dir = tmp_path / "exports"
+    _seed_source(db, title="Fonte Privada", segments=[(0, 2_000, "Conteúdo privado.")])
+
+    with pytest.raises(DestiladorError) as exc:
+        create_export(db, exports_dir, fmt=fmt, **blank_filter)
+    assert exc.value.status_code == 422
+    assert not exports_dir.exists() or not list(exports_dir.iterdir())

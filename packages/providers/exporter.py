@@ -373,6 +373,14 @@ def _load_export_bundle(
     has_tags = bool(tag_ids and any(isinstance(t, str) and t.strip() for t in tag_ids))
     has_group_filter = has_collection or has_tags
 
+    # Um filtro informado em branco nunca pode ampliar o escopo para a biblioteca inteira.
+    if (collection_id is not None and not has_collection) or (tag_ids is not None and not has_tags):
+        raise DestiladorError(
+            ErrorCode.VALIDATION_ERROR,
+            "Escopo de exportação vazio.",
+            status_code=422,
+        )
+
     with db.connect() as conn:
         if source_id is not None and not has_group_filter and scope_source_ids is None:
             src_rows = conn.execute(
