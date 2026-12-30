@@ -340,11 +340,30 @@ def test_html_article_extraction_and_worker_pipeline(
 
     tr_resp = client.get(f"/v1/sources/{source_id}/transcripts", headers=_HEADERS)
     assert tr_resp.status_code == 200
-    tr_items = tr_resp.json()["items"]
+    tr_body = tr_resp.json()
+    assert tr_body["source_kind"] == "article"
+    assert tr_body["is_timed"] is False
+    tr_items = tr_body["items"]
     assert len(tr_items) == 1
+    assert tr_items[0]["method"] == "document_extract"
+    assert tr_items[0]["source_kind"] == "article"
+    assert tr_items[0]["is_timed"] is False
+
     seg_resp = client.get(f"/v1/transcripts/{tr_items[0]['id']}/segments", headers=_HEADERS)
     assert seg_resp.status_code == 200
     assert len(seg_resp.json()["items"]) >= 2
+
+    ins_resp = client.get(f"/v1/sources/{source_id}/insights", headers=_HEADERS)
+    assert ins_resp.status_code == 200
+    ins_body = ins_resp.json()
+    assert ins_body["source_kind"] == "article"
+    assert ins_body["is_timed"] is False
+    assert len(ins_body["items"]) >= 1
+    first_ev = ins_body["items"][0]["evidence"][0]
+    assert isinstance(first_ev["segment_ordinal"], int)
+    assert first_ev["formatted_range"] == f"Trecho {first_ev['segment_ordinal'] + 1}"
+    assert len(ins_body["relevance_map"]) >= 1
+    assert ins_body["relevance_map"][0]["formatted_range"] == "Trechos 1–10"
 
 
 # ---------------------------------------------------------------------------

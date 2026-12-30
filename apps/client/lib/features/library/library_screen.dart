@@ -1671,13 +1671,33 @@ class _SourceTile extends StatelessWidget {
                 runSpacing: DestiladorTokens.space1,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Text(
-                    item.formattedDuration,
-                    style: textTheme.bodySmall?.copyWith(
-                      fontFeatures: DestiladorTokens.tabularFigures,
-                      color: palette.text,
+                  Container(
+                    key: Key('source_kind_badge_${item.id}'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: palette.surfaceLow,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: palette.border),
+                    ),
+                    child: Text(
+                      item.kindLabel,
+                      style: textTheme.labelSmall?.copyWith(
+                        color: palette.textSecondary,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
+                  if (item.isTimed)
+                    Text(
+                      item.formattedDuration,
+                      style: textTheme.bodySmall?.copyWith(
+                        fontFeatures: DestiladorTokens.tabularFigures,
+                        color: palette.text,
+                      ),
+                    ),
                   Text(
                     '${item.insightsCount} insights',
                     style: textTheme.bodySmall,

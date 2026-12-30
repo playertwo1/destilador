@@ -39,6 +39,32 @@ String formatTranscriptMethodLabel(String method) {
   }
 }
 
+bool isTimedSourceKind(String? kind) {
+  final normalized = (kind ?? '').trim().toLowerCase();
+  return normalized != 'document' && normalized != 'article';
+}
+
+String formatSourceKindLabel(String kind) {
+  switch (kind.trim().toLowerCase()) {
+    case 'document':
+      return 'Documento';
+    case 'article':
+      return 'Artigo web';
+    case 'subtitle':
+      return 'Legenda';
+    case 'media':
+    case 'url':
+    case 'rss':
+    default:
+      return 'Áudio/Vídeo';
+  }
+}
+
+String formatSegmentOrdinalLabel(int ordinal) {
+  final safeOrdinal = ordinal < 0 ? 0 : ordinal;
+  return 'Trecho ${safeOrdinal + 1}';
+}
+
 bool isRemoteProviderProfile(String profile) {
   switch (profile.trim().toLowerCase()) {
     case 'remote_openai':

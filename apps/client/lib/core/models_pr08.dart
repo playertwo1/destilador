@@ -29,6 +29,16 @@ bool _asBool(Object? value, {bool fallback = false}) {
   return fallback;
 }
 
+bool? _asNullableBool(Object? value) {
+  if (value is bool) return value;
+  if (value is String) {
+    final lower = value.toLowerCase();
+    if (lower == 'true' || lower == '1') return true;
+    if (lower == 'false' || lower == '0') return false;
+  }
+  return null;
+}
+
 List<String> _asStringList(Object? value) {
   if (value is List) {
     return value.map((e) => e.toString()).toList(growable: false);
@@ -46,6 +56,7 @@ class EvidenceItem {
     required this.formattedRange,
     required this.timestampPrecision,
     required this.quote,
+    this.segmentOrdinal,
   });
 
   final String segmentId;
@@ -55,6 +66,7 @@ class EvidenceItem {
   final String formattedRange;
   final String timestampPrecision;
   final String quote;
+  final int? segmentOrdinal;
 
   factory EvidenceItem.fromJson(Map<String, dynamic> json) {
     final startMs = _asInt(json['start_ms'] ?? json['startMs']) ?? 0;
@@ -75,6 +87,7 @@ class EvidenceItem {
                   'segment')
               .toString(),
       quote: (json['quote'] ?? '').toString(),
+      segmentOrdinal: _asInt(json['segment_ordinal'] ?? json['segmentOrdinal']),
     );
   }
 }
@@ -182,11 +195,15 @@ class SourceInsightsResponse {
     required this.sourceId,
     required this.items,
     required this.relevanceMap,
+    this.sourceKind,
+    this.isTimed,
   });
 
   final String sourceId;
   final List<InsightItem> items;
   final List<RelevanceBucket> relevanceMap;
+  final String? sourceKind;
+  final bool? isTimed;
 
   factory SourceInsightsResponse.fromJson(Map<String, dynamic> json) {
     final rawItems = json['items'];
@@ -232,6 +249,8 @@ class SourceInsightsResponse {
       sourceId: (json['source_id'] ?? json['sourceId'] ?? '').toString(),
       items: items,
       relevanceMap: relevanceMap,
+      sourceKind: (json['source_kind'] ?? json['sourceKind'])?.toString(),
+      isTimed: _asNullableBool(json['is_timed'] ?? json['isTimed']),
     );
   }
 }
@@ -245,6 +264,8 @@ class TranscriptInfo {
     required this.language,
     this.durationMs,
     this.modelName,
+    this.sourceKind,
+    this.isTimed,
   });
 
   final String id;
@@ -253,6 +274,8 @@ class TranscriptInfo {
   final String language;
   final int? durationMs;
   final String? modelName;
+  final String? sourceKind;
+  final bool? isTimed;
 
   factory TranscriptInfo.fromJson(Map<String, dynamic> json) {
     return TranscriptInfo(
@@ -262,6 +285,8 @@ class TranscriptInfo {
       language: (json['language'] ?? 'pt-BR').toString(),
       durationMs: _asInt(json['duration_ms'] ?? json['durationMs']),
       modelName: (json['model_name'] ?? json['modelName'])?.toString(),
+      sourceKind: (json['source_kind'] ?? json['sourceKind'])?.toString(),
+      isTimed: _asNullableBool(json['is_timed'] ?? json['isTimed']),
     );
   }
 }
