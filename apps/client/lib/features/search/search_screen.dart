@@ -235,6 +235,7 @@ class _SearchScreenState extends State<SearchScreen> {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    final palette = DestiladorThemeColors.of(context);
     final hits = _response?.hits ?? const <SearchHit>[];
     final searchMode = _response?.searchMode;
 
@@ -245,9 +246,7 @@ class _SearchScreenState extends State<SearchScreen> {
         const SizedBox(height: DestiladorTokens.space2),
         Text(
           'Pesquise afirmações e trechos preservando símbolos como C++ e pytest -q.',
-          style: textTheme.bodyMedium?.copyWith(
-            color: DestiladorColors.textSecondary,
-          ),
+          style: textTheme.bodyMedium?.copyWith(color: palette.textSecondary),
         ),
         const SizedBox(height: DestiladorTokens.space4),
         TextField(
@@ -398,18 +397,16 @@ class _SearchScreenState extends State<SearchScreen> {
             key: const Key('search_error_banner'),
             padding: const EdgeInsets.all(DestiladorTokens.space3),
             decoration: BoxDecoration(
-              color: const Color(0xFF2D1E1E),
+              color: palette.dangerSurface,
               borderRadius: BorderRadius.circular(DestiladorTokens.radiusSm),
-              border: Border.all(color: DestiladorColors.danger),
+              border: Border.all(color: palette.danger),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
                   _error!,
-                  style: textTheme.bodyMedium?.copyWith(
-                    color: DestiladorColors.danger,
-                  ),
+                  style: textTheme.bodyMedium?.copyWith(color: palette.danger),
                 ),
                 const SizedBox(height: DestiladorTokens.space2),
                 OutlinedButton.icon(
@@ -423,10 +420,10 @@ class _SearchScreenState extends State<SearchScreen> {
           const SizedBox(height: DestiladorTokens.space4),
         ],
         if (_loading)
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 40),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 40),
             child: Center(
-              child: CircularProgressIndicator(color: DestiladorColors.action),
+              child: CircularProgressIndicator(color: palette.action),
             ),
           )
         else if (_hasSearched && _error == null && hits.isEmpty)
@@ -434,17 +431,13 @@ class _SearchScreenState extends State<SearchScreen> {
             key: const Key('search_empty_state'),
             padding: const EdgeInsets.all(DestiladorTokens.space6),
             decoration: BoxDecoration(
-              color: DestiladorColors.surface,
+              color: palette.surface,
               borderRadius: BorderRadius.circular(DestiladorTokens.radiusLg),
-              border: Border.all(color: DestiladorColors.border),
+              border: Border.all(color: palette.border),
             ),
             child: Column(
               children: [
-                const Icon(
-                  Icons.search_off,
-                  size: 40,
-                  color: DestiladorColors.textSecondary,
-                ),
+                Icon(Icons.search_off, size: 40, color: palette.textSecondary),
                 const SizedBox(height: DestiladorTokens.space3),
                 Text(
                   'Nenhum resultado encontrado',
@@ -455,7 +448,7 @@ class _SearchScreenState extends State<SearchScreen> {
                 Text(
                   'Tente outro termo ou remova os filtros de idioma e lente.',
                   style: textTheme.bodyMedium?.copyWith(
-                    color: DestiladorColors.textSecondary,
+                    color: palette.textSecondary,
                   ),
                   textAlign: TextAlign.center,
                 ),
@@ -474,16 +467,16 @@ class _SearchScreenState extends State<SearchScreen> {
             key: const Key('search_initial_state'),
             padding: const EdgeInsets.all(DestiladorTokens.space6),
             decoration: BoxDecoration(
-              color: DestiladorColors.surface,
+              color: palette.surface,
               borderRadius: BorderRadius.circular(DestiladorTokens.radiusLg),
-              border: Border.all(color: DestiladorColors.border),
+              border: Border.all(color: palette.border),
             ),
             child: Column(
               children: [
-                const Icon(
+                Icon(
                   Icons.manage_search,
                   size: 40,
-                  color: DestiladorColors.textSecondary,
+                  color: palette.textSecondary,
                 ),
                 const SizedBox(height: DestiladorTokens.space3),
                 Text(
@@ -542,10 +535,9 @@ class _SearchModeBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final accent = isFallback
-        ? DestiladorColors.warning
-        : DestiladorColors.action;
-    final bg = isFallback ? const Color(0xFF2B2518) : const Color(0xFF1A2D21);
+    final palette = DestiladorThemeColors.of(context);
+    final accent = isFallback ? palette.warning : palette.action;
+    final bg = isFallback ? palette.warningSurface : palette.accentSurface;
 
     return Container(
       padding: const EdgeInsets.all(DestiladorTokens.space3),
@@ -609,9 +601,10 @@ class _SearchHitCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    final palette = DestiladorThemeColors.of(context);
 
     return Material(
-      color: DestiladorColors.surface,
+      color: palette.surface,
       borderRadius: BorderRadius.circular(DestiladorTokens.radiusLg),
       child: InkWell(
         onTap: onTap,
@@ -623,7 +616,7 @@ class _SearchHitCard extends StatelessWidget {
           padding: const EdgeInsets.all(DestiladorTokens.space4),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(DestiladorTokens.radiusLg),
-            border: Border.all(color: DestiladorColors.border),
+            border: Border.all(color: palette.border),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -639,13 +632,13 @@ class _SearchHitCard extends StatelessWidget {
                       vertical: 4,
                     ),
                     decoration: BoxDecoration(
-                      color: const Color(0xFF284231),
+                      color: palette.accentSurface,
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Text(
                       rangeLabel,
                       style: textTheme.labelMedium?.copyWith(
-                        color: DestiladorColors.action,
+                        color: palette.action,
                         fontWeight: FontWeight.w600,
                         fontFeatures: DestiladorTokens.tabularFigures,
                       ),
@@ -658,14 +651,14 @@ class _SearchHitCard extends StatelessWidget {
                         vertical: 4,
                       ),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF332D1E),
+                        color: palette.warningSurface,
                         borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: DestiladorColors.warning),
+                        border: Border.all(color: palette.warning),
                       ),
                       child: Text(
                         'Destaque',
                         style: textTheme.labelSmall?.copyWith(
-                          color: DestiladorColors.warning,
+                          color: palette.warning,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
@@ -688,7 +681,7 @@ class _SearchHitCard extends StatelessWidget {
               Text(
                 hit.snippet,
                 style: textTheme.bodyMedium?.copyWith(
-                  color: DestiladorColors.textSecondary,
+                  color: palette.textSecondary,
                 ),
               ),
               const SizedBox(height: DestiladorTokens.space2),
