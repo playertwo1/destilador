@@ -249,12 +249,27 @@ class _ImportScreenState extends State<ImportScreen> {
       }
       return 'media';
     }
+    final parsedUri = Uri.tryParse(entry.trim());
+    final host = (parsedUri?.host ?? '').toLowerCase();
+    final isYoutubeHost =
+        host == 'youtube.com' ||
+        host == 'www.youtube.com' ||
+        host == 'm.youtube.com' ||
+        host == 'music.youtube.com' ||
+        host == 'youtu.be' ||
+        host == 'www.youtu.be' ||
+        host == 'youtube-nocookie.com' ||
+        host == 'www.youtube-nocookie.com';
+    final uriPath = parsedUri?.path.toLowerCase() ?? lower;
+    if (isYoutubeHost && !uriPath.endsWith('.xml')) {
+      return 'youtube';
+    }
     if (lower.endsWith('.xml') ||
         lower.contains('rss') ||
         lower.contains('feed')) {
       return 'rss';
     }
-    final path = Uri.tryParse(lower)?.path ?? lower;
+    final path = uriPath;
     const mediaExts = <String>[
       '.mp3',
       '.mp4',

@@ -805,6 +805,12 @@ class SupportedUrlAdapter:
         path_lower = parsed.path.lower()
         normalized_kind = kind.strip().lower()
 
+        if normalized_kind == "youtube":
+            from packages.providers.youtube_captions import normalize_youtube_url
+
+            canonical_watch_url, _ = normalize_youtube_url(normalized_url)
+            return canonical_watch_url
+
         if hostname in self.allowed_hosts:
             return normalized_url
 

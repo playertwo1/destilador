@@ -28,6 +28,8 @@ String formatTranscriptMethodLabel(String method) {
     case 'subtitle':
     case 'caption':
       return 'Legenda enviada';
+    case 'auto_caption':
+      return 'Legenda automática';
     case 'asr':
     case 'whisper':
     case 'faster_whisper':

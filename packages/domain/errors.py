@@ -30,9 +30,11 @@ class DestiladorError(Exception):
         message: str,
         status_code: int = 400,
         retryable: bool = False,
+        alternatives: list[str] | None = None,
     ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
         self.status_code = status_code
         self.retryable = retryable
+        self.alternatives: list[str] = list(alternatives) if alternatives else []

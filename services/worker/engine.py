@@ -103,7 +103,10 @@ class WorkerEngine:
                 return True, extra, None
             except DestiladorError as exc:
                 if not exc.retryable or attempt >= self.max_retries:
-                    return False, None, exc.code.value
+                    error_extra: dict[str, Any] = {"error_message": exc.message}
+                    if exc.alternatives:
+                        error_extra["alternatives"] = list(exc.alternatives)
+                    return False, error_extra, exc.code.value
                 delay = self._backoff_delay(attempt)
                 if self._is_canceled(job_id):
                     return False, None, None
@@ -225,6 +228,16 @@ class WorkerEngine:
                     worker_id=worker_id,
                 )
                 if not ok:
+                    if extra:
+                        checkpoint_data.update(extra)
+                        self.jobs.save_checkpoint(
+                            job_id=job_id,
+                            stage=stage,
+                            work_done=idx,
+                            work_total=total_stages,
+                            checkpoint_data=checkpoint_data,
+                            worker_id=worker_id,
+                        )
                     if error_code is not None:
                         self.jobs.complete_job(
                             job_id=job_id,

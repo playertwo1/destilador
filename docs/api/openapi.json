@@ -5313,6 +5313,13 @@
             "title": "Export Filename Pattern",
             "default": "title_slug"
           },
+          "youtube_preferred_languages": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Youtube Preferred Languages"
+          },
           "updated_at": {
             "anyOf": [
               {
@@ -5459,6 +5466,22 @@
               }
             ],
             "title": "Export Filename Pattern"
+          },
+          "youtube_preferred_languages": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 20,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Youtube Preferred Languages"
           }
         },
         "additionalProperties": false,
@@ -5700,7 +5723,8 @@
             "enum": [
               "url",
               "rss",
-              "article"
+              "article",
+              "youtube"
             ],
             "title": "Kind"
           },
@@ -5768,7 +5792,7 @@
           "url"
         ],
         "title": "SourceUrlBatchItemRequest",
-        "description": "Entrada individual de criação em lote via URL direta, artigo web ou feed RSS."
+        "description": "Entrada individual de criação em lote via URL direta, artigo web, YouTube ou feed RSS."
       },
       "SourceUrlCreateRequest": {
         "properties": {
@@ -5777,7 +5801,8 @@
             "enum": [
               "url",
               "rss",
-              "article"
+              "article",
+              "youtube"
             ],
             "title": "Kind"
           },
@@ -5833,7 +5858,7 @@
           "title"
         ],
         "title": "SourceUrlCreateRequest",
-        "description": "Payload de criação de fonte via URL direta, artigo web ou feed RSS autorizado."
+        "description": "Payload de criação de fonte via URL direta, artigo web, YouTube ou feed RSS autorizado."
       },
       "TagCreateIn": {
         "properties": {
