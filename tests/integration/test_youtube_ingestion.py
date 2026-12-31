@@ -362,3 +362,172 @@ def test_worker_fails_cleanly_for_captionless_youtube_video_with_alternatives(
     assert failed["checkpoint"]["alternatives"] == ["upload_file", "upload_subtitle"]
     assert "Traceback" not in str(failed["checkpoint"].get("error_message", ""))
     assert "legendas públicas" in str(failed["checkpoint"].get("error_message", "")).lower()
+    assert "upload_file" not in str(failed["checkpoint"].get("error_message", ""))
+    assert "upload_subtitle" not in str(failed["checkpoint"].get("error_message", ""))
+
+
+def test_youtube_untitled_create_and_worker_title_backfill(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "packages.providers.url_rss._default_resolve",
+        lambda _host: ["93.184.216.34"],
+    )
+    client, db, data_dir = _make_app(tmp_path)
+
+    caption_xml = (
+        b"<transcript>"
+        b'<text start="0.0" dur="3.0">Arquitetura de sistemas resilientes.</text>'
+        b"</transcript>"
+    )
+
+    def _make_html(video_title: str | None) -> bytes:
+        video_details: dict[str, Any] = {}
+        if video_title is not None:
+            video_details["title"] = video_title
+        return _watch_html(
+            {
+                "playabilityStatus": {"status": "OK"},
+                "videoDetails": video_details,
+                "captions": {
+                    "playerCaptionsTracklistRenderer": {
+                        "captionTracks": [
+                            {
+                                "baseUrl": "https://www.youtube.com/api/timedtext?v=Backfill123&lang=pt",
+                                "languageCode": "pt",
+                                "vssId": ".pt",
+                            }
+                        ]
+                    }
+                },
+            }
+        )
+
+    titles_by_id: dict[str, str | None] = {
+        "Backfill123": "Sistemas Distribuídos na Prática",
+        "HostBack123": "Palestra de Observabilidade",
+        "CustomTi123": "Título Real do Vídeo",
+        "NoTitle1234": None,
+    }
+
+    def _mock_safe_fetch(url: str, **_kwargs: Any) -> tuple[str, bytes, dict[str, str]]:
+        if "/api/timedtext" in url:
+            return url, caption_xml, {"content-type": "text/xml; charset=utf-8"}
+        for vid, title in titles_by_id.items():
+            if vid in url:
+                return url, _make_html(title), {"content-type": "text/html; charset=utf-8"}
+        return url, _make_html(None), {"content-type": "text/html; charset=utf-8"}
+
+    monkeypatch.setattr(
+        "packages.providers.youtube_captions.safe_fetch_with_redirects",
+        _mock_safe_fetch,
+    )
+    monkeypatch.setattr(
+        "services.worker.main._build_llm_adapter",
+        lambda *_args, **_kwargs: MockLlmAdapter(mode="valid", model_name="mock-yt-v1"),
+    )
+
+    # 1. Criação sem title usa fallback `YouTube <video_id>` e worker faz backfill + search_fts
+    untitled_resp = client.post(
+        "/v1/sources",
+        json={
+            "kind": "youtube",
+            "url": "https://www.youtube.com/watch?v=Backfill123",
+            "language": "pt-BR",
+            "permission_confirmed": True,
+        },
+        headers=_HEADERS,
+    )
+    assert untitled_resp.status_code == 201
+    assert untitled_resp.json()["title"] == "YouTube Backfill123"
+    untitled_id = untitled_resp.json()["source_id"]
+
+    # 2. Placeholder com hostname do YouTube também recebe backfill
+    host_resp = client.post(
+        "/v1/sources",
+        json={
+            "kind": "youtube",
+            "url": "https://youtu.be/HostBack123",
+            "title": "www.youtube.com",
+            "language": "pt-BR",
+            "permission_confirmed": True,
+        },
+        headers=_HEADERS,
+    )
+    assert host_resp.status_code == 201
+    host_id = host_resp.json()["source_id"]
+
+    # 3. Título personalizado digitado pelo usuário é preservado
+    custom_resp = client.post(
+        "/v1/sources",
+        json={
+            "kind": "youtube",
+            "url": "https://www.youtube.com/watch?v=CustomTi123",
+            "title": "Meu Título Personalizado",
+            "language": "pt-BR",
+            "permission_confirmed": True,
+        },
+        headers=_HEADERS,
+    )
+    assert custom_resp.status_code == 201
+    custom_id = custom_resp.json()["source_id"]
+
+    # 4. Quando YouTube omite videoDetails.title, mantém o fallback `YouTube <video_id>`
+    notitle_resp = client.post(
+        "/v1/sources",
+        json={
+            "kind": "youtube",
+            "url": "https://www.youtube.com/watch?v=NoTitle1234",
+            "title": "   ",
+            "language": "pt-BR",
+            "permission_confirmed": True,
+        },
+        headers=_HEADERS,
+    )
+    assert notitle_resp.status_code == 201
+    assert notitle_resp.json()["title"] == "YouTube NoTitle1234"
+    notitle_id = notitle_resp.json()["source_id"]
+
+    engine = WorkerEngine(db=db, stage_handlers=build_stage_handlers(db, data_dir))
+    for sid in (untitled_id, host_id, custom_id, notitle_id):
+        distill_resp = client.post(
+            f"/v1/sources/{sid}/distill",
+            json={"lens_ids": ["technical"]},
+            headers=_HEADERS,
+        )
+        assert distill_resp.status_code == 202
+        done = engine.run_once(worker_id="yt-backfill-worker")
+        assert done is not None
+        assert done["state"] == "succeeded"
+
+    with db.connect() as conn:
+        rows = {
+            str(r["id"]): str(r["title"])
+            for r in conn.execute("SELECT id, title FROM sources").fetchall()
+        }
+        fts_rows = {
+            str(r["entity_id"]): str(r["title"])
+            for r in conn.execute(
+                "SELECT entity_id, title FROM search_fts WHERE entity_type = 'source'"
+            ).fetchall()
+        }
+
+    assert rows[untitled_id] == "Sistemas Distribuídos na Prática"
+    assert fts_rows[untitled_id] == "Sistemas Distribuídos na Prática"
+    assert rows[host_id] == "Palestra de Observabilidade"
+    assert fts_rows[host_id] == "Palestra de Observabilidade"
+    assert rows[custom_id] == "Meu Título Personalizado"
+    assert fts_rows[custom_id] == "Meu Título Personalizado"
+    assert rows[notitle_id] == "YouTube NoTitle1234"
+    assert fts_rows[notitle_id] == "YouTube NoTitle1234"
+
+    # Busca FTS encontra a fonte pelo título real preenchido
+    search_resp = client.post(
+        "/v1/search",
+        json={"query": "Observabilidade"},
+        headers=_HEADERS,
+    )
+    assert search_resp.status_code == 200
+    matched_source_ids = [item["source_id"] for item in search_resp.json()["hits"]]
+    assert host_id in matched_source_ids

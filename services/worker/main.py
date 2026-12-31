@@ -192,6 +192,18 @@ def _infer_extension_from_url_or_mime(url: str, mime_type: str | None = None) ->
     return mime_to_ext.get(mime, "")
 
 
+def _is_placeholder_youtube_title(current_title: str, video_id: str) -> bool:
+    """Retorna True se o título atual for vazio, hostname do YouTube ou `YouTube <video_id>`."""
+    cleaned = current_title.strip()
+    if not cleaned:
+        return True
+    if cleaned.lower() == f"youtube {video_id}".lower():
+        return True
+    from packages.providers.youtube_captions import is_youtube_host
+
+    return is_youtube_host(cleaned)
+
+
 def _build_ingesting_handler(db: Database, data_dir: Path) -> StageHandler:
     """Valida fonte ativa, baixa URL/RSS autorizada se preciso e verifica mídia/transcrição."""
 
@@ -199,7 +211,7 @@ def _build_ingesting_handler(db: Database, data_dir: Path) -> StageHandler:
         with db.connect() as conn:
             source_row = conn.execute(
                 """
-                SELECT id, kind, canonical_url, language, permission_basis
+                SELECT id, kind, canonical_url, title, language, permission_basis
                 FROM sources
                 WHERE id = ? AND deleted_at IS NULL
                 """,
@@ -315,7 +327,13 @@ def _build_ingesting_handler(db: Database, data_dir: Path) -> StageHandler:
             snapshot_bytes = youtube_transcript_to_snapshot_bytes(extracted)
             sha256, safe_rel_path, byte_size = blob_store.put_bytes(snapshot_bytes, ext=".txt")
             created_at = utc_now_iso()
-            with db.connect() as conn:
+            extracted_title = (extracted.title or "").strip()
+            current_title = str(source_row["title"] or "")
+            should_backfill_title = bool(extracted_title) and _is_placeholder_youtube_title(
+                current_title,
+                extracted.video_id,
+            )
+            with db.write_transaction() as conn:
                 conn.execute(
                     """
                     INSERT INTO media_assets (
@@ -332,6 +350,22 @@ def _build_ingesting_handler(db: Database, data_dir: Path) -> StageHandler:
                         created_at,
                     ),
                 )
+                if should_backfill_title:
+                    conn.execute(
+                        "UPDATE sources SET title = ? WHERE id = ?",
+                        (extracted_title, ctx.source_id),
+                    )
+                    conn.execute(
+                        "DELETE FROM search_fts WHERE entity_type = 'source' AND entity_id = ?",
+                        (ctx.source_id,),
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO search_fts (entity_type, entity_id, source_id, title, body)
+                        VALUES ('source', ?, ?, ?, '')
+                        """,
+                        (ctx.source_id, ctx.source_id, extracted_title),
+                    )
             persist_subtitle_transcript(
                 db=db,
                 source_id=ctx.source_id,

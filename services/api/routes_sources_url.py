@@ -62,7 +62,7 @@ class SourceUrlCreateRequest(BaseModel):
 
     kind: Literal["url", "rss", "article", "youtube"]
     url: str = Field(min_length=1, max_length=2048)
-    title: str = Field(min_length=1, max_length=500)
+    title: str | None = Field(default=None, max_length=500)
     language: str = Field(default="pt", min_length=2, max_length=16)
     permission_basis: str = Field(default="user_confirmed", min_length=1, max_length=64)
     permission_confirmed: bool = False
@@ -219,15 +219,8 @@ def create_sources_url_router(
                 status_code=422,
             )
 
-        clean_title = payload.title.strip()
-        if not clean_title:
-            raise DestiladorError(
-                ErrorCode.VALIDATION_ERROR,
-                "O campo title não pode ser vazio.",
-                status_code=422,
-            )
-
         canonical_url = adapter.classify_and_validate(payload.url, kind=payload.kind)
+        clean_title = (payload.title or "").strip() or _auto_title_from_url(canonical_url)
         external_id = payload.external_id.strip() if payload.external_id else None
         if external_id == "":
             external_id = None

@@ -56,7 +56,7 @@ abstract class DestiladorApiClient {
   Future<SourceItem> createUrlSource({
     required String kind,
     required String url,
-    required String title,
+    String? title,
     String language = 'pt-BR',
     bool permissionConfirmed = true,
     String permissionBasis = 'user_confirmed',
@@ -469,18 +469,19 @@ class HttpDestiladorApiClient
   Future<SourceItem> createUrlSource({
     required String kind,
     required String url,
-    required String title,
+    String? title,
     String language = 'pt-BR',
     bool permissionConfirmed = true,
     String permissionBasis = 'user_confirmed',
   }) async {
+    final cleanTitle = title?.trim();
     final res = await _sendJson(
       'POST',
       '/v1/sources',
       body: <String, dynamic>{
         'kind': kind,
         'url': url,
-        'title': title,
+        if (cleanTitle != null && cleanTitle.isNotEmpty) 'title': cleanTitle,
         'language': language,
         'permission_basis': permissionBasis,
         'permission_confirmed': permissionConfirmed,
