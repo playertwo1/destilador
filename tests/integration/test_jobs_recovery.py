@@ -418,3 +418,93 @@ def test_worker_cli_check_and_once(
     once_out = json.loads(capsys.readouterr().out)
     assert once_out["processed"] is True
     assert once_out["state"] == "succeeded"
+
+
+def test_job_event_hub_multiplexes_subscribers_with_single_readonly_connection(
+    tmp_path: Path,
+) -> None:
+    """Múltiplos assinantes no mesmo job compartilham um único watcher e conexão SQLite RO."""
+    import asyncio
+
+    from services.api.routes_jobs import JobEventHub
+
+    db = _make_db(tmp_path)
+    source_id = _seed_source(db)
+    repo = JobRepository(db)
+    job, _ = repo.enqueue_job(source_id, "distill", {}, "hub-multiplex-1")
+    job_id = job["id"]
+
+    async def _run() -> None:
+        hub = JobEventHub(db, repo, poll_interval_s=0.02, keepalive_interval_s=0.5)
+        q1 = hub.subscribe(job_id)
+        q2 = hub.subscribe(job_id)
+        assert hub.subscriber_count(job_id) == 2
+        assert hub.active_watcher_running
+
+        # Aguarda primeira leitura inicial do watcher
+        first1 = await asyncio.wait_for(q1.get(), timeout=1.0)
+        first2 = await asyncio.wait_for(q2.get(), timeout=1.0)
+        assert first1 is not None and first1["state"] == "queued"
+        assert first2 is not None and first2["state"] == "queued"
+
+        # Atualiza estado no SQLite e valida fan-out para ambos os assinantes
+        repo.request_cancel(job_id)
+        upd1 = await asyncio.wait_for(q1.get(), timeout=1.0)
+        upd2 = await asyncio.wait_for(q2.get(), timeout=1.0)
+        assert upd1 is not None and upd1["state"] == "canceled"
+        assert upd2 is not None and upd2["state"] == "canceled"
+
+        # Apenas uma conexão RO aberta ao longo de vários ticks
+        assert hub.connection_open_count == 1
+
+        hub.unsubscribe(job_id, q1)
+        assert hub.subscriber_count(job_id) == 1
+        assert hub.active_watcher_running
+
+        hub.unsubscribe(job_id, q2)
+        await asyncio.sleep(0.05)
+        assert hub.subscriber_count(job_id) == 0
+        assert hub.watched_job_count == 0
+        assert not hub.active_watcher_running
+
+    asyncio.run(_run())
+
+
+def test_job_events_sse_emits_keepalive_and_stays_open_until_terminal(tmp_path: Path) -> None:
+    """SSE com follow=true emite `: keepalive` e permanece aberto até estado terminal."""
+    import threading
+    import time
+
+    from services.api.routes_jobs import JobEventHub
+
+    db = _make_db(tmp_path)
+    source_id = _seed_source(db)
+    repo = JobRepository(db)
+    job, _ = repo.enqueue_job(source_id, "distill", {}, "sse-keepalive-1")
+    job_id = job["id"]
+
+    hub = JobEventHub(db, repo, poll_interval_s=0.02, keepalive_interval_s=0.06)
+    app = FastAPI()
+    app.include_router(create_jobs_router(db=db, auth_dep=lambda: {"id": "sess"}, event_hub=hub))
+    client = TestClient(app)
+
+    def _finish_job_later() -> None:
+        time.sleep(0.22)
+        repo.request_cancel(job_id)
+
+    worker_thread = threading.Thread(target=_finish_job_later, daemon=True)
+    worker_thread.start()
+
+    chunks: list[str] = []
+    with client.stream("GET", f"/v1/jobs/{job_id}/events?follow=true") as resp:
+        assert resp.status_code == 200
+        for line in resp.iter_lines():
+            chunks.append(line)
+
+    worker_thread.join(timeout=2.0)
+    full_body = "\n".join(chunks)
+    assert ": keepalive" in full_body
+    assert '"state": "queued"' in full_body
+    assert '"state": "canceled"' in full_body
+    assert hub.connection_open_count == 1
+    assert hub.watched_job_count == 0

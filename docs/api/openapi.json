@@ -317,6 +317,92 @@
         }
       }
     },
+    "/v1/lenses/{lens_id}": {
+      "patch": {
+        "summary": "Update Lens",
+        "operationId": "update_lens_v1_lenses__lens_id__patch",
+        "parameters": [
+          {
+            "name": "lens_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Lens Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LensUpdateIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LensOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete Lens",
+        "operationId": "delete_lens_v1_lenses__lens_id__delete",
+        "parameters": [
+          {
+            "name": "lens_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Lens Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LensDeleteOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/sources": {
       "get": {
         "summary": "List Sources",
@@ -4381,6 +4467,25 @@
         "title": "LensCreateIn",
         "description": "Payload de criação de lente personalizada."
       },
+      "LensDeleteOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "deleted": {
+            "type": "boolean",
+            "title": "Deleted",
+            "default": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "title": "LensDeleteOut",
+        "description": "Resposta de exclusão ou desativação de lente personalizada."
+      },
       "LensOut": {
         "properties": {
           "id": {
@@ -4417,6 +4522,11 @@
             "type": "boolean",
             "title": "Enabled",
             "default": true
+          },
+          "is_custom": {
+            "type": "boolean",
+            "title": "Is Custom",
+            "default": false
           }
         },
         "type": "object",
@@ -4429,6 +4539,37 @@
         ],
         "title": "LensOut",
         "description": "Representação pública de uma lente de extração."
+      },
+      "LensUpdateIn": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Description"
+          },
+          "prompt": {
+            "type": "string",
+            "maxLength": 20000,
+            "minLength": 1,
+            "title": "Prompt"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "title",
+          "description",
+          "prompt"
+        ],
+        "title": "LensUpdateIn",
+        "description": "Payload de atualização de lente personalizada."
       },
       "NoteCreate": {
         "properties": {
@@ -5839,9 +5980,15 @@
             "title": "Url"
           },
           "title": {
-            "type": "string",
-            "maxLength": 500,
-            "minLength": 1,
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Title"
           },
           "language": {
@@ -5880,8 +6027,7 @@
         "type": "object",
         "required": [
           "kind",
-          "url",
-          "title"
+          "url"
         ],
         "title": "SourceUrlCreateRequest",
         "description": "Payload de criação de fonte via URL direta, artigo web, YouTube ou feed RSS autorizado."

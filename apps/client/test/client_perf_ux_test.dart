@@ -117,7 +117,7 @@ class _MinimalFakeApi implements DestiladorApiClient {
   Future<SourceItem> createUrlSource({
     required String kind,
     required String url,
-    required String title,
+    String? title,
     String language = 'pt-BR',
     bool permissionConfirmed = true,
     String permissionBasis = 'user_confirmed',

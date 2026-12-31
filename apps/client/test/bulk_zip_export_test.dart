@@ -519,4 +519,110 @@ void main() {
       expect(find.byType(LibraryScreen), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'ExportScreen skips downloadExportBytes on ZIP preview, streams on save, and disables SRT for multi-source scope',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(900, 1200));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      var downloadBytesCalls = 0;
+      var downloadToFileCalls = 0;
+      var streamSaveCalls = 0;
+
+      final readingApi = _StreamingZipReadingApi(
+        onDownloadBytes: () => downloadBytesCalls++,
+        onDownloadToFile: () => downloadToFileCalls++,
+      );
+      final fileService = _StreamingRecordingFileService(
+        onStreamSave: () => streamSaveCalls++,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildDestiladorTheme(),
+          home: ExportScreen(
+            readingApi: readingApi,
+            fileService: fileService,
+            scopeSourceIds: const <String>['src-1', 'src-2'],
+            sourceTitle: '2 fontes selecionadas',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Multi-source scope disables SRT chip and shows helper note
+      final srtChip = tester.widget<ChoiceChip>(
+        find.widgetWithText(ChoiceChip, 'SRT'),
+      );
+      expect(srtChip.onSelected, isNull);
+      expect(
+        find.text('SRT está disponível apenas ao exportar uma única fonte.'),
+        findsOneWidget,
+      );
+
+      // ZIP preview renders archiveEntries without calling downloadExportBytes
+      await tester.tap(find.text('Gerar prévia'));
+      await tester.pumpAndSettle();
+
+      expect(downloadBytesCalls, 0);
+      expect(find.text('arquitetura-sqlite.md'), findsOneWidget);
+      expect(find.text('pipelines-locais.md'), findsOneWidget);
+
+      // Saving with primary native button streams directly to disk via StreamingPlatformFileService
+      await tester.ensureVisible(
+        find.byKey(const Key('export_native_save_share_button')),
+      );
+      await tester.tap(
+        find.byKey(const Key('export_native_save_share_button')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(downloadBytesCalls, 0);
+      expect(streamSaveCalls, 1);
+      expect(downloadToFileCalls, 1);
+    },
+  );
+}
+
+class _StreamingZipReadingApi extends _BulkExportReadingApi
+    implements DestiladorStreamingExportApi {
+  _StreamingZipReadingApi({
+    required this.onDownloadBytes,
+    required this.onDownloadToFile,
+  });
+
+  final VoidCallback onDownloadBytes;
+  final VoidCallback onDownloadToFile;
+
+  @override
+  Future<List<int>> downloadExportBytes(String exportId) async {
+    onDownloadBytes();
+    return super.downloadExportBytes(exportId);
+  }
+
+  @override
+  Future<File> downloadExportToFile(String exportId, File destination) async {
+    onDownloadToFile();
+    return destination;
+  }
+}
+
+class _StreamingRecordingFileService extends _RecordingFileService
+    implements StreamingPlatformFileService {
+  _StreamingRecordingFileService({required this.onStreamSave});
+
+  final VoidCallback onStreamSave;
+
+  @override
+  Future<String?> saveOrShareExportFromStream({
+    required String suggestedFilename,
+    required String mimeType,
+    required Future<void> Function(File targetFile) writeToFile,
+  }) async {
+    onStreamSave();
+    final target = File('/tmp/$suggestedFilename');
+    await writeToFile(target);
+    return target.path;
+  }
 }

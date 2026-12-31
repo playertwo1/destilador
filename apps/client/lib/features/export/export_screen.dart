@@ -78,10 +78,11 @@ class _ExportScreenState extends State<ExportScreen> {
   bool _busy = false;
   String? _error;
   String? _saveStatus;
-  String? _lastAutoSuggestedFilename;
   ExportResult? _result;
   List<int>? _downloadedBytes;
   String? _previewText;
+  int _previewRequestGen = 0;
+  Timer? _previewDebounce;
 
   bool get _hasCollectionScope =>
       widget.collectionId != null && widget.collectionId!.trim().isNotEmpty;
@@ -163,6 +164,7 @@ class _ExportScreenState extends State<ExportScreen> {
 
   @override
   void dispose() {
+    _previewDebounce?.cancel();
     _destinationController.dispose();
     super.dispose();
   }
@@ -208,6 +210,8 @@ class _ExportScreenState extends State<ExportScreen> {
   }
 
   void _invalidatePreview() {
+    _previewDebounce?.cancel();
+    _previewRequestGen++;
     _result = null;
     _downloadedBytes = null;
     _previewText = null;
@@ -215,14 +219,12 @@ class _ExportScreenState extends State<ExportScreen> {
     _error = null;
   }
 
-  void _applySuggestedFilename(ExportResult result) {
-    final suggested = result.suggestedFilename?.trim();
-    if (suggested == null || suggested.isEmpty) return;
-    final current = _destinationController.text.trim();
-    if (current.isEmpty || current == _lastAutoSuggestedFilename) {
-      _destinationController.text = suggested;
-      _lastAutoSuggestedFilename = suggested;
-    }
+  void _schedulePreviewRefresh() {
+    _previewDebounce?.cancel();
+    _previewDebounce = Timer(const Duration(milliseconds: 250), () {
+      if (!mounted) return;
+      unawaited(_generatePreview());
+    });
   }
 
   Future<ExportResult> _requestExport() {
@@ -246,6 +248,8 @@ class _ExportScreenState extends State<ExportScreen> {
   }
 
   Future<void> _generatePreview() async {
+    _previewDebounce?.cancel();
+    final gen = ++_previewRequestGen;
     setState(() {
       _busy = true;
       _error = null;
@@ -253,26 +257,28 @@ class _ExportScreenState extends State<ExportScreen> {
     });
     try {
       final result = await _requestExport();
-      final bytes = await widget.readingApi.downloadExportBytes(
-        result.exportId,
-      );
-      final preview = _decodePreviewIfText(result, bytes);
-      if (!mounted) return;
+      if (!mounted || gen != _previewRequestGen) return;
+      List<int>? bytes;
+      String? preview;
+      if (result.format.toLowerCase() != 'zip') {
+        bytes = await widget.readingApi.downloadExportBytes(result.exportId);
+        if (!mounted || gen != _previewRequestGen) return;
+        preview = _decodePreviewIfText(result, bytes);
+      }
       setState(() {
         _result = result;
         _downloadedBytes = bytes;
         _previewText = preview;
-        _applySuggestedFilename(result);
         _busy = false;
       });
     } on ApiException catch (e) {
-      if (!mounted) return;
+      if (!mounted || gen != _previewRequestGen) return;
       setState(() {
         _error = e.message;
         _busy = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || gen != _previewRequestGen) return;
       setState(() {
         _error = 'Falha ao gerar exportação: $e';
         _busy = false;
@@ -288,7 +294,7 @@ class _ExportScreenState extends State<ExportScreen> {
     });
     unawaited(_persistExportPreferences());
     if (hadPreview) {
-      unawaited(_generatePreview());
+      _schedulePreviewRefresh();
     }
   }
 
@@ -299,7 +305,7 @@ class _ExportScreenState extends State<ExportScreen> {
       _invalidatePreview();
     });
     if (hadPreview) {
-      unawaited(_generatePreview());
+      _schedulePreviewRefresh();
     }
   }
 
@@ -350,32 +356,71 @@ class _ExportScreenState extends State<ExportScreen> {
     return 'destilador_lote.$_format';
   }
 
+  Future<void> _downloadExportToFile(String exportId, File destination) async {
+    final api = widget.readingApi;
+    if (api case final DestiladorStreamingExportApi streaming) {
+      await streaming.downloadExportToFile(exportId, destination);
+      return;
+    }
+    final bytes = await api.downloadExportBytes(exportId);
+    final parent = destination.parent;
+    if (!await parent.exists()) {
+      await parent.create(recursive: true);
+    }
+    await destination.writeAsBytes(bytes, flush: true);
+  }
+
   Future<void> _saveOrShareWithNativePicker() async {
+    _previewDebounce?.cancel();
+    final gen = ++_previewRequestGen;
     setState(() {
       _busy = true;
       _error = null;
       _saveStatus = null;
     });
     try {
-      if (_result == null || _downloadedBytes == null) {
-        final result = await _requestExport();
+      var result = _result;
+      if (result == null) {
+        result = await _requestExport();
+        if (!mounted || gen != _previewRequestGen) return;
+        _result = result;
+      }
+      final suggested = result.suggestedFilename?.trim().isNotEmpty == true
+          ? result.suggestedFilename!.trim()
+          : _fallbackSuggestedFilename();
+      final mimeType = _mimeTypeForFormat(_format);
+      String? savedPath;
+      if (_downloadedBytes != null) {
+        savedPath = await _fileService.saveOrShareExport(
+          suggestedFilename: suggested,
+          bytes: _downloadedBytes!,
+          mimeType: mimeType,
+        );
+      } else if (_fileService
+          case final StreamingPlatformFileService streaming) {
+        savedPath = await streaming.saveOrShareExportFromStream(
+          suggestedFilename: suggested,
+          mimeType: mimeType,
+          writeToFile: (dest) async {
+            await _downloadExportToFile(result!.exportId, dest);
+          },
+        );
+      } else {
         final bytes = await widget.readingApi.downloadExportBytes(
           result.exportId,
         );
-        _result = result;
-        _downloadedBytes = bytes;
-        _previewText = _decodePreviewIfText(result, bytes);
-        _applySuggestedFilename(result);
+        if (!mounted || gen != _previewRequestGen) return;
+        if (result.format.toLowerCase() != 'zip') {
+          _downloadedBytes = bytes;
+          _previewText = _decodePreviewIfText(result, bytes);
+        }
+        savedPath = await _fileService.saveOrShareExport(
+          suggestedFilename: suggested,
+          bytes: bytes,
+          mimeType: mimeType,
+        );
       }
-      final suggested = _result?.suggestedFilename?.trim().isNotEmpty == true
-          ? _result!.suggestedFilename!.trim()
-          : _fallbackSuggestedFilename();
-      final savedPath = await _fileService.saveOrShareExport(
-        suggestedFilename: suggested,
-        bytes: _downloadedBytes!,
-        mimeType: _mimeTypeForFormat(_format),
-      );
-      if (!mounted) return;
+      if (!mounted || gen != _previewRequestGen) return;
       setState(() {
         _busy = false;
         if (savedPath != null && savedPath.isNotEmpty) {
@@ -385,13 +430,13 @@ class _ExportScreenState extends State<ExportScreen> {
         }
       });
     } on ApiException catch (e) {
-      if (!mounted) return;
+      if (!mounted || gen != _previewRequestGen) return;
       setState(() {
         _error = e.message;
         _busy = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || gen != _previewRequestGen) return;
       setState(() {
         _error = 'Não foi possível salvar ou compartilhar a exportação: $e';
         _busy = false;
@@ -400,6 +445,7 @@ class _ExportScreenState extends State<ExportScreen> {
   }
 
   Future<void> _saveToLocalPath() async {
+    _previewDebounce?.cancel();
     final targetRaw = _destinationController.text.trim();
     if (targetRaw.isEmpty) {
       setState(() {
@@ -409,7 +455,16 @@ class _ExportScreenState extends State<ExportScreen> {
     }
 
     final targetFile = File(targetRaw);
-    if (targetFile.existsSync()) {
+    if (!targetFile.isAbsolute) {
+      setState(() {
+        _error =
+            'Informe um caminho absoluto de destino ou use "Salvar como…".';
+      });
+      return;
+    }
+
+    if (await targetFile.exists()) {
+      if (!mounted) return;
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (dialogContext) => AlertDialog(
@@ -432,45 +487,69 @@ class _ExportScreenState extends State<ExportScreen> {
       if (confirmed != true || !mounted) return;
     }
 
+    final gen = ++_previewRequestGen;
     setState(() {
       _busy = true;
       _error = null;
       _saveStatus = null;
     });
 
+    final tmpFile = File('${targetFile.path}.tmp');
     try {
-      if (_result == null || _downloadedBytes == null) {
-        final result = await _requestExport();
-        final bytes = await widget.readingApi.downloadExportBytes(
-          result.exportId,
-        );
+      var result = _result;
+      if (result == null) {
+        result = await _requestExport();
+        if (!mounted || gen != _previewRequestGen) return;
         _result = result;
-        _downloadedBytes = bytes;
-        _previewText = _decodePreviewIfText(result, bytes);
       }
 
       final parent = targetFile.parent;
-      if (!parent.existsSync()) {
-        parent.createSync(recursive: true);
+      if (!await parent.exists()) {
+        await parent.create(recursive: true);
       }
-      final tmpFile = File('${targetFile.path}.tmp');
-      tmpFile.writeAsBytesSync(_downloadedBytes!, flush: true);
-      tmpFile.renameSync(targetFile.path);
 
-      if (!mounted) return;
+      int writtenBytes;
+      if (_downloadedBytes != null) {
+        await tmpFile.writeAsBytes(_downloadedBytes!, flush: true);
+        writtenBytes = _downloadedBytes!.length;
+      } else {
+        await _downloadExportToFile(result.exportId, tmpFile);
+        if (!mounted || gen != _previewRequestGen) {
+          if (await tmpFile.exists()) {
+            try {
+              await tmpFile.delete();
+            } catch (_) {}
+          }
+          return;
+        }
+        writtenBytes = await tmpFile.length();
+      }
+      await tmpFile.rename(targetFile.path);
+
+      if (!mounted || gen != _previewRequestGen) return;
       setState(() {
         _saveStatus =
-            'Exportação salva em destino local (${_downloadedBytes!.length} bytes).';
+            'Exportação salva em: ${targetFile.absolute.path} ($writtenBytes bytes).';
         _busy = false;
       });
     } on ApiException catch (e) {
-      if (!mounted) return;
+      if (await tmpFile.exists()) {
+        try {
+          await tmpFile.delete();
+        } catch (_) {}
+      }
+      if (!mounted || gen != _previewRequestGen) return;
       setState(() {
         _error = e.message;
         _busy = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (await tmpFile.exists()) {
+        try {
+          await tmpFile.delete();
+        } catch (_) {}
+      }
+      if (!mounted || gen != _previewRequestGen) return;
       setState(() {
         _error = 'Não foi possível salvar o arquivo local: $e';
         _busy = false;
@@ -562,7 +641,9 @@ class _ExportScreenState extends State<ExportScreen> {
                               child: ChoiceChip(
                                 label: Text(fmt.toUpperCase()),
                                 selected: _format == fmt,
-                                onSelected: _busy
+                                onSelected:
+                                    (_busy ||
+                                        (fmt == 'srt' && _isMultiSourceScope))
                                     ? null
                                     : (_) => setState(() {
                                         _format = fmt;
@@ -573,6 +654,15 @@ class _ExportScreenState extends State<ExportScreen> {
                           ),
                       ],
                     ),
+                    if (_isMultiSourceScope) ...<Widget>[
+                      const SizedBox(height: DestiladorTokens.space2),
+                      Text(
+                        'SRT está disponível apenas ao exportar uma única fonte.',
+                        style: textTheme.bodySmall?.copyWith(
+                          color: palette.textSecondary,
+                        ),
+                      ),
+                    ],
                     if (_format == 'zip') ...<Widget>[
                       const SizedBox(height: DestiladorTokens.space2),
                       Text(
@@ -766,19 +856,7 @@ class _ExportScreenState extends State<ExportScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
-                    Text(
-                      'Destino local escolhido',
-                      style: textTheme.titleMedium,
-                    ),
-                    const SizedBox(height: DestiladorTokens.space2),
-                    TextField(
-                      controller: _destinationController,
-                      decoration: InputDecoration(
-                        labelText: 'Caminho local do arquivo',
-                        hintText:
-                            'Ex.: ${_result?.suggestedFilename ?? 'C:\\MeusDocumentos\\saida.$_format'}',
-                      ),
-                    ),
+                    Text('Salvar ou exportar', style: textTheme.titleMedium),
                     const SizedBox(height: DestiladorTokens.space3),
                     Wrap(
                       spacing: DestiladorTokens.space2,
@@ -812,13 +890,46 @@ class _ExportScreenState extends State<ExportScreen> {
                                 : 'Salvar como…',
                           ),
                         ),
-                        FilledButton.tonalIcon(
-                          onPressed: _busy ? null : _saveToLocalPath,
-                          icon: const Icon(Icons.save_outlined, size: 18),
-                          label: const Text('Salvar exportação'),
-                        ),
                       ],
                     ),
+                    if (!(Platform.isAndroid || Platform.isIOS)) ...<Widget>[
+                      const SizedBox(height: DestiladorTokens.space2),
+                      ExpansionTile(
+                        key: const Key('export_advanced_local_path'),
+                        tilePadding: EdgeInsets.zero,
+                        childrenPadding: const EdgeInsets.only(
+                          top: DestiladorTokens.space2,
+                        ),
+                        shape: const Border(),
+                        collapsedShape: const Border(),
+                        initiallyExpanded: false,
+                        title: Text(
+                          'Caminho manual (avançado)',
+                          style: textTheme.labelMedium?.copyWith(
+                            color: palette.textSecondary,
+                          ),
+                        ),
+                        children: <Widget>[
+                          TextField(
+                            controller: _destinationController,
+                            decoration: InputDecoration(
+                              labelText: 'Caminho local do arquivo',
+                              hintText:
+                                  'Ex.: C:\\MeusDocumentos\\${_result?.suggestedFilename ?? 'saida.$_format'}',
+                            ),
+                          ),
+                          const SizedBox(height: DestiladorTokens.space2),
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: FilledButton.tonalIcon(
+                              onPressed: _busy ? null : _saveToLocalPath,
+                              icon: const Icon(Icons.save_outlined, size: 18),
+                              label: const Text('Salvar exportação'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                   ],
                 ),
               ),

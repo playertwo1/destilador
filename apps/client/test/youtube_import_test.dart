@@ -11,6 +11,11 @@ class _RecordingYoutubeApiClient implements DestiladorApiClient {
   List<Map<String, dynamic>>? lastBatchPreflightItems;
   String? lastCreateKind;
   String? lastCreateUrl;
+  String? lastCreateTitle;
+  bool createUrlCalled = false;
+  List<String> preflightWarnings = const <String>[
+    'YouTube: legendas públicas serão obtidas sem etapa de ASR local.',
+  ];
   List<Map<String, dynamic>>? lastBatchCreateItems;
 
   @override
@@ -24,12 +29,10 @@ class _RecordingYoutubeApiClient implements DestiladorApiClient {
   }) async {
     lastPreflightKind = kind;
     lastPreflightUrl = url;
-    return const PreflightResult(
+    return PreflightResult(
       supported: true,
       requiresAsr: false,
-      warnings: <String>[
-        'YouTube: legendas públicas serão obtidas sem etapa de ASR local.',
-      ],
+      warnings: preflightWarnings,
     );
   }
 
@@ -62,16 +65,18 @@ class _RecordingYoutubeApiClient implements DestiladorApiClient {
   Future<SourceItem> createUrlSource({
     required String kind,
     required String url,
-    required String title,
+    String? title,
     String language = 'pt-BR',
     bool permissionConfirmed = true,
     String permissionBasis = 'user_confirmed',
   }) async {
+    createUrlCalled = true;
     lastCreateKind = kind;
     lastCreateUrl = url;
+    lastCreateTitle = title;
     return SourceItem(
       id: 'src-yt-1',
-      title: title,
+      title: (title == null || title.isEmpty) ? 'YouTube dQw4w9WgXcQ' : title,
       kind: kind,
       language: language,
       status: 'ready',
@@ -188,6 +193,10 @@ void main() {
       await tester.tap(find.byKey(const Key('import_permission_checkbox')));
       await tester.pumpAndSettle();
 
+      await tester.ensureVisible(
+        find.byKey(const Key('import_preflight_button')),
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('import_preflight_button')));
       await tester.pumpAndSettle();
 
@@ -207,6 +216,68 @@ void main() {
       for (final item in api.lastBatchCreateItems!) {
         expect(item['kind'], 'youtube');
       }
+    },
+  );
+
+  testWidgets(
+    'ImportScreen sends null title when blank, shows YouTube caption guidance, and strips internal tokens from feedback',
+    (WidgetTester tester) async {
+      final api = _RecordingYoutubeApiClient()
+        ..preflightWarnings = const <String>[
+          'YouTube sem legendas: envie arquivo local (upload_file) ou legenda (upload_subtitle).',
+        ];
+      String? importedTitle;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildDestiladorTheme(),
+          home: Scaffold(
+            body: ImportScreen(
+              apiClient: api,
+              onImported: (_, title) => importedTitle = title,
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Link da web'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const Key('import_url_field')),
+        'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      );
+      await tester.pumpAndSettle();
+
+      // YouTube caption-only guidance is shown
+      expect(
+        find.byKey(const Key('import_youtube_caption_guidance')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const Key('import_permission_checkbox')));
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(
+        find.byKey(const Key('import_preflight_button')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('import_preflight_button')));
+      await tester.pumpAndSettle();
+
+      // Internal tokens are stripped from displayed preflight warning
+      expect(find.textContaining('upload_file'), findsNothing);
+      expect(find.textContaining('upload_subtitle'), findsNothing);
+      expect(find.textContaining('YouTube sem legendas'), findsOneWidget);
+
+      await tester.ensureVisible(find.byKey(const Key('import_submit_button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('import_submit_button')));
+      await tester.pumpAndSettle();
+
+      expect(api.createUrlCalled, isTrue);
+      expect(api.lastCreateTitle, isNull);
+      expect(importedTitle, 'YouTube dQw4w9WgXcQ');
     },
   );
 }

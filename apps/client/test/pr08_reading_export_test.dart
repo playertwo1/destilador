@@ -516,7 +516,7 @@ class _FakeShellApiClient implements DestiladorApiClient {
   Future<SourceItem> createUrlSource({
     required String kind,
     required String url,
-    required String title,
+    String? title,
     String language = 'pt-BR',
     bool permissionConfirmed = true,
     String permissionBasis = 'user_confirmed',
@@ -610,6 +610,19 @@ Widget _wrapScreen(
       child: child,
     ),
   );
+}
+
+Future<void> _flushAsyncIo(WidgetTester tester) async {
+  for (var i = 0; i < 30; i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 10)),
+    );
+    await tester.pump();
+    if (find.byType(LinearProgressIndicator).evaluate().isEmpty) {
+      break;
+    }
+  }
+  await tester.pumpAndSettle();
 }
 
 void main() {
@@ -778,9 +791,14 @@ void main() {
       );
       expect(transcriptCheckbox.value, isFalse);
 
-      // Seleciona formato SRT e informa destino local temporário
+      // Seleciona formato SRT e expande caminho manual avançado para informar destino temporário
       await tester.tap(find.widgetWithText(ChoiceChip, 'SRT'));
       await tester.pump();
+      await tester.ensureVisible(
+        find.byKey(const Key('export_advanced_local_path')),
+      );
+      await tester.tap(find.byKey(const Key('export_advanced_local_path')));
+      await tester.pumpAndSettle();
       await tester.enterText(
         find.widgetWithText(TextField, 'Caminho local do arquivo'),
         targetPath,
@@ -805,13 +823,17 @@ void main() {
       // Salva localmente
       await tester.ensureVisible(find.text('Salvar exportação'));
       await tester.tap(find.text('Salvar exportação'));
-      await tester.pumpAndSettle();
+      await _flushAsyncIo(tester);
 
       final savedFile = File(targetPath);
       expect(savedFile.existsSync(), isTrue);
       expect(
         savedFile.readAsStringSync(encoding: utf8),
         contains('Trecho UTF-8 café.'),
+      );
+      expect(
+        find.textContaining('Exportação salva em: ${savedFile.absolute.path}'),
+        findsOneWidget,
       );
       expect(
         find.textContaining('Integrações externas (Lúmen / Segundamente)'),
@@ -904,13 +926,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       await tester.scrollUntilVisible(
-        find.widgetWithText(FilledButton, 'Salvar exportação'),
+        find.byKey(const Key('export_native_save_share_button')),
         300,
       );
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       final saveExportSize = tester.getSize(
-        find.widgetWithText(FilledButton, 'Salvar exportação'),
+        find.byKey(const Key('export_native_save_share_button')),
       );
       expect(saveExportSize.height, greaterThanOrEqualTo(48));
     },
@@ -1191,6 +1213,11 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      await tester.ensureVisible(
+        find.byKey(const Key('export_advanced_local_path')),
+      );
+      await tester.tap(find.byKey(const Key('export_advanced_local_path')));
+      await tester.pumpAndSettle();
       await tester.enterText(
         find.widgetWithText(TextField, 'Caminho local do arquivo'),
         targetPath,
@@ -1224,7 +1251,7 @@ void main() {
 
       await tester.ensureVisible(find.text('Salvar exportação'));
       await tester.tap(find.text('Salvar exportação'));
-      await tester.pumpAndSettle();
+      await _flushAsyncIo(tester);
 
       expect(api.lastIncludeTranscript, isFalse);
       final savedContent = File(targetPath).readAsStringSync(encoding: utf8);
@@ -1289,13 +1316,24 @@ void main() {
       expect(api.lastMarkdownPreset, 'default');
       expect(api.lastIncludeFrontmatter, isFalse);
       expect(api.lastFilenamePattern, 'title_slug');
+      expect(
+        find.text('Arquivo sugerido: episodio-de-teste.md'),
+        findsOneWidget,
+      );
+      await tester.ensureVisible(
+        find.byKey(const Key('export_advanced_local_path')),
+      );
+      await tester.tap(find.byKey(const Key('export_advanced_local_path')));
+      await tester.pumpAndSettle();
       final pathField = tester.widget<TextField>(
         find.widgetWithText(TextField, 'Caminho local do arquivo'),
       );
-      expect(pathField.controller?.text, 'episodio-de-teste.md');
+      expect(pathField.controller?.text, isEmpty);
 
       // Troca para Obsidian -> ativa frontmatter, persiste e atualiza prévia automaticamente
+      await tester.ensureVisible(find.widgetWithText(ChoiceChip, 'Obsidian'));
       await tester.tap(find.widgetWithText(ChoiceChip, 'Obsidian'));
+      await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
       expect(api.lastMarkdownPreset, 'obsidian');
       expect(api.lastIncludeFrontmatter, isTrue);
@@ -1304,11 +1342,19 @@ void main() {
       expect(api.patchedSettings.last['export_markdown_preset'], 'obsidian');
       expect(api.patchedSettings.last['export_include_frontmatter'], isTrue);
 
-      // Troca padrão de nome para Data + Título -> atualiza prévia e campo de destino sugerido
+      // Troca padrão de nome para Data + Título -> atualiza prévia e metadado sugerido
+      await tester.ensureVisible(
+        find.widgetWithText(ChoiceChip, 'Data + Título'),
+      );
       await tester.tap(find.widgetWithText(ChoiceChip, 'Data + Título'));
+      await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
       expect(api.lastFilenamePattern, 'date_title_slug');
-      expect(pathField.controller?.text, '2026-12-25-episodio-de-teste.md');
+      expect(
+        find.text('Arquivo sugerido: 2026-12-25-episodio-de-teste.md'),
+        findsOneWidget,
+      );
+      expect(pathField.controller?.text, isEmpty);
 
       // Copia Markdown para área de transferência
       await tester.ensureVisible(find.text('Copiar Markdown'));
@@ -1322,6 +1368,8 @@ void main() {
       );
 
       // Ao trocar para TXT, controles exclusivos de MD desaparecem
+      await tester.drag(find.byType(ListView).first, const Offset(0, 500));
+      await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(ChoiceChip, 'TXT'));
       await tester.pumpAndSettle();
       expect(find.text('Preset Markdown'), findsNothing);
@@ -1402,6 +1450,42 @@ void main() {
         find.byKey(const Key('export_include_notes_checkbox')),
         findsNothing,
       );
+    },
+  );
+
+  testWidgets(
+    'Tela 09 rejeita caminho relativo no campo manual avançado e orienta usar caminho absoluto',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(800, 1000));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final api = _FakeReadingApi(exportContent: '# Nota\n');
+      await tester.pumpWidget(
+        _wrapScreen(
+          ExportScreen(
+            readingApi: api,
+            sourceId: 'src-1',
+            sourceTitle: 'Episódio Relativo',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(
+        find.byKey(const Key('export_advanced_local_path')),
+      );
+      await tester.tap(find.byKey(const Key('export_advanced_local_path')));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Caminho local do arquivo'),
+        'relativo/saida.md',
+      );
+      await tester.ensureVisible(find.text('Salvar exportação'));
+      await tester.tap(find.text('Salvar exportação'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('caminho absoluto'), findsOneWidget);
     },
   );
 }

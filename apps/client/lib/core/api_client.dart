@@ -56,7 +56,7 @@ abstract class DestiladorApiClient {
   Future<SourceItem> createUrlSource({
     required String kind,
     required String url,
-    required String title,
+    String? title,
     String language = 'pt-BR',
     bool permissionConfirmed = true,
     String permissionBasis = 'user_confirmed',
@@ -121,6 +121,18 @@ abstract class DestiladorJobEventsApi {
   });
 }
 
+/// Contrato opcional de edição e exclusão de lentes customizadas.
+abstract class DestiladorCustomLensesApi {
+  Future<LensItem> updateCustomLens(
+    String lensId, {
+    required String title,
+    required String description,
+    required String prompt,
+  });
+
+  Future<void> deleteCustomLens(String lensId);
+}
+
 /// Contrato opcional de coleções salvas e tags leves.
 abstract class DestiladorCollectionsApi {
   Future<List<CollectionItem>> listCollections();
@@ -169,7 +181,8 @@ class HttpDestiladorApiClient
     implements
         DestiladorApiClient,
         DestiladorCollectionsApi,
-        DestiladorJobEventsApi {
+        DestiladorJobEventsApi,
+        DestiladorCustomLensesApi {
   HttpDestiladorApiClient({
     this._baseUrl = 'http://127.0.0.1:8765',
     this._token,
@@ -469,18 +482,20 @@ class HttpDestiladorApiClient
   Future<SourceItem> createUrlSource({
     required String kind,
     required String url,
-    required String title,
+    String? title,
     String language = 'pt-BR',
     bool permissionConfirmed = true,
     String permissionBasis = 'user_confirmed',
   }) async {
+    final trimmedTitle = title?.trim();
     final res = await _sendJson(
       'POST',
       '/v1/sources',
       body: <String, dynamic>{
         'kind': kind,
         'url': url,
-        'title': title,
+        if (trimmedTitle != null && trimmedTitle.isNotEmpty)
+          'title': trimmedTitle,
         'language': language,
         'permission_basis': permissionBasis,
         'permission_confirmed': permissionConfirmed,
@@ -558,6 +573,33 @@ class HttpDestiladorApiClient
       return LensItem.fromJson(res);
     }
     throw const ApiException(500, 'INVALID_RESPONSE', 'Resposta inválida.');
+  }
+
+  @override
+  Future<LensItem> updateCustomLens(
+    String lensId, {
+    required String title,
+    required String description,
+    required String prompt,
+  }) async {
+    final res = await _sendJson(
+      'PATCH',
+      '/v1/lenses/$lensId',
+      body: <String, dynamic>{
+        'title': title,
+        'description': description,
+        'prompt': prompt,
+      },
+    );
+    if (res is Map<String, dynamic>) {
+      return LensItem.fromJson(res);
+    }
+    throw const ApiException(500, 'INVALID_RESPONSE', 'Resposta inválida.');
+  }
+
+  @override
+  Future<void> deleteCustomLens(String lensId) async {
+    await _sendJson('DELETE', '/v1/lenses/$lensId');
   }
 
   @override
@@ -865,11 +907,11 @@ class HttpDestiladorApiClient
     )) {
       final decoded = _transport.tryDecode(event.data);
       if (decoded is Map<String, dynamic>) {
-        yield JobStatus.fromJson(decoded);
+        yield JobStatus.fromJson(decoded, eventId: event.id);
       } else {
         final parsed = jsonDecode(event.data);
         if (parsed is Map<String, dynamic>) {
-          yield JobStatus.fromJson(parsed);
+          yield JobStatus.fromJson(parsed, eventId: event.id);
         }
       }
     }

@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import hashlib
-import io
 import json
 import os
 import re
+import sqlite3
 import tempfile
 import unicodedata
 import zipfile
@@ -23,6 +23,8 @@ from packages.storage.repositories import resolve_group_scope
 SUPPORTED_EXPORT_FORMATS: tuple[str, ...] = ("md", "txt", "json", "srt", "zip")
 SUPPORTED_MARKDOWN_PRESETS: tuple[str, ...] = ("default", "obsidian", "logseq", "minimal")
 SUPPORTED_FILENAME_PATTERNS: tuple[str, ...] = ("export_id", "title_slug", "date_title_slug")
+EXPORT_ZIP_BATCH_SIZE = 50
+_HASH_CHUNK_SIZE = 65_536
 _MAX_FILENAME_STEM_LENGTH = 120
 _WINDOWS_RESERVED_NAMES: frozenset[str] = frozenset(
     {
@@ -355,19 +357,15 @@ def _derive_subtitle_origin(transcript_method: str | None) -> str | None:
     return None
 
 
-def _load_export_bundle(
+def _resolve_export_sources(
     db: Database,
     *,
     source_id: str | None,
     scope_source_ids: list[str] | None,
     collection_id: str | None = None,
     tag_ids: list[str] | None = None,
-    include_transcript: bool,
-    include_insights: bool,
-    include_highlights: bool = True,
-    include_notes: bool = True,
-    require_transcript: bool,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Resolve apenas metadados leves das fontes ordenados por `created_at ASC, id ASC`."""
     scope_metadata: dict[str, Any] = {}
     has_collection = bool(collection_id and collection_id.strip())
     has_tags = bool(tag_ids and any(isinstance(t, str) and t.strip() for t in tag_ids))
@@ -475,290 +473,351 @@ def _load_export_bundle(
                     status_code=404,
                 )
 
-        source_ids = [str(src["id"]) for src in src_rows]
+    source_metas: list[dict[str, Any]] = [
+        {
+            "id": str(src["id"]),
+            "kind": str(src["kind"]),
+            "canonical_url": src["canonical_url"],
+            "external_id": src["external_id"],
+            "title": str(src["title"]),
+            "duration_ms": src["duration_ms"],
+            "language": str(src["language"]),
+            "permission_basis": str(src["permission_basis"]),
+            "created_at": str(src["created_at"]),
+        }
+        for src in src_rows
+    ]
+    return source_metas, scope_metadata
 
-        # 1) Batch latest transcript per source
-        transcript_by_source: dict[str, Any] = {}
+
+def _load_source_entries_batch(
+    conn: sqlite3.Connection,
+    source_metas: list[dict[str, Any]],
+    *,
+    include_transcript: bool,
+    include_insights: bool,
+    include_highlights: bool = True,
+    include_notes: bool = True,
+    require_transcript: bool = False,
+) -> list[dict[str, Any]]:
+    """Carrega transcrições, segmentos, insights, destaques e notas para um lote de fontes."""
+    source_ids = [str(src["id"]) for src in source_metas]
+    if not source_ids:
+        return []
+
+    # 1) Batch latest transcript per source
+    transcript_by_source: dict[str, Any] = {}
+    for sid_chunk in chunked(source_ids):
+        placeholders = ",".join("?" for _ in sid_chunk)
+        t_rows = conn.execute(
+            f"""
+            SELECT id, source_id, method, model_name, model_version, language,
+                   content_hash, duration_ms, created_at
+            FROM (
+                SELECT
+                    id, source_id, method, model_name, model_version, language,
+                    content_hash, duration_ms, created_at,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY source_id
+                        ORDER BY created_at DESC
+                    ) AS rn
+                FROM transcripts
+                WHERE source_id IN ({placeholders})
+            )
+            WHERE rn = 1
+            """,
+            sid_chunk,
+        ).fetchall()
+        for t_row in t_rows:
+            transcript_by_source[str(t_row["source_id"])] = t_row
+
+    # 2) Batch segments for selected transcripts
+    segments_by_transcript: dict[str, list[dict[str, Any]]] = {}
+    if include_transcript or require_transcript:
+        transcript_ids = [str(t_row["id"]) for t_row in transcript_by_source.values()]
+        method_by_transcript = {
+            str(t_row["id"]): str(t_row["method"]) for t_row in transcript_by_source.values()
+        }
+        for tid_chunk in chunked(transcript_ids):
+            placeholders = ",".join("?" for _ in tid_chunk)
+            seg_rows = conn.execute(
+                f"""
+                SELECT transcript_id, id, ordinal, start_ms, end_ms,
+                       text, speaker, word_times_json
+                FROM segments
+                WHERE transcript_id IN ({placeholders})
+                ORDER BY ordinal ASC, start_ms ASC
+                """,
+                tid_chunk,
+            ).fetchall()
+            for seg in seg_rows:
+                tid = str(seg["transcript_id"])
+                start_ms = int(seg["start_ms"])
+                end_ms = int(seg["end_ms"])
+                segments_by_transcript.setdefault(tid, []).append(
+                    {
+                        "segment_id": str(seg["id"]),
+                        "ordinal": int(seg["ordinal"]),
+                        "start_ms": start_ms,
+                        "end_ms": end_ms,
+                        "formatted_range": format_ms_range(start_ms, end_ms),
+                        "text": str(seg["text"]).strip(),
+                        "speaker": seg["speaker"],
+                        "timestamp_precision": str(
+                            derive_precision(
+                                method_by_transcript[tid],
+                                has_word_times(seg["word_times_json"]),
+                            )
+                        ),
+                    }
+                )
+
+    # 3) Batch insights and insight evidence
+    insights_by_source: dict[str, list[dict[str, Any]]] = {}
+    if include_insights:
+        raw_ins_by_source: dict[str, list[Any]] = {}
+        all_insight_ids: list[str] = []
         for sid_chunk in chunked(source_ids):
             placeholders = ",".join("?" for _ in sid_chunk)
-            t_rows = conn.execute(
+            ins_rows = conn.execute(
                 f"""
-                SELECT id, source_id, method, model_name, model_version, language,
-                       content_hash, duration_ms, created_at
-                FROM (
-                    SELECT
-                        id, source_id, method, model_name, model_version, language,
-                        content_hash, duration_ms, created_at,
-                        ROW_NUMBER() OVER (
-                            PARTITION BY source_id
-                            ORDER BY created_at DESC
-                        ) AS rn
-                    FROM transcripts
-                    WHERE source_id IN ({placeholders})
-                )
-                WHERE rn = 1
+                SELECT
+                    r.source_id,
+                    i.id,
+                    i.title,
+                    i.claim,
+                    i.kind,
+                    i.support_kind,
+                    i.relevance,
+                    i.created_at,
+                    l.key AS lens_key,
+                    l.title AS lens_title
+                FROM insights i
+                JOIN runs r ON r.id = i.run_id
+                JOIN lenses l ON l.id = r.lens_id
+                WHERE r.source_id IN ({placeholders}) AND i.status = 'valid'
+                ORDER BY i.relevance DESC, i.created_at ASC
                 """,
                 sid_chunk,
             ).fetchall()
-            for t_row in t_rows:
-                transcript_by_source[str(t_row["source_id"])] = t_row
+            for ins in ins_rows:
+                ins_sid = str(ins["source_id"])
+                raw_ins_by_source.setdefault(ins_sid, []).append(ins)
+                all_insight_ids.append(str(ins["id"]))
 
-        # 2) Batch segments for selected transcripts
-        segments_by_transcript: dict[str, list[dict[str, Any]]] = {}
-        if include_transcript or require_transcript:
-            transcript_ids = [str(t_row["id"]) for t_row in transcript_by_source.values()]
-            method_by_transcript = {
-                str(t_row["id"]): str(t_row["method"]) for t_row in transcript_by_source.values()
-            }
-            for tid_chunk in chunked(transcript_ids):
-                placeholders = ",".join("?" for _ in tid_chunk)
-                seg_rows = conn.execute(
-                    f"""
-                    SELECT transcript_id, id, ordinal, start_ms, end_ms,
-                           text, speaker, word_times_json
-                    FROM segments
-                    WHERE transcript_id IN ({placeholders})
-                    ORDER BY ordinal ASC, start_ms ASC
-                    """,
-                    tid_chunk,
-                ).fetchall()
-                for seg in seg_rows:
-                    tid = str(seg["transcript_id"])
-                    start_ms = int(seg["start_ms"])
-                    end_ms = int(seg["end_ms"])
-                    segments_by_transcript.setdefault(tid, []).append(
-                        {
-                            "segment_id": str(seg["id"]),
-                            "ordinal": int(seg["ordinal"]),
-                            "start_ms": start_ms,
-                            "end_ms": end_ms,
-                            "formatted_range": format_ms_range(start_ms, end_ms),
-                            "text": str(seg["text"]).strip(),
-                            "speaker": seg["speaker"],
-                            "timestamp_precision": str(
-                                derive_precision(
-                                    method_by_transcript[tid],
-                                    has_word_times(seg["word_times_json"]),
-                                )
-                            ),
-                        }
-                    )
-
-        # 3) Batch insights and insight evidence
-        insights_by_source: dict[str, list[dict[str, Any]]] = {}
-        if include_insights:
-            raw_ins_by_source: dict[str, list[Any]] = {}
-            all_insight_ids: list[str] = []
-            for sid_chunk in chunked(source_ids):
-                placeholders = ",".join("?" for _ in sid_chunk)
-                ins_rows = conn.execute(
-                    f"""
-                    SELECT
-                        r.source_id,
-                        i.id,
-                        i.title,
-                        i.claim,
-                        i.kind,
-                        i.support_kind,
-                        i.relevance,
-                        i.created_at,
-                        l.key AS lens_key,
-                        l.title AS lens_title
-                    FROM insights i
-                    JOIN runs r ON r.id = i.run_id
-                    JOIN lenses l ON l.id = r.lens_id
-                    WHERE r.source_id IN ({placeholders}) AND i.status = 'valid'
-                    ORDER BY i.relevance DESC, i.created_at ASC
-                    """,
-                    sid_chunk,
-                ).fetchall()
-                for ins in ins_rows:
-                    ins_sid = str(ins["source_id"])
-                    raw_ins_by_source.setdefault(ins_sid, []).append(ins)
-                    all_insight_ids.append(str(ins["id"]))
-
-            evidences_by_insight: dict[str, list[dict[str, Any]]] = {}
-            for ins_chunk in chunked(all_insight_ids):
-                placeholders = ",".join("?" for _ in ins_chunk)
-                ev_rows = conn.execute(
-                    f"""
-                    SELECT
-                        e.insight_id,
-                        e.segment_id,
-                        e.quote,
-                        e.position,
-                        s.start_ms,
-                        s.end_ms,
-                        s.text AS segment_text,
-                        s.word_times_json,
-                        t.source_id,
-                        t.method AS transcript_method
-                    FROM evidence e
-                    JOIN segments s ON s.id = e.segment_id
-                    JOIN transcripts t ON t.id = s.transcript_id
-                    WHERE e.insight_id IN ({placeholders})
-                    ORDER BY e.position ASC, s.start_ms ASC
-                    """,
-                    ins_chunk,
-                ).fetchall()
-                for ev in ev_rows:
-                    start_ms = int(ev["start_ms"])
-                    end_ms = int(ev["end_ms"])
-                    evidences_by_insight.setdefault(str(ev["insight_id"]), []).append(
-                        {
-                            "source_id": str(ev["source_id"]),
-                            "segment_id": str(ev["segment_id"]),
-                            "start_ms": start_ms,
-                            "end_ms": end_ms,
-                            "formatted_range": format_ms_range(start_ms, end_ms),
-                            "quote": str(ev["quote"] or ev["segment_text"]).strip(),
-                            "timestamp_precision": str(
-                                derive_precision(
-                                    str(ev["transcript_method"]),
-                                    has_word_times(ev["word_times_json"]),
-                                )
-                            ),
-                        }
-                    )
-
-            for ins_sid, ins_list in raw_ins_by_source.items():
-                insights_by_source[ins_sid] = [
+        evidences_by_insight: dict[str, list[dict[str, Any]]] = {}
+        for ins_chunk in chunked(all_insight_ids):
+            placeholders = ",".join("?" for _ in ins_chunk)
+            ev_rows = conn.execute(
+                f"""
+                SELECT
+                    e.insight_id,
+                    e.segment_id,
+                    e.quote,
+                    e.position,
+                    s.start_ms,
+                    s.end_ms,
+                    s.text AS segment_text,
+                    s.word_times_json,
+                    t.source_id,
+                    t.method AS transcript_method
+                FROM evidence e
+                JOIN segments s ON s.id = e.segment_id
+                JOIN transcripts t ON t.id = s.transcript_id
+                WHERE e.insight_id IN ({placeholders})
+                ORDER BY e.position ASC, s.start_ms ASC
+                """,
+                ins_chunk,
+            ).fetchall()
+            for ev in ev_rows:
+                start_ms = int(ev["start_ms"])
+                end_ms = int(ev["end_ms"])
+                evidences_by_insight.setdefault(str(ev["insight_id"]), []).append(
                     {
-                        "id": str(ins["id"]),
-                        "title": str(ins["title"]),
-                        "claim": str(ins["claim"]),
-                        "kind": str(ins["kind"]),
-                        "support_kind": str(ins["support_kind"]),
-                        "relevance": int(ins["relevance"]),
-                        "lens_key": str(ins["lens_key"]),
-                        "lens_title": str(ins["lens_title"]),
-                        "references": evidences_by_insight.get(str(ins["id"]), []),
+                        "source_id": str(ev["source_id"]),
+                        "segment_id": str(ev["segment_id"]),
+                        "start_ms": start_ms,
+                        "end_ms": end_ms,
+                        "formatted_range": format_ms_range(start_ms, end_ms),
+                        "quote": str(ev["quote"] or ev["segment_text"]).strip(),
+                        "timestamp_precision": str(
+                            derive_precision(
+                                str(ev["transcript_method"]),
+                                has_word_times(ev["word_times_json"]),
+                            )
+                        ),
                     }
-                    for ins in ins_list
-                ]
+                )
 
-        # 4) Batch highlights
-        highlights_by_source: dict[str, list[dict[str, Any]]] = {}
-        if include_highlights:
-            for sid_chunk in chunked(source_ids):
-                placeholders = ",".join("?" for _ in sid_chunk)
-                hl_rows = conn.execute(
-                    f"""
-                    SELECT
-                        id,
-                        source_id,
-                        transcript_id,
-                        segment_id,
-                        start_ms,
-                        end_ms,
-                        quote,
-                        note,
-                        created_at
-                    FROM transcript_highlights
-                    WHERE source_id IN ({placeholders})
-                    ORDER BY start_ms ASC, created_at ASC
-                    """,
-                    sid_chunk,
-                ).fetchall()
-                for hl in hl_rows:
-                    hl_start = int(hl["start_ms"])
-                    hl_end = int(hl["end_ms"])
-                    raw_hl_note = hl["note"]
-                    hl_note = (
-                        str(raw_hl_note).strip()
-                        if raw_hl_note is not None and str(raw_hl_note).strip()
-                        else None
-                    )
-                    hl_sid = str(hl["source_id"])
-                    highlights_by_source.setdefault(hl_sid, []).append(
-                        {
-                            "id": str(hl["id"]),
-                            "source_id": hl_sid,
-                            "transcript_id": str(hl["transcript_id"]),
-                            "segment_id": str(hl["segment_id"]),
-                            "start_ms": hl_start,
-                            "end_ms": hl_end,
-                            "formatted_range": format_ms_range(hl_start, hl_end),
-                            "quote": str(hl["quote"]).strip(),
-                            "note": hl_note,
-                            "created_at": str(hl["created_at"]),
-                        }
-                    )
-
-        # 5) Batch user notes
-        notes_by_source: dict[str, list[dict[str, Any]]] = {}
-        if include_notes:
-            for sid_chunk in chunked(source_ids):
-                placeholders = ",".join("?" for _ in sid_chunk)
-                note_rows = conn.execute(
-                    f"""
-                    SELECT id, source_id, insight_id, note, created_at
-                    FROM user_notes
-                    WHERE source_id IN ({placeholders})
-                    ORDER BY created_at ASC
-                    """,
-                    sid_chunk,
-                ).fetchall()
-                for n_row in note_rows:
-                    n_sid = str(n_row["source_id"])
-                    notes_by_source.setdefault(n_sid, []).append(
-                        {
-                            "id": str(n_row["id"]),
-                            "source_id": n_sid,
-                            "insight_id": (
-                                str(n_row["insight_id"])
-                                if n_row["insight_id"] is not None
-                                else None
-                            ),
-                            "note": str(n_row["note"]).strip(),
-                            "created_at": str(n_row["created_at"]),
-                        }
-                    )
-
-        bundle: list[dict[str, Any]] = []
-        for src in src_rows:
-            sid = str(src["id"])
-            t_row = transcript_by_source.get(sid)
-
-            transcript_info: dict[str, Any] | None = None
-            segments: list[dict[str, Any]] = []
-            subtitle_origin: str | None = None
-
-            if t_row is not None:
-                subtitle_origin = _derive_subtitle_origin(str(t_row["method"]))
-                transcript_info = {
-                    "id": str(t_row["id"]),
-                    "method": str(t_row["method"]),
-                    "subtitle_origin": subtitle_origin,
-                    "language": str(t_row["language"]),
-                    "model_name": t_row["model_name"],
-                    "model_version": t_row["model_version"],
-                    "duration_ms": t_row["duration_ms"],
-                }
-                if include_transcript or require_transcript:
-                    segments = segments_by_transcript.get(str(t_row["id"]), [])
-
-            bundle.append(
+        for ins_sid, ins_list in raw_ins_by_source.items():
+            insights_by_source[ins_sid] = [
                 {
-                    "source": {
-                        "id": sid,
-                        "kind": str(src["kind"]),
-                        "canonical_url": src["canonical_url"],
-                        "title": str(src["title"]),
-                        "duration_ms": src["duration_ms"],
-                        "language": str(src["language"]),
-                        "permission_basis": str(src["permission_basis"]),
-                        "created_at": str(src["created_at"]),
-                    },
-                    "transcript": transcript_info,
-                    "subtitle_origin": subtitle_origin,
-                    "segments": segments if (include_transcript or require_transcript) else [],
-                    "insights": insights_by_source.get(sid, []),
-                    "highlights": highlights_by_source.get(sid, []),
-                    "notes": notes_by_source.get(sid, []),
+                    "id": str(ins["id"]),
+                    "title": str(ins["title"]),
+                    "claim": str(ins["claim"]),
+                    "kind": str(ins["kind"]),
+                    "support_kind": str(ins["support_kind"]),
+                    "relevance": int(ins["relevance"]),
+                    "lens_key": str(ins["lens_key"]),
+                    "lens_title": str(ins["lens_title"]),
+                    "references": evidences_by_insight.get(str(ins["id"]), []),
                 }
-            )
+                for ins in ins_list
+            ]
 
+    # 4) Batch highlights
+    highlights_by_source: dict[str, list[dict[str, Any]]] = {}
+    if include_highlights:
+        for sid_chunk in chunked(source_ids):
+            placeholders = ",".join("?" for _ in sid_chunk)
+            hl_rows = conn.execute(
+                f"""
+                SELECT
+                    id,
+                    source_id,
+                    transcript_id,
+                    segment_id,
+                    start_ms,
+                    end_ms,
+                    quote,
+                    note,
+                    created_at
+                FROM transcript_highlights
+                WHERE source_id IN ({placeholders})
+                ORDER BY start_ms ASC, created_at ASC
+                """,
+                sid_chunk,
+            ).fetchall()
+            for hl in hl_rows:
+                hl_start = int(hl["start_ms"])
+                hl_end = int(hl["end_ms"])
+                raw_hl_note = hl["note"]
+                hl_note = (
+                    str(raw_hl_note).strip()
+                    if raw_hl_note is not None and str(raw_hl_note).strip()
+                    else None
+                )
+                hl_sid = str(hl["source_id"])
+                highlights_by_source.setdefault(hl_sid, []).append(
+                    {
+                        "id": str(hl["id"]),
+                        "source_id": hl_sid,
+                        "transcript_id": str(hl["transcript_id"]),
+                        "segment_id": str(hl["segment_id"]),
+                        "start_ms": hl_start,
+                        "end_ms": hl_end,
+                        "formatted_range": format_ms_range(hl_start, hl_end),
+                        "quote": str(hl["quote"]).strip(),
+                        "note": hl_note,
+                        "created_at": str(hl["created_at"]),
+                    }
+                )
+
+    # 5) Batch user notes
+    notes_by_source: dict[str, list[dict[str, Any]]] = {}
+    if include_notes:
+        for sid_chunk in chunked(source_ids):
+            placeholders = ",".join("?" for _ in sid_chunk)
+            note_rows = conn.execute(
+                f"""
+                SELECT id, source_id, insight_id, note, created_at
+                FROM user_notes
+                WHERE source_id IN ({placeholders})
+                ORDER BY created_at ASC
+                """,
+                sid_chunk,
+            ).fetchall()
+            for n_row in note_rows:
+                n_sid = str(n_row["source_id"])
+                notes_by_source.setdefault(n_sid, []).append(
+                    {
+                        "id": str(n_row["id"]),
+                        "source_id": n_sid,
+                        "insight_id": (
+                            str(n_row["insight_id"]) if n_row["insight_id"] is not None else None
+                        ),
+                        "note": str(n_row["note"]).strip(),
+                        "created_at": str(n_row["created_at"]),
+                    }
+                )
+
+    bundle: list[dict[str, Any]] = []
+    for src in source_metas:
+        sid = str(src["id"])
+        t_row = transcript_by_source.get(sid)
+
+        transcript_info: dict[str, Any] | None = None
+        segments: list[dict[str, Any]] = []
+        subtitle_origin: str | None = None
+
+        if t_row is not None:
+            subtitle_origin = _derive_subtitle_origin(str(t_row["method"]))
+            transcript_info = {
+                "id": str(t_row["id"]),
+                "method": str(t_row["method"]),
+                "subtitle_origin": subtitle_origin,
+                "language": str(t_row["language"]),
+                "model_name": t_row["model_name"],
+                "model_version": t_row["model_version"],
+                "duration_ms": t_row["duration_ms"],
+            }
+            if include_transcript or require_transcript:
+                segments = segments_by_transcript.get(str(t_row["id"]), [])
+
+        bundle.append(
+            {
+                "source": {
+                    "id": sid,
+                    "kind": str(src["kind"]),
+                    "canonical_url": src["canonical_url"],
+                    "title": str(src["title"]),
+                    "duration_ms": src["duration_ms"],
+                    "language": str(src["language"]),
+                    "permission_basis": str(src["permission_basis"]),
+                    "created_at": str(src["created_at"]),
+                },
+                "transcript": transcript_info,
+                "subtitle_origin": subtitle_origin,
+                "segments": segments if (include_transcript or require_transcript) else [],
+                "insights": insights_by_source.get(sid, []),
+                "highlights": highlights_by_source.get(sid, []),
+                "notes": notes_by_source.get(sid, []),
+            }
+        )
+
+    return bundle
+
+
+def _load_export_bundle(
+    db: Database,
+    *,
+    source_id: str | None,
+    scope_source_ids: list[str] | None,
+    collection_id: str | None = None,
+    tag_ids: list[str] | None = None,
+    include_transcript: bool,
+    include_insights: bool,
+    include_highlights: bool = True,
+    include_notes: bool = True,
+    require_transcript: bool,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    source_metas, scope_metadata = _resolve_export_sources(
+        db,
+        source_id=source_id,
+        scope_source_ids=scope_source_ids,
+        collection_id=collection_id,
+        tag_ids=tag_ids,
+    )
+    with db.connect() as conn:
+        bundle = _load_source_entries_batch(
+            conn,
+            source_metas,
+            include_transcript=include_transcript,
+            include_insights=include_insights,
+            include_highlights=include_highlights,
+            include_notes=include_notes,
+            require_transcript=require_transcript,
+        )
     return bundle, scope_metadata
 
 
@@ -1358,6 +1417,13 @@ def _render_json(
 
 
 def _render_srt(bundle: list[dict[str, Any]]) -> str:
+    if len(bundle) > 1:
+        raise DestiladorError(
+            ErrorCode.VALIDATION_ERROR,
+            "O formato SRT suporta apenas a exportação de uma única fonte por vez.",
+            status_code=422,
+        )
+
     all_segments: list[dict[str, Any]] = []
     for entry in bundle:
         all_segments.extend(entry["segments"])
@@ -1377,8 +1443,33 @@ def _render_srt(bundle: list[dict[str, Any]]) -> str:
     return "\n".join(blocks)
 
 
-def _render_zip_archive(
-    bundle: list[dict[str, Any]],
+def _hash_file_chunks(path: Path) -> tuple[str, int]:
+    """Calcula `(sha256, bytes)` lendo o arquivo em blocos fixos sem carregar tudo em RAM."""
+    hasher = hashlib.sha256()
+    total_bytes = 0
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(_HASH_CHUNK_SIZE)
+            if not chunk:
+                break
+            hasher.update(chunk)
+            total_bytes += len(chunk)
+    return hasher.hexdigest(), total_bytes
+
+
+def _resolve_subtitle_origins_set(origins: set[str]) -> str | None:
+    if not origins:
+        return None
+    if len(origins) == 1:
+        return next(iter(origins))
+    return "mixed"
+
+
+def _stream_zip_export_to_file(
+    db: Database,
+    target_path: Path,
+    source_metas: list[dict[str, Any]],
+    entry_filenames: list[str],
     *,
     include_transcript: bool,
     include_timestamps: bool,
@@ -1387,35 +1478,66 @@ def _render_zip_archive(
     include_notes: bool = True,
     markdown_preset: str = "default",
     include_frontmatter: bool = False,
-    filename_pattern: str = "export_id",
     exported_at: str = "",
-) -> tuple[bytes, list[str]]:
-    """Empacota cada fonte em uma nota `.md` individual dentro de um ZIP determinístico."""
-    entry_filenames = _build_zip_entry_filenames(
-        bundle,
-        filename_pattern=filename_pattern,
-        exported_at=exported_at,
-    )
+    batch_size: int | None = None,
+) -> tuple[str, int, str | None]:
+    """Escreve um ZIP determinístico em disco por lotes de fontes sem acumular em RAM."""
+    effective_batch = max(1, int(batch_size or EXPORT_ZIP_BATCH_SIZE))
     zip_dt = _zip_datetime_from_iso(exported_at)
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for entry, filename in zip(bundle, entry_filenames, strict=True):
-            md_content = _render_markdown(
-                [entry],
-                include_transcript=include_transcript,
-                include_timestamps=include_timestamps,
-                include_insights=include_insights,
-                include_highlights=include_highlights,
-                include_notes=include_notes,
-                markdown_preset=markdown_preset,
-                include_frontmatter=include_frontmatter,
-                exported_at=exported_at,
-            )
-            info = zipfile.ZipInfo(filename=filename, date_time=zip_dt)
-            info.compress_type = zipfile.ZIP_DEFLATED
-            info.external_attr = 0o644 << 16
-            zf.writestr(info, md_content.encode("utf-8"))
-    return buf.getvalue(), entry_filenames
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    subtitle_origins: set[str] = set()
+
+    fd, tmp_name = tempfile.mkstemp(dir=str(target_path.parent), suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            with zipfile.ZipFile(fh, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+                for start_idx in range(0, len(source_metas), effective_batch):
+                    batch_metas = source_metas[start_idx : start_idx + effective_batch]
+                    batch_filenames = entry_filenames[start_idx : start_idx + effective_batch]
+                    with db.connect() as conn:
+                        batch_entries = _load_source_entries_batch(
+                            conn,
+                            batch_metas,
+                            include_transcript=include_transcript,
+                            include_insights=include_insights,
+                            include_highlights=include_highlights,
+                            include_notes=include_notes,
+                            require_transcript=False,
+                        )
+                    for entry, filename in zip(batch_entries, batch_filenames, strict=True):
+                        if entry["subtitle_origin"]:
+                            subtitle_origins.add(str(entry["subtitle_origin"]))
+                        md_content = _render_markdown(
+                            [entry],
+                            include_transcript=include_transcript,
+                            include_timestamps=include_timestamps,
+                            include_insights=include_insights,
+                            include_highlights=include_highlights,
+                            include_notes=include_notes,
+                            markdown_preset=markdown_preset,
+                            include_frontmatter=include_frontmatter,
+                            exported_at=exported_at,
+                        )
+                        info = zipfile.ZipInfo(filename=filename, date_time=zip_dt)
+                        info.compress_type = zipfile.ZIP_DEFLATED
+                        info.external_attr = 0o644 << 16
+                        zf.writestr(info, md_content.encode("utf-8"))
+                    del batch_entries
+            fh.flush()
+            os.fsync(fh.fileno())
+
+        content_hash, byte_count = _hash_file_chunks(tmp_path)
+        os.replace(tmp_name, target_path)
+    except Exception:
+        if os.path.exists(tmp_name):
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+        raise
+
+    return content_hash, byte_count, _resolve_subtitle_origins_set(subtitle_origins)
 
 
 def _atomic_write_bytes(target_path: Path, content_bytes: bytes) -> tuple[str, int]:
@@ -1510,38 +1632,41 @@ def create_export(
         else normalized_preset in ("obsidian", "logseq")
     )
 
-    require_transcript = normalized_fmt == "srt"
-    bundle, scope_metadata = _load_export_bundle(
-        db,
-        source_id=source_id,
-        scope_source_ids=scope_source_ids,
-        collection_id=collection_id,
-        tag_ids=tag_ids,
-        include_transcript=include_transcript,
-        include_insights=include_insights,
-        include_highlights=include_highlights and not require_transcript,
-        include_notes=include_notes and not require_transcript,
-        require_transcript=require_transcript,
-    )
-
     exported_at = utc_now_iso()
+    export_id = new_uuid()
+    safe_rel_name = f"{export_id}.{normalized_fmt}"
+    resolved_exports_dir = Path(exports_dir).resolve()
+    target_path = resolved_exports_dir / safe_rel_name
+    meta_path: Path | None = None
+
     archive_entries: list[str] = []
     if normalized_fmt == "zip":
-        content_bytes, archive_entries = _render_zip_archive(
-            bundle,
-            include_transcript=include_transcript,
-            include_timestamps=include_timestamps,
-            include_insights=include_insights,
-            include_highlights=include_highlights,
-            include_notes=include_notes,
-            markdown_preset=normalized_preset,
-            include_frontmatter=resolved_include_frontmatter,
+        source_metas, scope_metadata = _resolve_export_sources(
+            db,
+            source_id=source_id,
+            scope_source_ids=scope_source_ids,
+            collection_id=collection_id,
+            tag_ids=tag_ids,
+        )
+        lightweight_entries = [{"source": meta} for meta in source_metas]
+        archive_entries = _build_zip_entry_filenames(
+            lightweight_entries,
             filename_pattern=normalized_pattern,
             exported_at=exported_at,
         )
-    elif normalized_fmt == "md":
-        content_bytes = _render_markdown(
-            bundle,
+        suggested_filename = _build_suggested_filename(
+            lightweight_entries,
+            export_id=export_id,
+            fmt=normalized_fmt,
+            filename_pattern=normalized_pattern,
+            exported_at=exported_at,
+            scope_metadata=scope_metadata,
+        )
+        content_hash, byte_count, subtitle_origin = _stream_zip_export_to_file(
+            db,
+            target_path,
+            source_metas,
+            archive_entries,
             include_transcript=include_transcript,
             include_timestamps=include_timestamps,
             include_insights=include_insights,
@@ -1550,82 +1675,121 @@ def create_export(
             markdown_preset=normalized_preset,
             include_frontmatter=resolved_include_frontmatter,
             exported_at=exported_at,
-        ).encode("utf-8")
-    elif normalized_fmt == "txt":
-        content_bytes = _render_txt(
-            bundle,
-            include_transcript=include_transcript,
-            include_timestamps=include_timestamps,
-            include_insights=include_insights,
-            include_highlights=include_highlights,
-            include_notes=include_notes,
-        ).encode("utf-8")
-    elif normalized_fmt == "json":
-        content_bytes = _render_json(
-            bundle,
-            include_transcript=include_transcript,
-            include_timestamps=include_timestamps,
-            include_insights=include_insights,
-            include_highlights=include_highlights,
-            include_notes=include_notes,
-            exported_at=exported_at,
-        ).encode("utf-8")
+        )
+        db_source_id = (
+            source_id
+            if source_id is not None
+            else (source_metas[0]["id"] if len(source_metas) == 1 else None)
+        )
+        bundle_source_ids = list(
+            dict.fromkeys(str(meta["id"]) for meta in source_metas if meta.get("id"))
+        )
     else:
-        content_bytes = _render_srt(bundle).encode("utf-8")
-
-    export_id = new_uuid()
-    safe_rel_name = f"{export_id}.{normalized_fmt}"
-    suggested_filename = _build_suggested_filename(
-        bundle,
-        export_id=export_id,
-        fmt=normalized_fmt,
-        filename_pattern=normalized_pattern,
-        exported_at=exported_at,
-        scope_metadata=scope_metadata,
-    )
-    resolved_exports_dir = Path(exports_dir).resolve()
-    target_path = resolved_exports_dir / safe_rel_name
-
-    content_hash, byte_count = _atomic_write_bytes(target_path, content_bytes)
-    if suggested_filename != f"destilador-{export_id}.{normalized_fmt}":
-        meta_path = resolved_exports_dir / f"{safe_rel_name}.meta.json"
-        _atomic_write_utf8(
-            meta_path,
-            json.dumps({"suggested_filename": suggested_filename}, ensure_ascii=False),
+        require_transcript = normalized_fmt == "srt"
+        bundle, scope_metadata = _load_export_bundle(
+            db,
+            source_id=source_id,
+            scope_source_ids=scope_source_ids,
+            collection_id=collection_id,
+            tag_ids=tag_ids,
+            include_transcript=include_transcript,
+            include_insights=include_insights,
+            include_highlights=include_highlights and not require_transcript,
+            include_notes=include_notes and not require_transcript,
+            require_transcript=require_transcript,
         )
-    subtitle_origin = _resolve_overall_subtitle_origin(bundle)
-    db_source_id = (
-        source_id
-        if source_id is not None
-        else (bundle[0]["source"]["id"] if len(bundle) == 1 else None)
-    )
+        if normalized_fmt == "md":
+            content_bytes = _render_markdown(
+                bundle,
+                include_transcript=include_transcript,
+                include_timestamps=include_timestamps,
+                include_insights=include_insights,
+                include_highlights=include_highlights,
+                include_notes=include_notes,
+                markdown_preset=normalized_preset,
+                include_frontmatter=resolved_include_frontmatter,
+                exported_at=exported_at,
+            ).encode("utf-8")
+        elif normalized_fmt == "txt":
+            content_bytes = _render_txt(
+                bundle,
+                include_transcript=include_transcript,
+                include_timestamps=include_timestamps,
+                include_insights=include_insights,
+                include_highlights=include_highlights,
+                include_notes=include_notes,
+            ).encode("utf-8")
+        elif normalized_fmt == "json":
+            content_bytes = _render_json(
+                bundle,
+                include_transcript=include_transcript,
+                include_timestamps=include_timestamps,
+                include_insights=include_insights,
+                include_highlights=include_highlights,
+                include_notes=include_notes,
+                exported_at=exported_at,
+            ).encode("utf-8")
+        else:
+            content_bytes = _render_srt(bundle).encode("utf-8")
 
-    bundle_source_ids = list(
-        dict.fromkeys(
-            str(entry["source"]["id"])
-            for entry in bundle
-            if isinstance(entry.get("source"), dict) and entry["source"].get("id")
+        suggested_filename = _build_suggested_filename(
+            bundle,
+            export_id=export_id,
+            fmt=normalized_fmt,
+            filename_pattern=normalized_pattern,
+            exported_at=exported_at,
+            scope_metadata=scope_metadata,
         )
-    )
+        content_hash, byte_count = _atomic_write_bytes(target_path, content_bytes)
+        subtitle_origin = _resolve_overall_subtitle_origin(bundle)
+        db_source_id = (
+            source_id
+            if source_id is not None
+            else (bundle[0]["source"]["id"] if len(bundle) == 1 else None)
+        )
+        bundle_source_ids = list(
+            dict.fromkeys(
+                str(entry["source"]["id"])
+                for entry in bundle
+                if isinstance(entry.get("source"), dict) and entry["source"].get("id")
+            )
+        )
+
     if db_source_id is not None and db_source_id not in bundle_source_ids:
         bundle_source_ids.insert(0, db_source_id)
 
-    with db.connect() as conn:
-        conn.execute(
-            """
-            INSERT INTO exports (id, source_id, format, content_hash, safe_path, exported_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (export_id, db_source_id, normalized_fmt, content_hash, safe_rel_name, exported_at),
-        )
-        for sid in bundle_source_ids:
+    try:
+        if suggested_filename != f"destilador-{export_id}.{normalized_fmt}":
+            meta_path = resolved_exports_dir / f"{safe_rel_name}.meta.json"
+            _atomic_write_utf8(
+                meta_path,
+                json.dumps({"suggested_filename": suggested_filename}, ensure_ascii=False),
+            )
+
+        with db.connect() as conn:
             conn.execute(
                 """
-                INSERT OR IGNORE INTO export_sources (export_id, source_id)
-                VALUES (?, ?)
+                INSERT INTO exports (id, source_id, format, content_hash, safe_path, exported_at)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (export_id, sid),
+                (export_id, db_source_id, normalized_fmt, content_hash, safe_rel_name, exported_at),
             )
+            for sid in bundle_source_ids:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO export_sources (export_id, source_id)
+                    VALUES (?, ?)
+                    """,
+                    (export_id, sid),
+                )
+    except Exception:
+        for artifact in (meta_path, target_path):
+            if artifact is not None and artifact.exists():
+                try:
+                    artifact.unlink()
+                except OSError:
+                    pass
+        raise
 
     return {
         "export_id": export_id,

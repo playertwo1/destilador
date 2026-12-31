@@ -360,5 +360,115 @@ def test_worker_fails_cleanly_for_captionless_youtube_video_with_alternatives(
     assert failed["state"] == "failed"
     assert failed["error_code"] == ErrorCode.SOURCE_UNSUPPORTED.value
     assert failed["checkpoint"]["alternatives"] == ["upload_file", "upload_subtitle"]
-    assert "Traceback" not in str(failed["checkpoint"].get("error_message", ""))
-    assert "legendas públicas" in str(failed["checkpoint"].get("error_message", "")).lower()
+    err_msg = str(failed["checkpoint"].get("error_message", ""))
+    assert "Traceback" not in err_msg
+    assert "legendas públicas" in err_msg.lower()
+    assert "upload_file" not in err_msg
+    assert "upload_subtitle" not in err_msg
+
+
+def test_youtube_optional_title_backfills_placeholder_and_preserves_custom_title(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "packages.providers.url_rss._default_resolve",
+        lambda _host: ["93.184.216.34"],
+    )
+    client, db, data_dir = _make_app(tmp_path)
+
+    def _mock_safe_fetch(url: str, **_kwargs: Any) -> tuple[str, bytes, dict[str, str]]:
+        if "timedtext" in url:
+            xml = (
+                b'<transcript><text start="0.0" dur="3.0">'
+                b"Conteudo tecnico de teste.</text></transcript>"
+            )
+            return url, xml, {"content-type": "text/xml; charset=utf-8"}
+        if "BackFill123" in url:
+            title = "Arquitetura Local-First Explicada"
+            vid = "BackFill123"
+        else:
+            title = "Titulo Original do Video"
+            vid = "KeepCust123"
+        html = _watch_html(
+            {
+                "playabilityStatus": {"status": "OK"},
+                "videoDetails": {"title": title},
+                "captions": {
+                    "playerCaptionsTracklistRenderer": {
+                        "captionTracks": [
+                            {
+                                "baseUrl": f"https://www.youtube.com/api/timedtext?v={vid}&lang=pt",
+                                "languageCode": "pt",
+                                "vssId": ".pt",
+                            }
+                        ]
+                    }
+                },
+            }
+        )
+        return url, html, {"content-type": "text/html; charset=utf-8"}
+
+    monkeypatch.setattr(
+        "packages.providers.youtube_captions.safe_fetch_with_redirects", _mock_safe_fetch
+    )
+    monkeypatch.setattr(
+        "services.worker.main._build_llm_adapter",
+        lambda *_args, **_kwargs: MockLlmAdapter(mode="valid", model_name="mock-yt-title"),
+    )
+
+    # 1. Omitted title -> placeholder "YouTube BackFill123" -> backfilled by worker
+    resp_auto = client.post(
+        "/v1/sources",
+        json={
+            "kind": "youtube",
+            "url": "https://youtu.be/BackFill123",
+            "language": "pt",
+            "permission_confirmed": True,
+        },
+        headers=_HEADERS,
+    )
+    assert resp_auto.status_code == 201
+    assert resp_auto.json()["title"] == "YouTube BackFill123"
+    auto_id = resp_auto.json()["source_id"]
+
+    # 2. User-provided custom title -> preserved by worker
+    resp_custom = client.post(
+        "/v1/sources",
+        json={
+            "kind": "youtube",
+            "url": "https://youtu.be/KeepCust123",
+            "title": "Meu Titulo Personalizado",
+            "language": "pt",
+            "permission_confirmed": True,
+        },
+        headers=_HEADERS,
+    )
+    assert resp_custom.status_code == 201
+    custom_id = resp_custom.json()["source_id"]
+
+    for sid in (auto_id, custom_id):
+        d = client.post(
+            f"/v1/sources/{sid}/distill",
+            json={"lens_ids": ["technical"]},
+            headers=_HEADERS,
+        )
+        assert d.status_code == 202
+
+    engine = WorkerEngine(db=db, stage_handlers=build_stage_handlers(db, data_dir))
+    assert engine.run_once(worker_id="yt-title-1") is not None
+    assert engine.run_once(worker_id="yt-title-2") is not None
+
+    with db.connect() as conn:
+        auto_row = conn.execute("SELECT title FROM sources WHERE id = ?", (auto_id,)).fetchone()
+        custom_row = conn.execute("SELECT title FROM sources WHERE id = ?", (custom_id,)).fetchone()
+        fts_row = conn.execute(
+            "SELECT title FROM search_fts WHERE entity_type = 'source' AND entity_id = ?",
+            (auto_id,),
+        ).fetchone()
+    assert auto_row is not None
+    assert auto_row["title"] == "Arquitetura Local-First Explicada"
+    assert fts_row is not None
+    assert fts_row["title"] == "Arquitetura Local-First Explicada"
+    assert custom_row is not None
+    assert custom_row["title"] == "Meu Titulo Personalizado"

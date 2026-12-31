@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:destilador_client/core/api_client.dart';
 import 'package:destilador_client/core/models.dart';
 import 'package:destilador_client/core/session_store.dart';
@@ -169,7 +171,7 @@ class _FakeApiClient implements DestiladorApiClient {
   Future<SourceItem> createUrlSource({
     required String kind,
     required String url,
-    required String title,
+    String? title,
     String language = 'pt-BR',
     bool permissionConfirmed = true,
     String permissionBasis = 'user_confirmed',
@@ -830,4 +832,243 @@ void main() {
       },
     );
   });
+
+  group('Ciclo de vida SSE e lentes personalizadas (Soluções 3 e 4)', () {
+    testWidgets(
+      'ProcessingScreen pausa SSE em background e reconecta com lastEventId sem polling paralelo',
+      (tester) async {
+        final sseApi = _SseLifecycleFakeApiClient();
+        final store = MemoryClientStateStore(activeJobId: 'job-sse-1');
+
+        await tester.pumpWidget(
+          _wrap(
+            ProcessingScreen(
+              api: sseApi,
+              stateStore: store,
+              jobId: 'job-sse-1',
+              pollInterval: const Duration(milliseconds: 50),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(sseApi.watchCalls, 1);
+        expect(sseApi.lastReceivedEventIds, <String?>[null]);
+        expect(sseApi.getJobCalls, 0);
+
+        sseApi.emitEvent(
+          const JobStatus(
+            jobId: 'job-sse-1',
+            sourceId: 'src-1',
+            state: 'running',
+            stage: 'transcribing',
+            workDone: 1,
+            workTotal: 4,
+            eventId: 'evt-42',
+          ),
+        );
+        await tester.pump();
+        expect(find.text('1 de 4 (25%)'), findsOneWidget);
+
+        // App vai para background -> cancela SSE e não faz polling
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump(const Duration(milliseconds: 150));
+        expect(sseApi.activeSubscriptions, 0);
+        expect(sseApi.getJobCalls, 0);
+
+        // App volta para foreground -> reconecta SSE com lastEventId e sem polling paralelo
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pump(const Duration(milliseconds: 150));
+        expect(sseApi.watchCalls, 2);
+        expect(sseApi.lastReceivedEventIds.last, 'evt-42');
+        expect(sseApi.getJobCalls, 0);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+        await sseApi.close();
+      },
+    );
+
+    testWidgets(
+      'LensesScreen permite editar (trocando ID versionado selecionado) e excluir lente personalizada sem afetar lentes nativas',
+      (tester) async {
+        tester.view.physicalSize = const Size(900, 1200);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final customLens = const LensItem(
+          id: 'lens-custom-v1',
+          key: 'minha_lente',
+          title: 'Minha Lente',
+          description: 'Descrição original',
+          prompt: 'Prompt original de teste',
+          isCustom: true,
+        );
+        final api = _CustomLensLifecycleFakeApiClient(
+          initialLenses: <LensItem>[
+            ..._FakeApiClient._defaultLenses(),
+            customLens,
+          ],
+        );
+        final store = MemoryClientStateStore();
+
+        await tester.pumpWidget(
+          _wrap(
+            LensesScreen(
+              api: api,
+              stateStore: store,
+              sourceId: 'src-1',
+              sourceTitle: 'Episódio Custom Lens',
+              onJobStarted: (_) {},
+            ),
+            size: const Size(900, 1200),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Lentes nativas não exibem botões de editar/excluir
+        expect(
+          find.byKey(const Key('edit_custom_lens_lens-tech')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const Key('delete_custom_lens_lens-tech')),
+          findsNothing,
+        );
+
+        // Lente personalizada exibe botões de editar/excluir
+        expect(
+          find.byKey(const Key('edit_custom_lens_lens-custom-v1')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('delete_custom_lens_lens-custom-v1')),
+          findsOneWidget,
+        );
+
+        // Seleciona a lente personalizada
+        await tester.ensureVisible(
+          find.byKey(const Key('lens_item_lens-custom-v1')),
+        );
+        await tester.tap(find.byKey(const Key('lens_item_lens-custom-v1')));
+        await tester.pumpAndSettle();
+
+        // Edita a lente personalizada (simula version bump v1 -> v2)
+        await tester.tap(
+          find.byKey(const Key('edit_custom_lens_lens-custom-v1')),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const Key('custom_lens_title_field')),
+          'Minha Lente v2',
+        );
+        await tester.tap(find.byKey(const Key('custom_lens_submit_button')));
+        await tester.pumpAndSettle();
+
+        expect(api.updatedLensIds, <String>['lens-custom-v1']);
+        expect(find.text('Minha Lente v2'), findsOneWidget);
+        expect(
+          find.byKey(const Key('lens_item_lens-custom-v2')),
+          findsOneWidget,
+        );
+
+        // Exclui a lente personalizada após confirmação
+        await tester.tap(
+          find.byKey(const Key('delete_custom_lens_lens-custom-v2')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Excluir lente personalizada?'), findsOneWidget);
+        await tester.tap(find.text('Excluir lente'));
+        await tester.pumpAndSettle();
+
+        expect(api.deletedLensIds, <String>['lens-custom-v2']);
+        expect(find.text('Minha Lente v2'), findsNothing);
+      },
+    );
+  });
+}
+
+class _SseLifecycleFakeApiClient extends _FakeApiClient
+    implements DestiladorJobEventsApi {
+  int watchCalls = 0;
+  int activeSubscriptions = 0;
+  final List<String?> lastReceivedEventIds = <String?>[];
+  final List<StreamController<JobStatus>> _controllers =
+      <StreamController<JobStatus>>[];
+
+  void emitEvent(JobStatus status) {
+    if (_controllers.isNotEmpty && !_controllers.last.isClosed) {
+      _controllers.last.add(status);
+    }
+  }
+
+  Future<void> close() async {
+    for (final c in _controllers) {
+      if (!c.isClosed) {
+        await c.close();
+      }
+    }
+  }
+
+  @override
+  Stream<JobStatus> watchJobEvents(
+    String jobId, {
+    bool follow = true,
+    String? lastEventId,
+  }) {
+    watchCalls += 1;
+    lastReceivedEventIds.add(lastEventId);
+    late StreamController<JobStatus> controller;
+    controller = StreamController<JobStatus>.broadcast(
+      onListen: () {
+        activeSubscriptions += 1;
+      },
+      onCancel: () {
+        activeSubscriptions -= 1;
+      },
+    );
+    _controllers.add(controller);
+    return controller.stream;
+  }
+}
+
+class _CustomLensLifecycleFakeApiClient extends _FakeApiClient
+    implements DestiladorCustomLensesApi {
+  _CustomLensLifecycleFakeApiClient({super.initialLenses});
+
+  final List<String> updatedLensIds = <String>[];
+  final List<String> deletedLensIds = <String>[];
+
+  @override
+  Future<LensItem> updateCustomLens(
+    String lensId, {
+    String? title,
+    String? description,
+    String? prompt,
+  }) async {
+    updatedLensIds.add(lensId);
+    final idx = lenses.indexWhere((l) => l.id == lensId);
+    final existing = lenses[idx];
+    final updated = LensItem(
+      id: 'lens-custom-v2',
+      key: existing.key,
+      title: title ?? existing.title,
+      description: description ?? existing.description,
+      prompt: prompt ?? existing.prompt,
+      isCustom: true,
+    );
+    lenses[idx] = updated;
+    return updated;
+  }
+
+  @override
+  Future<void> deleteCustomLens(String lensId) async {
+    deletedLensIds.add(lensId);
+    lenses.removeWhere((l) => l.id == lensId);
+  }
 }

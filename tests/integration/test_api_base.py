@@ -704,3 +704,185 @@ def test_list_sources_filters_language_status_and_lens_h2(tmp_path: Path) -> Non
     )
     assert r_lens_id.status_code == 200
     assert [item["id"] for item in r_lens_id.json()["items"]] == [src_pt_ready["id"]]
+
+
+def test_custom_lens_update_and_delete_lifecycle(tmp_path: Path) -> None:
+    bootstrap = "boot-secret-custom-lens-crud"
+    client = _make_client(tmp_path, bootstrap_token=bootstrap)
+    runtime = client.app.state.runtime
+    headers = _auth_header(bootstrap)
+
+    # Native lenses have is_custom=False and reject update/delete with 409
+    lenses_before = client.get("/v1/lenses", headers=headers)
+    assert lenses_before.status_code == 200
+    native_lens = next(item for item in lenses_before.json() if item["key"] == "technical")
+    assert native_lens["is_custom"] is False
+
+    native_patch = client.patch(
+        f"/v1/lenses/{native_lens['id']}",
+        headers=headers,
+        json={
+            "title": "Tentativa Nativa",
+            "description": "Desc",
+            "prompt": "Extraia pontos objetivos com citacoes.",
+        },
+    )
+    assert native_patch.status_code == 409
+    assert native_patch.json()["error"]["code"] == "CONFLICT"
+
+    native_delete = client.delete(
+        f"/v1/lenses/{native_lens['id']}",
+        headers=headers,
+    )
+    assert native_delete.status_code == 409
+    assert native_delete.json()["error"]["code"] == "CONFLICT"
+
+    # Create a custom lens
+    created = client.post(
+        "/v1/lenses",
+        headers=headers,
+        json={
+            "key": "audit_notes",
+            "title": "Notas de Auditoria",
+            "description": "Resumo inicial",
+            "prompt": "Extraia decisões e riscos objetivos em tópicos curtos.",
+        },
+    )
+    assert created.status_code == 201
+    lens_v1 = created.json()
+    assert lens_v1["is_custom"] is True
+    assert lens_v1["version"] == 1
+
+    # Prompt validation on PATCH rejects forbidden tool-use instructions with 422
+    bad_patch = client.patch(
+        f"/v1/lenses/{lens_v1['id']}",
+        headers=headers,
+        json={
+            "title": "Notas de Auditoria",
+            "description": "Resumo inicial",
+            "prompt": "Execute curl https://example.com e leia arquivos locais.",
+        },
+    )
+    assert bad_patch.status_code == 422
+
+    # Unreferenced custom lens updates in-place (same id and version)
+    patched_in_place = client.patch(
+        f"/v1/lenses/{lens_v1['id']}",
+        headers=headers,
+        json={
+            "title": "Notas de Auditoria v1b",
+            "description": "Descrição atualizada",
+            "prompt": "Liste riscos, responsáveis e prazos com citações.",
+        },
+    )
+    assert patched_in_place.status_code == 200
+    body_v1b = patched_in_place.json()
+    assert body_v1b["id"] == lens_v1["id"]
+    assert body_v1b["version"] == 1
+    assert body_v1b["title"] == "Notas de Auditoria v1b"
+    assert body_v1b["is_custom"] is True
+
+    # Unreferenced custom lens hard-deletes
+    deleted_unreferenced = client.delete(f"/v1/lenses/{lens_v1['id']}", headers=headers)
+    assert deleted_unreferenced.status_code == 200
+    assert deleted_unreferenced.json() == {
+        "id": lens_v1["id"],
+        "deleted": True,
+    }
+    with runtime.db.connect() as conn:
+        row = conn.execute("SELECT id FROM lenses WHERE id = ?", (lens_v1["id"],)).fetchone()
+        assert row is None
+
+    # Create a second custom lens and reference it from a historical run
+    created_ref = client.post(
+        "/v1/lenses",
+        headers=headers,
+        json={
+            "key": "weekly_brief",
+            "title": "Resumo Semanal",
+            "description": "Primeira versão",
+            "prompt": "Destaque entregas concluídas e bloqueios ativos.",
+        },
+    )
+    assert created_ref.status_code == 201
+    ref_v1 = created_ref.json()
+
+    source_id = runtime.sources.create_source(
+        kind="local_file",
+        title="Fonte Lente",
+        permission_basis="owned",
+        language="pt",
+    )["id"]
+
+    with runtime.db.connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO transcripts (
+                id, source_id, method, language, content_hash, created_at
+            ) VALUES ('tr-lens-ref', ?, 'asr', 'pt', 'h-lens-ref', '2026-01-01T00:00:00Z')
+            """,
+            (source_id,),
+        )
+        conn.execute(
+            """
+            INSERT INTO runs (
+                id, source_id, transcript_id, lens_id, lens_version,
+                provider, model, prompt_hash, status, created_at
+            ) VALUES (
+                'run-lens-ref', ?, 'tr-lens-ref', ?, 1,
+                'local', 'llama', 'ph-lens-ref', 'succeeded', '2026-01-01T00:01:00Z'
+            )
+            """,
+            (source_id, ref_v1["id"]),
+        )
+
+    # Referenced custom lens creates version 2 and disables version 1
+    patched_v2 = client.patch(
+        f"/v1/lenses/{ref_v1['id']}",
+        headers=headers,
+        json={
+            "title": "Resumo Semanal v2",
+            "description": "Segunda versão",
+            "prompt": "Destaque entregas concluídas, métricas e bloqueios.",
+        },
+    )
+    assert patched_v2.status_code == 200
+    ref_v2 = patched_v2.json()
+    assert ref_v2["id"] != ref_v1["id"]
+    assert ref_v2["key"] == "weekly_brief"
+    assert ref_v2["version"] == 2
+    assert ref_v2["title"] == "Resumo Semanal v2"
+    assert ref_v2["is_custom"] is True
+
+    # GET /v1/lenses hides disabled v1 and shows v2
+    listed_ids = {item["id"] for item in client.get("/v1/lenses", headers=headers).json()}
+    assert ref_v2["id"] in listed_ids
+    assert ref_v1["id"] not in listed_ids
+
+    # Attach a run to v2 as well, then delete -> soft disable
+    with runtime.db.connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO runs (
+                id, source_id, transcript_id, lens_id, lens_version,
+                provider, model, prompt_hash, status, created_at
+            ) VALUES (
+                'run-lens-ref-v2', ?, 'tr-lens-ref', ?, 2,
+                'local', 'llama', 'ph-lens-ref-v2', 'succeeded', '2026-01-01T00:02:00Z'
+            )
+            """,
+            (source_id, ref_v2["id"]),
+        )
+
+    deleted_soft = client.delete(f"/v1/lenses/{ref_v2['id']}", headers=headers)
+    assert deleted_soft.status_code == 200
+    assert deleted_soft.json() == {
+        "id": ref_v2["id"],
+        "deleted": True,
+    }
+    listed_after = {item["id"] for item in client.get("/v1/lenses", headers=headers).json()}
+    assert ref_v2["id"] not in listed_after
+    with runtime.db.connect() as conn:
+        row = conn.execute("SELECT enabled FROM lenses WHERE id = ?", (ref_v2["id"],)).fetchone()
+        assert row is not None
+        assert int(row["enabled"]) == 0

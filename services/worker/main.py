@@ -199,7 +199,7 @@ def _build_ingesting_handler(db: Database, data_dir: Path) -> StageHandler:
         with db.connect() as conn:
             source_row = conn.execute(
                 """
-                SELECT id, kind, canonical_url, language, permission_basis
+                SELECT id, kind, canonical_url, title, language, permission_basis
                 FROM sources
                 WHERE id = ? AND deleted_at IS NULL
                 """,
@@ -297,6 +297,7 @@ def _build_ingesting_handler(db: Database, data_dir: Path) -> StageHandler:
                 )
             from packages.providers.youtube_captions import (
                 fetch_youtube_captions,
+                is_youtube_host,
                 youtube_transcript_to_snapshot_bytes,
             )
 
@@ -315,6 +316,13 @@ def _build_ingesting_handler(db: Database, data_dir: Path) -> StageHandler:
             snapshot_bytes = youtube_transcript_to_snapshot_bytes(extracted)
             sha256, safe_rel_path, byte_size = blob_store.put_bytes(snapshot_bytes, ext=".txt")
             created_at = utc_now_iso()
+            existing_title = str(source_row["title"] or "").strip()
+            extracted_title = (extracted.title or "").strip()[:500]
+            should_backfill_title = bool(extracted_title) and (
+                not existing_title
+                or is_youtube_host(existing_title)
+                or existing_title == f"YouTube {extracted.video_id}"
+            )
             with db.connect() as conn:
                 conn.execute(
                     """
@@ -332,6 +340,22 @@ def _build_ingesting_handler(db: Database, data_dir: Path) -> StageHandler:
                         created_at,
                     ),
                 )
+                if should_backfill_title:
+                    conn.execute(
+                        "UPDATE sources SET title = ? WHERE id = ?",
+                        (extracted_title, ctx.source_id),
+                    )
+                    conn.execute(
+                        "DELETE FROM search_fts WHERE entity_type = 'source' AND entity_id = ?",
+                        (ctx.source_id,),
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO search_fts (entity_type, entity_id, source_id, title, body)
+                        VALUES ('source', ?, ?, ?, '')
+                        """,
+                        (ctx.source_id, ctx.source_id, extracted_title),
+                    )
             persist_subtitle_transcript(
                 db=db,
                 source_id=ctx.source_id,

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import sqlite3
 from collections.abc import AsyncIterator
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Body, Depends, Header, Query
+from fastapi import APIRouter, Body, Depends, Header, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -131,7 +133,184 @@ def _format_sse(event_id: str, event_name: str, payload: dict[str, Any]) -> str:
     return f"id: {event_id}\nevent: {event_name}\ndata: {data}\n\n"
 
 
-def create_jobs_router(db: Database, auth_dep: Any) -> APIRouter:
+def _job_signature(job: dict[str, Any]) -> tuple[Any, ...]:
+    return (
+        job["state"],
+        job["stage"],
+        job["work_done"],
+        job["updated_at"],
+    )
+
+
+class JobEventHub:
+    """Hub compartilhado em processo para multiplexar eventos SSE de jobs via SQLite WAL."""
+
+    def __init__(
+        self,
+        db: Database,
+        repo: JobRepository,
+        *,
+        poll_interval_s: float = 0.25,
+        keepalive_interval_s: float = 15.0,
+    ) -> None:
+        self.db = db
+        self.repo = repo
+        self.poll_interval_s = max(0.01, float(poll_interval_s))
+        self.keepalive_interval_s = max(0.05, float(keepalive_interval_s))
+        self._subscribers: dict[str, set[asyncio.Queue[dict[str, Any] | None]]] = {}
+        self._last_signatures: dict[str, tuple[Any, ...]] = {}
+        self._dirty_job_ids: set[str] = set()
+        self._watcher_task: asyncio.Task[None] | None = None
+        self._ro_conn: sqlite3.Connection | None = None
+        self._last_data_version: int | None = None
+        self.connection_open_count: int = 0
+
+    @property
+    def active_watcher_running(self) -> bool:
+        return self._watcher_task is not None and not self._watcher_task.done()
+
+    @property
+    def watched_job_count(self) -> int:
+        return len(self._subscribers)
+
+    def subscriber_count(self, job_id: str) -> int:
+        return len(self._subscribers.get(job_id, ()))
+
+    def _open_readonly_conn(self) -> sqlite3.Connection:
+        uri = f"{self.db.db_path.resolve().as_uri()}?mode=ro"
+        conn = sqlite3.connect(uri, uri=True, timeout=5.0, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=5000")
+        self.connection_open_count += 1
+        return conn
+
+    def _close_readonly_conn(self) -> None:
+        conn = self._ro_conn
+        self._ro_conn = None
+        self._last_data_version = None
+        if conn is not None:
+            with contextlib.suppress(sqlite3.Error):
+                conn.close()
+
+    def _poll_once_sync(
+        self,
+        watched_ids: list[str],
+        force_ids: set[str],
+    ) -> dict[str, dict[str, Any] | None] | None:
+        if not watched_ids:
+            return None
+        if self._ro_conn is None:
+            self._ro_conn = self._open_readonly_conn()
+
+        row = self._ro_conn.execute("PRAGMA data_version").fetchone()
+        data_version = int(row[0]) if row is not None else 0
+        version_changed = self._last_data_version is None or data_version != self._last_data_version
+        if not version_changed and not force_ids:
+            return None
+
+        ids_to_query = (
+            watched_ids if version_changed else [j for j in watched_ids if j in force_ids]
+        )
+        self._last_data_version = data_version
+        if not ids_to_query:
+            return None
+
+        found = self.repo.get_jobs_status_batch(self._ro_conn, ids_to_query)
+        return {jid: found.get(jid) for jid in ids_to_query}
+
+    @staticmethod
+    def _enqueue_latest(
+        queue: asyncio.Queue[dict[str, Any] | None],
+        item: dict[str, Any] | None,
+    ) -> None:
+        if queue.full():
+            with contextlib.suppress(asyncio.QueueEmpty):
+                queue.get_nowait()
+        with contextlib.suppress(asyncio.QueueFull):
+            queue.put_nowait(item)
+
+    async def _watch_loop(self) -> None:
+        try:
+            while self._subscribers:
+                watched_ids = list(self._subscribers.keys())
+                force_ids = set(self._dirty_job_ids)
+                self._dirty_job_ids.clear()
+
+                updates = await asyncio.to_thread(self._poll_once_sync, watched_ids, force_ids)
+                if updates:
+                    for jid, job_dict in updates.items():
+                        subscribers = list(self._subscribers.get(jid, ()))
+                        if not subscribers:
+                            continue
+                        if job_dict is None:
+                            self._last_signatures.pop(jid, None)
+                            for q in subscribers:
+                                self._enqueue_latest(q, None)
+                            continue
+                        sig = _job_signature(job_dict)
+                        prev_sig = self._last_signatures.get(jid)
+                        if prev_sig != sig or jid in force_ids:
+                            self._last_signatures[jid] = sig
+                            for q in subscribers:
+                                self._enqueue_latest(q, job_dict)
+
+                if not self._subscribers:
+                    break
+                await asyncio.sleep(self.poll_interval_s)
+        except asyncio.CancelledError:
+            raise
+        finally:
+            await asyncio.to_thread(self._close_readonly_conn)
+            self._watcher_task = None
+
+    def subscribe(self, job_id: str) -> asyncio.Queue[dict[str, Any] | None]:
+        queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=16)
+        self._subscribers.setdefault(job_id, set()).add(queue)
+        self._dirty_job_ids.add(job_id)
+        if self._watcher_task is None or self._watcher_task.done():
+            self._watcher_task = asyncio.create_task(self._watch_loop())
+        return queue
+
+    def unsubscribe(
+        self,
+        job_id: str,
+        queue: asyncio.Queue[dict[str, Any] | None],
+    ) -> None:
+        subs = self._subscribers.get(job_id)
+        if subs is not None:
+            subs.discard(queue)
+            if not subs:
+                self._subscribers.pop(job_id, None)
+                self._last_signatures.pop(job_id, None)
+                self._dirty_job_ids.discard(job_id)
+
+        if (
+            not self._subscribers
+            and self._watcher_task is not None
+            and not self._watcher_task.done()
+        ):
+            self._watcher_task.cancel()
+
+    async def close(self) -> None:
+        self._subscribers.clear()
+        self._last_signatures.clear()
+        self._dirty_job_ids.clear()
+        task = self._watcher_task
+        if task is not None and not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        await asyncio.to_thread(self._close_readonly_conn)
+
+
+def create_jobs_router(
+    db: Database,
+    auth_dep: Any,
+    *,
+    sse_poll_interval_s: float = 0.25,
+    sse_keepalive_interval_s: float = 15.0,
+    event_hub: JobEventHub | None = None,
+) -> APIRouter:
     """Cria router autenticado para submissão, acompanhamento, SSE, cancel e retry de jobs."""
     router = APIRouter(
         prefix=f"/{API_VERSION}",
@@ -139,6 +318,12 @@ def create_jobs_router(db: Database, auth_dep: Any) -> APIRouter:
         dependencies=[Depends(auth_dep)],
     )
     repo = JobRepository(db)
+    hub = event_hub or JobEventHub(
+        db,
+        repo,
+        poll_interval_s=sse_poll_interval_s,
+        keepalive_interval_s=sse_keepalive_interval_s,
+    )
 
     @router.get("/jobs")
     def list_jobs_endpoint(
@@ -259,6 +444,7 @@ def create_jobs_router(db: Database, auth_dep: Any) -> APIRouter:
 
     @router.get("/jobs/{job_id}/events")
     async def job_events(
+        request: Request,
         job_id: str,
         last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
         follow: Annotated[bool, Query()] = False,
@@ -278,34 +464,38 @@ def create_jobs_router(db: Database, auth_dep: Any) -> APIRouter:
 
             current = initial
             yield _format_sse(str(seq), "job_status", _public_job(current))
-            last_signature = (
-                current["state"],
-                current["stage"],
-                current["work_done"],
-                current["updated_at"],
-            )
+            last_signature = _job_signature(current)
 
             if not follow or current["state"] in TERMINAL_STATES:
                 return
 
-            for _ in range(60):
-                await asyncio.sleep(0.25)
-                next_job = await asyncio.to_thread(repo.get_job_status, job_id)
-                if next_job is None:
-                    return
-                current = next_job
-                sig = (
-                    current["state"],
-                    current["stage"],
-                    current["work_done"],
-                    current["updated_at"],
-                )
-                if sig != last_signature:
-                    seq += 1
-                    last_signature = sig
-                    yield _format_sse(str(seq), "job_status", _public_job(current))
-                if current["state"] in TERMINAL_STATES:
-                    return
+            queue = hub.subscribe(job_id)
+            try:
+                while True:
+                    if await request.is_disconnected():
+                        return
+                    try:
+                        next_job = await asyncio.wait_for(
+                            queue.get(),
+                            timeout=hub.keepalive_interval_s,
+                        )
+                    except TimeoutError:
+                        if await request.is_disconnected():
+                            return
+                        yield ": keepalive\n\n"
+                        continue
+
+                    if next_job is None:
+                        return
+                    sig = _job_signature(next_job)
+                    if sig != last_signature:
+                        seq += 1
+                        last_signature = sig
+                        yield _format_sse(str(seq), "job_status", _public_job(next_job))
+                    if next_job["state"] in TERMINAL_STATES:
+                        return
+            finally:
+                hub.unsubscribe(job_id, queue)
 
         return StreamingResponse(
             event_stream(),
