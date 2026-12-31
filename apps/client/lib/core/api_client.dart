@@ -865,11 +865,11 @@ class HttpDestiladorApiClient
     )) {
       final decoded = _transport.tryDecode(event.data);
       if (decoded is Map<String, dynamic>) {
-        yield JobStatus.fromJson(decoded);
+        yield JobStatus.fromJson(decoded, eventId: event.id);
       } else {
         final parsed = jsonDecode(event.data);
         if (parsed is Map<String, dynamic>) {
-          yield JobStatus.fromJson(parsed);
+          yield JobStatus.fromJson(parsed, eventId: event.id);
         }
       }
     }
