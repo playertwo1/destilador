@@ -248,7 +248,7 @@ class _FakeGroupedApiClient
       'tok';
 }
 
-class _FakeScopedReadingApi implements DestiladorReadingApi {
+class _FakeScopedReadingApi extends DestiladorReadingApi {
   String? lastSearchCollectionId;
   List<String>? lastSearchTagIds;
   String? lastQaCollectionId;

@@ -159,7 +159,7 @@ class _CreatedNoteCall {
   final String? insightId;
 }
 
-class _FakeReadingApi implements DestiladorReadingApi {
+class _FakeReadingApi extends DestiladorReadingApi {
   _FakeReadingApi({
     this.searchResponse,
     this.qaResponses = const <QaResponse>[],

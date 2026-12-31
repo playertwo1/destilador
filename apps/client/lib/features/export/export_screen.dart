@@ -64,6 +64,8 @@ class _ExportScreenState extends State<ExportScreen> {
     'export_id',
   ];
 
+  static const Duration _previewDebounceDuration = Duration(milliseconds: 250);
+
   final TextEditingController _destinationController = TextEditingController();
 
   String _format = 'md';
@@ -76,6 +78,10 @@ class _ExportScreenState extends State<ExportScreen> {
   bool _includeHighlights = true;
   bool _includeNotes = true;
   bool _busy = false;
+  bool _previewInFlight = false;
+  bool _saving = false;
+  int _requestGeneration = 0;
+  Timer? _previewDebounceTimer;
   String? _error;
   String? _saveStatus;
   String? _lastAutoSuggestedFilename;
@@ -163,6 +169,7 @@ class _ExportScreenState extends State<ExportScreen> {
 
   @override
   void dispose() {
+    _cancelPendingPreviewDebounce();
     _destinationController.dispose();
     super.dispose();
   }
@@ -207,12 +214,30 @@ class _ExportScreenState extends State<ExportScreen> {
     }
   }
 
+  void _cancelPendingPreviewDebounce() {
+    _previewDebounceTimer?.cancel();
+    _previewDebounceTimer = null;
+  }
+
   void _invalidatePreview() {
+    _cancelPendingPreviewDebounce();
+    _requestGeneration += 1;
     _result = null;
     _downloadedBytes = null;
     _previewText = null;
     _saveStatus = null;
     _error = null;
+    _busy = false;
+    _previewInFlight = false;
+  }
+
+  void _scheduleDebouncedPreview() {
+    _cancelPendingPreviewDebounce();
+    _previewDebounceTimer = Timer(_previewDebounceDuration, () {
+      _previewDebounceTimer = null;
+      if (!mounted) return;
+      unawaited(_generatePreview());
+    });
   }
 
   void _applySuggestedFilename(ExportResult result) {
@@ -246,64 +271,77 @@ class _ExportScreenState extends State<ExportScreen> {
   }
 
   Future<void> _generatePreview() async {
+    _cancelPendingPreviewDebounce();
+    final generation = ++_requestGeneration;
     setState(() {
       _busy = true;
+      _previewInFlight = true;
       _error = null;
       _saveStatus = null;
     });
     try {
       final result = await _requestExport();
-      final bytes = await widget.readingApi.downloadExportBytes(
-        result.exportId,
-      );
-      final preview = _decodePreviewIfText(result, bytes);
-      if (!mounted) return;
+      if (!mounted || generation != _requestGeneration) return;
+      final isZip = result.format.toLowerCase() == 'zip';
+      final List<int>? bytes = isZip
+          ? null
+          : await widget.readingApi.downloadExportBytes(result.exportId);
+      if (!mounted || generation != _requestGeneration) return;
+      final preview = bytes != null
+          ? _decodePreviewIfText(result, bytes)
+          : null;
       setState(() {
         _result = result;
         _downloadedBytes = bytes;
         _previewText = preview;
         _applySuggestedFilename(result);
         _busy = false;
+        _previewInFlight = false;
       });
     } on ApiException catch (e) {
-      if (!mounted) return;
+      if (!mounted || generation != _requestGeneration) return;
       setState(() {
         _error = e.message;
         _busy = false;
+        _previewInFlight = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || generation != _requestGeneration) return;
       setState(() {
         _error = 'Falha ao gerar exportação: $e';
         _busy = false;
+        _previewInFlight = false;
       });
     }
   }
 
   void _onMarkdownOptionChanged(VoidCallback updateState) {
-    final hadPreview = _result != null;
+    final hadPreview =
+        _result != null || _previewDebounceTimer != null || _previewInFlight;
     setState(() {
       updateState();
       _invalidatePreview();
     });
     unawaited(_persistExportPreferences());
     if (hadPreview) {
-      unawaited(_generatePreview());
+      _scheduleDebouncedPreview();
     }
   }
 
   void _onExportOptionChanged(VoidCallback updateState) {
-    final hadPreview = _result != null;
+    final hadPreview =
+        _result != null || _previewDebounceTimer != null || _previewInFlight;
     setState(() {
       updateState();
       _invalidatePreview();
     });
     if (hadPreview) {
-      unawaited(_generatePreview());
+      _scheduleDebouncedPreview();
     }
   }
 
   Future<void> _copyMarkdownToClipboard() async {
+    _cancelPendingPreviewDebounce();
     if (_previewText == null) {
       await _generatePreview();
     }
@@ -350,34 +388,69 @@ class _ExportScreenState extends State<ExportScreen> {
     return 'destilador_lote.$_format';
   }
 
+  Future<void> _downloadExportToFileOrThrow(
+    String exportId,
+    File destination,
+  ) async {
+    final downloaded = await widget.readingApi.downloadExportToFile(
+      exportId,
+      destination,
+    );
+    if (downloaded == null) {
+      throw const ApiException(
+        404,
+        'EXPORT_NOT_FOUND',
+        'Arquivo de exportação não encontrado no motor local.',
+      );
+    }
+  }
+
   Future<void> _saveOrShareWithNativePicker() async {
+    _cancelPendingPreviewDebounce();
+    final generation = ++_requestGeneration;
     setState(() {
       _busy = true;
+      _saving = true;
+      _previewInFlight = false;
       _error = null;
       _saveStatus = null;
     });
     try {
-      if (_result == null || _downloadedBytes == null) {
-        final result = await _requestExport();
-        final bytes = await widget.readingApi.downloadExportBytes(
-          result.exportId,
-        );
+      var result = _result;
+      if (result == null) {
+        result = await _requestExport();
+        if (!mounted || generation != _requestGeneration) return;
         _result = result;
-        _downloadedBytes = bytes;
-        _previewText = _decodePreviewIfText(result, bytes);
         _applySuggestedFilename(result);
       }
-      final suggested = _result?.suggestedFilename?.trim().isNotEmpty == true
-          ? _result!.suggestedFilename!.trim()
+      final exportResult = result;
+      final suggested =
+          exportResult.suggestedFilename?.trim().isNotEmpty == true
+          ? exportResult.suggestedFilename!.trim()
           : _fallbackSuggestedFilename();
-      final savedPath = await _fileService.saveOrShareExport(
-        suggestedFilename: suggested,
-        bytes: _downloadedBytes!,
-        mimeType: _mimeTypeForFormat(_format),
-      );
-      if (!mounted) return;
+      final mimeType = _mimeTypeForFormat(exportResult.format);
+      final cachedBytes = _downloadedBytes;
+      final String? savedPath;
+      if (cachedBytes != null) {
+        savedPath = await _fileService.saveOrShareExport(
+          suggestedFilename: suggested,
+          bytes: cachedBytes,
+          mimeType: mimeType,
+        );
+      } else {
+        savedPath = await _fileService.saveOrShareExportStream(
+          suggestedFilename: suggested,
+          mimeType: mimeType,
+          writeToFile: (destination) =>
+              _downloadExportToFileOrThrow(exportResult.exportId, destination),
+          loadBytesFallback: () =>
+              widget.readingApi.downloadExportBytes(exportResult.exportId),
+        );
+      }
+      if (!mounted || generation != _requestGeneration) return;
       setState(() {
         _busy = false;
+        _saving = false;
         if (savedPath != null && savedPath.isNotEmpty) {
           _saveStatus = (Platform.isAndroid || Platform.isIOS)
               ? 'Exportação pronta para compartilhar ($suggested).'
@@ -385,21 +458,24 @@ class _ExportScreenState extends State<ExportScreen> {
         }
       });
     } on ApiException catch (e) {
-      if (!mounted) return;
+      if (!mounted || generation != _requestGeneration) return;
       setState(() {
         _error = e.message;
         _busy = false;
+        _saving = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || generation != _requestGeneration) return;
       setState(() {
         _error = 'Não foi possível salvar ou compartilhar a exportação: $e';
         _busy = false;
+        _saving = false;
       });
     }
   }
 
   Future<void> _saveToLocalPath() async {
+    _cancelPendingPreviewDebounce();
     final targetRaw = _destinationController.text.trim();
     if (targetRaw.isEmpty) {
       setState(() {
@@ -409,7 +485,8 @@ class _ExportScreenState extends State<ExportScreen> {
     }
 
     final targetFile = File(targetRaw);
-    if (targetFile.existsSync()) {
+    if (await targetFile.exists()) {
+      if (!mounted) return;
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (dialogContext) => AlertDialog(
@@ -432,48 +509,68 @@ class _ExportScreenState extends State<ExportScreen> {
       if (confirmed != true || !mounted) return;
     }
 
+    final generation = ++_requestGeneration;
     setState(() {
       _busy = true;
+      _saving = true;
+      _previewInFlight = false;
       _error = null;
       _saveStatus = null;
     });
 
     try {
-      if (_result == null || _downloadedBytes == null) {
-        final result = await _requestExport();
-        final bytes = await widget.readingApi.downloadExportBytes(
-          result.exportId,
-        );
+      var result = _result;
+      if (result == null) {
+        result = await _requestExport();
+        if (!mounted || generation != _requestGeneration) return;
         _result = result;
-        _downloadedBytes = bytes;
-        _previewText = _decodePreviewIfText(result, bytes);
       }
 
       final parent = targetFile.parent;
-      if (!parent.existsSync()) {
-        parent.createSync(recursive: true);
+      if (!await parent.exists()) {
+        await parent.create(recursive: true);
       }
       final tmpFile = File('${targetFile.path}.tmp');
-      tmpFile.writeAsBytesSync(_downloadedBytes!, flush: true);
-      tmpFile.renameSync(targetFile.path);
+      final int writtenBytes;
+      try {
+        final cachedBytes = _downloadedBytes;
+        if (cachedBytes != null) {
+          await tmpFile.writeAsBytes(cachedBytes, flush: true);
+          writtenBytes = cachedBytes.length;
+        } else {
+          await _downloadExportToFileOrThrow(result.exportId, tmpFile);
+          writtenBytes = await tmpFile.length();
+        }
+        await tmpFile.rename(targetFile.path);
+      } catch (_) {
+        try {
+          if (await tmpFile.exists()) {
+            await tmpFile.delete();
+          }
+        } catch (_) {}
+        rethrow;
+      }
 
-      if (!mounted) return;
+      if (!mounted || generation != _requestGeneration) return;
       setState(() {
         _saveStatus =
-            'Exportação salva em destino local (${_downloadedBytes!.length} bytes).';
+            'Exportação salva em destino local ($writtenBytes bytes).';
         _busy = false;
+        _saving = false;
       });
     } on ApiException catch (e) {
-      if (!mounted) return;
+      if (!mounted || generation != _requestGeneration) return;
       setState(() {
         _error = e.message;
         _busy = false;
+        _saving = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || generation != _requestGeneration) return;
       setState(() {
         _error = 'Não foi possível salvar o arquivo local: $e';
         _busy = false;
+        _saving = false;
       });
     }
   }
@@ -562,7 +659,7 @@ class _ExportScreenState extends State<ExportScreen> {
                               child: ChoiceChip(
                                 label: Text(fmt.toUpperCase()),
                                 selected: _format == fmt,
-                                onSelected: _busy
+                                onSelected: _saving
                                     ? null
                                     : (_) => setState(() {
                                         _format = fmt;
@@ -601,7 +698,7 @@ class _ExportScreenState extends State<ExportScreen> {
                                 child: ChoiceChip(
                                   label: Text(preset.$2),
                                   selected: _markdownPreset == preset.$1,
-                                  onSelected: _busy
+                                  onSelected: _saving
                                       ? null
                                       : (_) => _onMarkdownOptionChanged(() {
                                           _markdownPreset = preset.$1;
@@ -619,7 +716,7 @@ class _ExportScreenState extends State<ExportScreen> {
                         contentPadding: EdgeInsets.zero,
                         controlAffinity: ListTileControlAffinity.leading,
                         value: _includeFrontmatter,
-                        onChanged: _busy
+                        onChanged: _saving
                             ? null
                             : (val) => _onMarkdownOptionChanged(() {
                                 _includeFrontmatter = val ?? false;
@@ -652,7 +749,7 @@ class _ExportScreenState extends State<ExportScreen> {
                                     formatExportFilenamePatternLabel(pattern),
                                   ),
                                   selected: _filenamePattern == pattern,
-                                  onSelected: _busy
+                                  onSelected: _saving
                                       ? null
                                       : (_) => _onMarkdownOptionChanged(() {
                                           _filenamePattern = pattern;
@@ -677,7 +774,7 @@ class _ExportScreenState extends State<ExportScreen> {
                       contentPadding: EdgeInsets.zero,
                       controlAffinity: ListTileControlAffinity.leading,
                       value: _includeTranscript,
-                      onChanged: _busy
+                      onChanged: _saving
                           ? null
                           : (val) => setState(() {
                               _includeTranscript = val ?? false;
@@ -696,7 +793,7 @@ class _ExportScreenState extends State<ExportScreen> {
                           contentPadding: EdgeInsets.zero,
                           controlAffinity: ListTileControlAffinity.leading,
                           value: _includeTimestamps,
-                          onChanged: _busy
+                          onChanged: _saving
                               ? null
                               : (val) => setState(() {
                                   _includeTimestamps = val ?? true;
@@ -714,7 +811,7 @@ class _ExportScreenState extends State<ExportScreen> {
                           contentPadding: EdgeInsets.zero,
                           controlAffinity: ListTileControlAffinity.leading,
                           value: _includeHighlights,
-                          onChanged: _busy
+                          onChanged: _saving
                               ? null
                               : (val) => _onExportOptionChanged(() {
                                   _includeHighlights = val ?? true;
@@ -728,7 +825,7 @@ class _ExportScreenState extends State<ExportScreen> {
                           contentPadding: EdgeInsets.zero,
                           controlAffinity: ListTileControlAffinity.leading,
                           value: _includeNotes,
-                          onChanged: _busy
+                          onChanged: _saving
                               ? null
                               : (val) => _onExportOptionChanged(() {
                                   _includeNotes = val ?? true;
