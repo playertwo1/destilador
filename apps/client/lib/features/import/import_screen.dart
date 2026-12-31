@@ -6,6 +6,42 @@ import '../../core/platform_file_service.dart';
 import '../../core/theme.dart';
 import '../../core/ui_labels.dart';
 
+String _sanitizeImportFeedbackText(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed == 'confirm_permission' ||
+      trimmed.toLowerCase().contains('confirm_permission')) {
+    return 'Confirme que você tem direito de processar esta fonte.';
+  }
+  if (trimmed == 'upload_file') {
+    return 'Envie um arquivo de áudio ou vídeo local autorizado.';
+  }
+  if (trimmed == 'upload_subtitle') {
+    return 'Ou importe a legenda em formato SRT ou VTT.';
+  }
+  var sanitized = trimmed
+      .replaceAll(RegExp(r'\s*\(\s*upload_file\s*\)', caseSensitive: false), '')
+      .replaceAll(
+        RegExp(r'\s*\(\s*upload_subtitle\s*\)', caseSensitive: false),
+        '',
+      )
+      .replaceAll(
+        RegExp(r'\bupload_file\s*/\s*upload_subtitle\b', caseSensitive: false),
+        'arquivo local ou legenda SRT/VTT',
+      )
+      .replaceAll(
+        RegExp(r'\bupload_file\b', caseSensitive: false),
+        'arquivo local',
+      )
+      .replaceAll(
+        RegExp(r'\bupload_subtitle\b', caseSensitive: false),
+        'legenda SRT/VTT',
+      )
+      .replaceAll(RegExp(r'\s{2,}'), ' ')
+      .replaceAll(' .', '.')
+      .trim();
+  return sanitized;
+}
+
 enum ImportInputMode { file, url }
 
 /// Tela 02 — Importar (`design.md` e §6).
@@ -286,18 +322,7 @@ class _ImportScreenState extends State<ImportScreen> {
   }
 
   String _translatePermissionText(String raw) {
-    final trimmed = raw.trim();
-    if (trimmed == 'confirm_permission' ||
-        trimmed.toLowerCase().contains('confirm_permission')) {
-      return 'Confirme que você tem direito de processar esta fonte.';
-    }
-    if (trimmed == 'upload_file') {
-      return 'Envie um arquivo de áudio ou vídeo local autorizado.';
-    }
-    if (trimmed == 'upload_subtitle') {
-      return 'Ou importe a legenda em formato SRT ou VTT.';
-    }
-    return trimmed;
+    return _sanitizeImportFeedbackText(raw);
   }
 
   void _setPermissionConfirmed(bool confirmed) {
@@ -524,16 +549,20 @@ class _ImportScreenState extends State<ImportScreen> {
         setState(() => _isSubmitting = false);
         widget.onImported(result.sourceId, title);
       } else {
+        final typedTitle = _titleController.text.trim();
         final source = await widget.apiClient.createUrlSource(
           kind: _inferKind(),
           url: entries.first,
-          title: title,
+          title: typedTitle.isEmpty ? null : typedTitle,
           language: _language,
           permissionConfirmed: _permissionConfirmed,
         );
         if (!mounted) return;
         setState(() => _isSubmitting = false);
-        widget.onImported(source.id, title);
+        final resolvedTitle = source.title.trim().isNotEmpty
+            ? source.title.trim()
+            : title;
+        widget.onImported(source.id, resolvedTitle);
       }
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -747,7 +776,7 @@ class _ImportScreenState extends State<ImportScreen> {
                 ),
               ] else ...[
                 Text(
-                  'Link de artigo da web, áudio, vídeo ou feed RSS',
+                  'Link de artigo da web, YouTube (com legendas públicas), áudio, vídeo ou feed RSS',
                   style: textTheme.labelLarge,
                 ),
                 const SizedBox(height: DestiladorTokens.space2),
@@ -765,6 +794,14 @@ class _ImportScreenState extends State<ImportScreen> {
                   }),
                   decoration: const InputDecoration(
                     hintText: 'https://exemplo.com/artigo, https://www.youtube.com/watch?v=... ou .../feed.xml',
+                  ),
+                ),
+                const SizedBox(height: DestiladorTokens.space2),
+                Text(
+                  'YouTube: importa legendas públicas disponíveis (sem download de mídia). Sem legendas, envie o arquivo local ou a legenda SRT/VTT.',
+                  key: const Key('import_youtube_caption_guidance'),
+                  style: textTheme.bodySmall?.copyWith(
+                    color: palette.textSecondary,
                   ),
                 ),
                 if (_hasRssEntry) ...[
@@ -826,7 +863,7 @@ class _ImportScreenState extends State<ImportScreen> {
                     controller: _titleController,
                     decoration: const InputDecoration(
                       labelText: 'Título (opcional)',
-                      hintText: 'Se vazio, usa o nome do arquivo ou domínio',
+                      hintText: 'Se vazio, usa o nome do arquivo, domínio ou título do vídeo',
                     ),
                   );
                   if (constraints.maxWidth >= 520) {
@@ -1069,7 +1106,7 @@ class _PreflightCard extends StatelessWidget {
           for (final warning in result.warnings) ...[
             const SizedBox(height: DestiladorTokens.space1),
             Text(
-              '• ${warning.toLowerCase().contains('confirm_permission') ? 'Confirme que você tem direito de processar esta fonte.' : warning}',
+              '• ${_sanitizeImportFeedbackText(warning)}',
               style: textTheme.bodySmall?.copyWith(color: palette.warning),
             ),
           ],
@@ -1189,7 +1226,7 @@ class _BatchPreflightCard extends StatelessWidget {
                           ),
                         for (final warning in item.warnings)
                           Text(
-                            '• $warning',
+                            '• ${_sanitizeImportFeedbackText(warning)}',
                             style: textTheme.bodySmall?.copyWith(
                               color: palette.warning,
                             ),

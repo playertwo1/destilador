@@ -64,11 +64,12 @@ String? validateCustomLensKey(String raw) {
   return null;
 }
 
-/// Diálogo para criação de lente personalizada com validação e prévia do prompt.
+/// Diálogo para criação ou edição de lente personalizada com validação e prévia do prompt.
 class CustomLensDialog extends StatefulWidget {
-  const CustomLensDialog({super.key, required this.api});
+  const CustomLensDialog({super.key, required this.api, this.existingLens});
 
   final DestiladorApiClient api;
+  final LensItem? existingLens;
 
   @override
   State<CustomLensDialog> createState() => _CustomLensDialogState();
@@ -85,9 +86,19 @@ class _CustomLensDialogState extends State<CustomLensDialog> {
   bool _keyManuallyEdited = false;
   String? _submitError;
 
+  bool get _isEditing => widget.existingLens != null;
+
   @override
   void initState() {
     super.initState();
+    final existing = widget.existingLens;
+    if (existing != null) {
+      _titleController.text = existing.title;
+      _keyController.text = existing.key;
+      _descriptionController.text = existing.description;
+      _promptController.text = existing.prompt;
+      _keyManuallyEdited = true;
+    }
     _titleController.addListener(_onTitleChanged);
     _keyController.addListener(_onFieldChanged);
     _descriptionController.addListener(_onFieldChanged);
@@ -139,14 +150,33 @@ class _CustomLensDialogState extends State<CustomLensDialog> {
 
     setState(() => _submitting = true);
     try {
-      final created = await widget.api.createCustomLens(
-        key: _keyController.text.trim(),
-        title: _titleController.text.trim(),
-        description: _descriptionController.text.trim(),
-        prompt: _promptController.text.trim(),
-      );
+      final LensItem result;
+      if (_isEditing) {
+        final api = widget.api;
+        if (api is! DestiladorCustomLensesApi) {
+          setState(() {
+            _submitError = 'Edição de lentes personalizadas indisponível.';
+            _submitting = false;
+          });
+          return;
+        }
+        final customApi = api as DestiladorCustomLensesApi;
+        result = await customApi.updateCustomLens(
+          widget.existingLens!.id,
+          title: _titleController.text.trim(),
+          description: _descriptionController.text.trim(),
+          prompt: _promptController.text.trim(),
+        );
+      } else {
+        result = await widget.api.createCustomLens(
+          key: _keyController.text.trim(),
+          title: _titleController.text.trim(),
+          description: _descriptionController.text.trim(),
+          prompt: _promptController.text.trim(),
+        );
+      }
       if (!mounted) return;
-      Navigator.of(context).pop(created);
+      Navigator.of(context).pop(result);
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() {
@@ -156,7 +186,9 @@ class _CustomLensDialogState extends State<CustomLensDialog> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _submitError = 'Não foi possível criar a lente: $e';
+        _submitError = _isEditing
+            ? 'Não foi possível atualizar a lente: $e'
+            : 'Não foi possível criar a lente: $e';
         _submitting = false;
       });
     }
@@ -169,7 +201,9 @@ class _CustomLensDialogState extends State<CustomLensDialog> {
     final promptLength = _promptController.text.length;
 
     return AlertDialog(
-      title: const Text('Nova lente personalizada'),
+      title: Text(
+        _isEditing ? 'Editar lente personalizada' : 'Nova lente personalizada',
+      ),
       content: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 520),
         child: SingleChildScrollView(
@@ -205,11 +239,13 @@ class _CustomLensDialogState extends State<CustomLensDialog> {
                 TextFormField(
                   key: const Key('custom_lens_key_field'),
                   controller: _keyController,
-                  enabled: !_submitting,
+                  enabled: !_submitting && !_isEditing,
                   textInputAction: TextInputAction.next,
                   onChanged: (_) => _keyManuallyEdited = true,
-                  decoration: const InputDecoration(
-                    labelText: 'Identificador (gerado automaticamente)',
+                  decoration: InputDecoration(
+                    labelText: _isEditing
+                        ? 'Identificador (somente leitura)'
+                        : 'Identificador (gerado automaticamente)',
                     hintText: 'Ex.: revisao_seguranca',
                   ),
                   validator: (value) => validateCustomLensKey(value ?? ''),
@@ -342,7 +378,7 @@ class _CustomLensDialogState extends State<CustomLensDialog> {
                     color: palette.onAction,
                   ),
                 )
-              : const Text('Salvar lente'),
+              : Text(_isEditing ? 'Salvar alterações' : 'Salvar lente'),
         ),
       ],
     );

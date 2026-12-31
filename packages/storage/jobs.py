@@ -219,6 +219,55 @@ class JobRepository:
                 return None
             return self._status_row_to_dict(row, max_attempts=max_attempts)
 
+    def get_jobs_status_batch(
+        self,
+        conn: sqlite3.Connection,
+        job_ids: list[str] | tuple[str, ...] | set[str],
+        max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+    ) -> dict[str, dict[str, Any]]:
+        """Consulta status de múltiplos jobs reutilizando uma conexão SQLite existente."""
+        unique_ids = list(dict.fromkeys(str(jid) for jid in job_ids if jid))
+        if not unique_ids:
+            return {}
+        results: dict[str, dict[str, Any]] = {}
+        from packages.storage.db import chunked
+
+        for id_chunk in chunked(unique_ids):
+            placeholders = ",".join("?" for _ in id_chunk)
+            rows = conn.execute(
+                f"""
+                SELECT
+                    j.id,
+                    j.source_id,
+                    s.title AS source_title,
+                    j.kind,
+                    j.state,
+                    j.stage,
+                    j.work_done,
+                    j.work_total,
+                    j.attempts,
+                    j.lease_until,
+                    j.heartbeat_at,
+                    j.error_code,
+                    j.idempotency_key,
+                    j.created_at,
+                    j.updated_at,
+                    json_extract(j.params_json, '$._meta.parent_job_id') AS parent_job_id,
+                    json_extract(j.params_json, '$._meta.lease_owner') AS lease_owner,
+                    json_extract(j.params_json, '$._meta.worker_id') AS worker_id
+                FROM jobs j
+                LEFT JOIN sources s ON s.id = j.source_id
+                WHERE j.id IN ({placeholders})
+                """,
+                id_chunk,
+            ).fetchall()
+            for row in rows:
+                results[str(row["id"])] = self._status_row_to_dict(
+                    row,
+                    max_attempts=max_attempts,
+                )
+        return results
+
     @staticmethod
     def _status_row_to_dict(
         row: Any,

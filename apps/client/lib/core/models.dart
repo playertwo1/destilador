@@ -320,6 +320,7 @@ class LensItem {
     required this.prompt,
     this.version = 1,
     this.enabled = true,
+    this.isCustom = false,
     this.exampleShort = '',
   });
 
@@ -330,6 +331,7 @@ class LensItem {
   final String prompt;
   final int version;
   final bool enabled;
+  final bool isCustom;
   final String exampleShort;
 
   factory LensItem.fromJson(Map<String, dynamic> json) {
@@ -341,6 +343,7 @@ class LensItem {
       prompt: (json['prompt'] ?? '').toString(),
       version: _asInt(json['version']) ?? 1,
       enabled: _asBool(json['enabled'], fallback: true),
+      isCustom: _asBool(json['is_custom'] ?? json['isCustom']),
       exampleShort: (json['example_short'] ?? json['exampleShort'] ?? '')
           .toString(),
     );
@@ -362,6 +365,7 @@ class JobStatus {
     this.canRetry = false,
     this.startedAt,
     this.failedLensIds = const <String>[],
+    this.eventId,
   });
 
   static const Set<String> _terminalStates = <String>{
@@ -383,6 +387,7 @@ class JobStatus {
   final bool canRetry;
   final DateTime? startedAt;
   final List<String> failedLensIds;
+  final String? eventId;
 
   bool get isTerminal => _terminalStates.contains(state.toLowerCase());
 
@@ -408,13 +413,15 @@ class JobStatus {
         startedAt == other.startedAt;
   }
 
-  factory JobStatus.fromJson(Map<String, dynamic> json) {
+  factory JobStatus.fromJson(Map<String, dynamic> json, {String? eventId}) {
     final startedRaw =
         (json['started_at'] ?? json['startedAt'] ?? json['created_at'])
             ?.toString();
     final rawTitle = (json['source_title'] ?? json['sourceTitle'])
         ?.toString()
         .trim();
+    final rawEventId =
+        eventId ?? (json['event_id'] ?? json['eventId'])?.toString().trim();
     return JobStatus(
       jobId: (json['job_id'] ?? json['id'] ?? '').toString(),
       sourceId: (json['source_id'] ?? json['sourceId'] ?? '').toString(),
@@ -430,6 +437,9 @@ class JobStatus {
       failedLensIds: _asStringList(
         json['failed_lens_ids'] ?? json['failedLensIds'],
       ),
+      eventId: (rawEventId != null && rawEventId.isNotEmpty)
+          ? rawEventId
+          : null,
     );
   }
 }

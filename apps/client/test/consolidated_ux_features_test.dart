@@ -105,7 +105,7 @@ class _ConsolidatedFakeApi extends DestiladorApiClient
   Future<SourceItem> createUrlSource({
     required String kind,
     required String url,
-    required String title,
+    String? title,
     String language = 'pt-BR',
     bool permissionConfirmed = true,
     String permissionBasis = 'user_confirmed',
@@ -114,7 +114,7 @@ class _ConsolidatedFakeApi extends DestiladorApiClient
     return SourceItem(
       id: 'src-article-1',
       kind: kind,
-      title: title,
+      title: title ?? '',
       language: language,
       canonicalUrl: url,
     );

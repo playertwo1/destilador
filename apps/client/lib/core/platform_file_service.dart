@@ -34,8 +34,19 @@ abstract class PlatformFileService {
   });
 }
 
+/// Extensão opcional para salvar ou compartilhar exportações via streaming direto
+/// em disco, evitando materializar arquivos grandes (como ZIP) em memória.
+abstract class StreamingPlatformFileService {
+  Future<String?> saveOrShareExportFromStream({
+    required String suggestedFilename,
+    required String mimeType,
+    required Future<void> Function(File destination) writeToFile,
+  });
+}
+
 /// Implementação padrão usando `file_selector` e `share_plus`.
-class DefaultPlatformFileService implements PlatformFileService {
+class DefaultPlatformFileService
+    implements PlatformFileService, StreamingPlatformFileService {
   const DefaultPlatformFileService();
 
   @override
@@ -120,6 +131,60 @@ class DefaultPlatformFileService implements PlatformFileService {
     }
     final outFile = File(location.path);
     await outFile.writeAsBytes(bytes, flush: true);
+    return outFile.path;
+  }
+
+  @override
+  Future<String?> saveOrShareExportFromStream({
+    required String suggestedFilename,
+    required String mimeType,
+    required Future<void> Function(File destination) writeToFile,
+  }) async {
+    if (Platform.isAndroid || Platform.isIOS) {
+      final safeName = suggestedFilename.replaceAll(
+        RegExp(r'[^A-Za-z0-9._-]'),
+        '_',
+      );
+      final tmpDir = Directory(
+        '${Directory.systemTemp.path}${Platform.pathSeparator}destilador_exports',
+      );
+      if (!await tmpDir.exists()) {
+        await tmpDir.create(recursive: true);
+      }
+      final tmpFile = File('${tmpDir.path}${Platform.pathSeparator}$safeName');
+      try {
+        await writeToFile(tmpFile);
+      } catch (_) {
+        if (await tmpFile.exists()) {
+          try {
+            await tmpFile.delete();
+          } catch (_) {}
+        }
+        rethrow;
+      }
+      await Share.shareXFiles(<XFile>[
+        XFile(tmpFile.path, mimeType: mimeType, name: suggestedFilename),
+      ], text: 'Exportação do Destilador: $suggestedFilename');
+      return tmpFile.path;
+    }
+
+    final location = await getSaveLocation(suggestedName: suggestedFilename);
+    if (location == null || location.path.trim().isEmpty) {
+      return null;
+    }
+    final outFile = File(location.path);
+    final tmpFile = File('${outFile.path}.tmp');
+    try {
+      await writeToFile(tmpFile);
+      await tmpFile.rename(outFile.path);
+    } catch (_) {
+      if (await tmpFile.exists()) {
+        try {
+          await tmpFile.delete();
+        } catch (_) {}
+      }
+      rethrow;
+    }
     return outFile.path;
   }
 }

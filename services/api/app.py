@@ -29,7 +29,9 @@ from packages.domain.models import (
     CollectionOut,
     ErrorDetail,
     ErrorEnvelope,
+    LensDeleteOut,
     LensOut,
+    LensUpdateIn,
     NoteCreate,
     NoteOut,
     PairingCodeOut,
@@ -894,6 +896,43 @@ def create_app(
             output_schema_version=payload.output_schema_version,
         )
         return _as_dict(created)
+
+    @application.patch(
+        f"/{API_VERSION}/lenses/{{lens_id}}",
+        response_model=LensOut,
+    )
+    def update_lens(
+        lens_id: str,
+        payload: LensUpdateIn,
+        _session: dict[str, Any] = auth_dep,
+    ) -> dict[str, Any]:
+        try:
+            validated_prompt = validate_custom_lens_instructions(payload.prompt)
+        except DestiladorError as exc:
+            raise DestiladorError(
+                ErrorCode.VALIDATION_ERROR,
+                exc.message,
+                status_code=422,
+            ) from exc
+        runtime = get_runtime()
+        updated = runtime.lenses.update_custom_lens(
+            lens_id,
+            title=payload.title,
+            description=payload.description,
+            prompt=validated_prompt,
+        )
+        return _as_dict(updated)
+
+    @application.delete(
+        f"/{API_VERSION}/lenses/{{lens_id}}",
+        response_model=LensDeleteOut,
+    )
+    def delete_lens(
+        lens_id: str,
+        _session: dict[str, Any] = auth_dep,
+    ) -> dict[str, Any]:
+        runtime = get_runtime()
+        return _as_dict(runtime.lenses.delete_custom_lens(lens_id))
 
     # ---- Fontes ----
     @application.get(

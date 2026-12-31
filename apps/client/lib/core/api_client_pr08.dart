@@ -165,9 +165,15 @@ abstract class DestiladorReadingApi {
   Future<PairingCodeInfo> createPairingCode();
 }
 
+/// Contrato opcional de download de exportação em streaming direto para arquivo.
+abstract class DestiladorStreamingExportApi {
+  Future<File> downloadExportToFile(String exportId, File destination);
+}
+
 /// Implementação HTTP usando `dart:io` `HttpClient` reutilizando `baseUrl` e
 /// `token` do [HttpDestiladorApiClient] (sempre no header `Authorization: Bearer`).
-class HttpDestiladorReadingApi implements DestiladorReadingApi {
+class HttpDestiladorReadingApi
+    implements DestiladorReadingApi, DestiladorStreamingExportApi {
   HttpDestiladorReadingApi(this.baseClient, {HttpClient? httpClient})
     : _ownsTransport = httpClient != null,
       _transport = httpClient != null
@@ -683,6 +689,22 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
   @override
   Future<List<int>> downloadExportBytes(String exportId) {
     return _sendBytes('GET', '/v1/exports/$exportId/download');
+  }
+
+  @override
+  Future<File> downloadExportToFile(String exportId, File destination) async {
+    final downloaded = await _transport.downloadToFile(
+      '/v1/exports/$exportId/download',
+      destination,
+    );
+    if (downloaded == null) {
+      throw const ApiException(
+        404,
+        'NOT_FOUND',
+        'Exportação não encontrada para download.',
+      );
+    }
+    return downloaded;
   }
 
   @override

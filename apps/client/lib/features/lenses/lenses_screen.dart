@@ -8,6 +8,7 @@ import '../../core/session_store.dart';
 import '../../core/theme.dart';
 import '../../core/ui_labels.dart';
 import '../../shared/actionable_empty_state.dart';
+import '../../shared/destructive_confirm_dialog.dart';
 import 'custom_lens_dialog.dart';
 
 /// Perfis de modelo disponíveis para seleção na Tela 03.
@@ -263,6 +264,57 @@ class _LensesScreenState extends State<LensesScreen> {
       }
       _selectedLensIds.add(created.id);
     });
+  }
+
+  Future<void> _openEditCustomLensDialog(LensItem lens) async {
+    final updated = await showDialog<LensItem>(
+      context: context,
+      builder: (_) => CustomLensDialog(api: widget.api, existingLens: lens),
+    );
+    if (updated == null || !mounted) return;
+    setState(() {
+      _actionError = null;
+      final wasSelected = _selectedLensIds.remove(lens.id);
+      _lenses = _lenses
+          .map((item) => item.id == lens.id ? updated : item)
+          .toList(growable: false);
+      if (wasSelected) {
+        _selectedLensIds.add(updated.id);
+      }
+    });
+  }
+
+  Future<void> _confirmDeleteCustomLens(LensItem lens) async {
+    final api = widget.api;
+    if (api is! DestiladorCustomLensesApi) return;
+    final customApi = api as DestiladorCustomLensesApi;
+    final confirmed = await showDestructiveConfirmDialog(
+      context,
+      title: 'Excluir lente personalizada?',
+      message:
+          'A lente "${lens.title}" deixará de aparecer para novas destilações. '
+          'Resultados já gerados anteriormente serão preservados.',
+      confirmLabel: 'Excluir lente',
+      cancelLabel: 'Cancelar',
+    );
+    if (!confirmed || !mounted) return;
+    setState(() => _actionError = null);
+    try {
+      await customApi.deleteCustomLens(lens.id);
+      if (!mounted) return;
+      setState(() {
+        _lenses = _lenses
+            .where((item) => item.id != lens.id)
+            .toList(growable: false);
+        _selectedLensIds.remove(lens.id);
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _actionError = e.message);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _actionError = 'Não foi possível excluir a lente: $e');
+    }
   }
 
   Future<void> _startDistill() async {
@@ -682,6 +734,38 @@ class _LensesScreenState extends State<LensesScreen> {
                       ],
                     ),
                   ),
+                  if (lens.isCustom &&
+                      widget.api is DestiladorCustomLensesApi) ...<Widget>[
+                    const SizedBox(width: DestiladorTokens.space1),
+                    IconButton(
+                      key: Key('edit_custom_lens_${lens.id}'),
+                      tooltip: 'Editar lente',
+                      constraints: const BoxConstraints(
+                        minWidth: DestiladorTokens.minTouchTarget,
+                        minHeight: DestiladorTokens.minTouchTarget,
+                      ),
+                      onPressed: _starting
+                          ? null
+                          : () => _openEditCustomLensDialog(lens),
+                      icon: const Icon(Icons.edit_outlined, size: 18),
+                    ),
+                    IconButton(
+                      key: Key('delete_custom_lens_${lens.id}'),
+                      tooltip: 'Excluir lente',
+                      constraints: const BoxConstraints(
+                        minWidth: DestiladorTokens.minTouchTarget,
+                        minHeight: DestiladorTokens.minTouchTarget,
+                      ),
+                      onPressed: _starting
+                          ? null
+                          : () => _confirmDeleteCustomLens(lens),
+                      icon: Icon(
+                        Icons.delete_outline,
+                        size: 18,
+                        color: palette.danger,
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),

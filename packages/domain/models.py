@@ -104,6 +104,24 @@ class LensOut(BaseModel):
     output_schema_version: str = "1.0"
     version: int = 1
     enabled: bool = True
+    is_custom: bool = False
+
+
+class LensUpdateIn(BaseModel):
+    """Payload de atualização de lente personalizada."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=120)
+    description: str = Field(min_length=1, max_length=500)
+    prompt: str = Field(min_length=1, max_length=20_000)
+
+
+class LensDeleteOut(BaseModel):
+    """Resposta de exclusão ou desativação de lente personalizada."""
+
+    id: str
+    deleted: bool = True
 
 
 class NoteCreate(BaseModel):
