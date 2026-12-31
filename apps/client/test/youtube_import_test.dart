@@ -11,7 +11,11 @@ class _RecordingYoutubeApiClient implements DestiladorApiClient {
   List<Map<String, dynamic>>? lastBatchPreflightItems;
   String? lastCreateKind;
   String? lastCreateUrl;
+  String? lastCreateTitle;
+  bool createUrlCalled = false;
   List<Map<String, dynamic>>? lastBatchCreateItems;
+  PreflightResult? customPreflightResult;
+  ApiException? createUrlError;
 
   @override
   Future<PreflightResult> preflight({
@@ -24,6 +28,9 @@ class _RecordingYoutubeApiClient implements DestiladorApiClient {
   }) async {
     lastPreflightKind = kind;
     lastPreflightUrl = url;
+    if (customPreflightResult != null) {
+      return customPreflightResult!;
+    }
     return const PreflightResult(
       supported: true,
       requiresAsr: false,
@@ -62,16 +69,23 @@ class _RecordingYoutubeApiClient implements DestiladorApiClient {
   Future<SourceItem> createUrlSource({
     required String kind,
     required String url,
-    required String title,
+    String? title,
     String language = 'pt-BR',
     bool permissionConfirmed = true,
     String permissionBasis = 'user_confirmed',
   }) async {
+    createUrlCalled = true;
     lastCreateKind = kind;
     lastCreateUrl = url;
+    lastCreateTitle = title;
+    if (createUrlError != null) {
+      throw createUrlError!;
+    }
     return SourceItem(
       id: 'src-yt-1',
-      title: title,
+      title: (title != null && title.trim().isNotEmpty)
+          ? title.trim()
+          : 'YouTube dQw4w9WgXcQ',
       kind: kind,
       language: language,
       status: 'ready',
@@ -115,10 +129,11 @@ class _RecordingYoutubeApiClient implements DestiladorApiClient {
 
 void main() {
   testWidgets(
-    'ImportScreen classifies single YouTube URL as youtube and passes preflight without ASR',
+    'ImportScreen classifies single YouTube URL as youtube, sends null title when blank, and passes source.title',
     (WidgetTester tester) async {
       final api = _RecordingYoutubeApiClient();
       String? importedSourceId;
+      String? importedTitle;
 
       await tester.pumpWidget(
         MaterialApp(
@@ -126,7 +141,10 @@ void main() {
           home: Scaffold(
             body: ImportScreen(
               apiClient: api,
-              onImported: (sourceId, _) => importedSourceId = sourceId,
+              onImported: (sourceId, title) {
+                importedSourceId = sourceId;
+                importedTitle = title;
+              },
             ),
           ),
         ),
@@ -135,6 +153,21 @@ void main() {
       // Alterna para o modo URL
       await tester.tap(find.text('Link da web'));
       await tester.pumpAndSettle();
+
+      // Verifica orientação antecipada do YouTube e hint de título automático
+      expect(
+        find.text('Link de artigo da web, YouTube, áudio, vídeo ou feed RSS'),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('import_youtube_guidance')), findsOneWidget);
+      expect(
+        find.textContaining('legendas públicas de vídeos individuais'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('Se vazio, usa o título do vídeo'),
+        findsOneWidget,
+      );
 
       await tester.enterText(
         find.byKey(const Key('import_url_field')),
@@ -157,8 +190,87 @@ void main() {
       await tester.tap(find.byKey(const Key('import_submit_button')));
       await tester.pumpAndSettle();
 
+      expect(api.createUrlCalled, isTrue);
       expect(api.lastCreateKind, 'youtube');
+      expect(api.lastCreateTitle, isNull);
       expect(importedSourceId, 'src-yt-1');
+      expect(importedTitle, 'YouTube dQw4w9WgXcQ');
+    },
+  );
+
+  testWidgets(
+    'ImportScreen sends custom title when provided and sanitizes embedded tokens in errors and warnings',
+    (WidgetTester tester) async {
+      final api = _RecordingYoutubeApiClient()
+        ..customPreflightResult = const PreflightResult(
+          supported: false,
+          requiresAsr: false,
+          warnings: <String>[
+            'Playlists do YouTube não são suportadas; envie um arquivo local (upload_file) ou legenda SRT/VTT (upload_subtitle).',
+          ],
+          alternatives: <String>['upload_file', 'upload_subtitle'],
+        );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildDestiladorTheme(),
+          home: Scaffold(
+            body: ImportScreen(apiClient: api, onImported: (_, _) {}),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Link da web'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const Key('import_url_field')),
+        'https://www.youtube.com/playlist?list=PL1234567890',
+      );
+      await tester.tap(find.byKey(const Key('import_permission_checkbox')));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('import_preflight_button')));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('upload_file'), findsNothing);
+      expect(find.textContaining('upload_subtitle'), findsNothing);
+      expect(
+        find.textContaining('Playlists do YouTube não são suportadas'),
+        findsOneWidget,
+      );
+
+      // Agora testa erro 422 no submit com tokens embutidos (fallback defensivo)
+      api.customPreflightResult = null;
+      api.createUrlError = const ApiException(
+        422,
+        'SOURCE_UNSUPPORTED',
+        'Link do YouTube inválido. Importe via upload_file/upload_subtitle.',
+      );
+
+      await tester.enterText(
+        find.byKey(const Key('import_url_field')),
+        'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      );
+      await tester.enterText(
+        find.byKey(const Key('import_title_field')),
+        'Minha Aula Customizada',
+      );
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.byKey(const Key('import_submit_button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('import_submit_button')));
+      await tester.pumpAndSettle();
+
+      expect(api.lastCreateTitle, 'Minha Aula Customizada');
+      expect(find.byKey(const Key('import_error_banner')), findsOneWidget);
+      expect(find.textContaining('upload_file'), findsNothing);
+      expect(find.textContaining('upload_subtitle'), findsNothing);
+      expect(
+        find.textContaining('arquivo local ou legenda SRT/VTT'),
+        findsOneWidget,
+      );
     },
   );
 
@@ -188,6 +300,10 @@ void main() {
       await tester.tap(find.byKey(const Key('import_permission_checkbox')));
       await tester.pumpAndSettle();
 
+      await tester.ensureVisible(
+        find.byKey(const Key('import_preflight_button')),
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('import_preflight_button')));
       await tester.pumpAndSettle();
 

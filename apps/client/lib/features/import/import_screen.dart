@@ -8,6 +8,39 @@ import '../../core/ui_labels.dart';
 
 enum ImportInputMode { file, url }
 
+String _sanitizePermissionAndFallbackText(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed == 'confirm_permission' ||
+      trimmed.toLowerCase().contains('confirm_permission')) {
+    return 'Confirme que você tem direito de processar esta fonte.';
+  }
+  if (trimmed == 'upload_file') {
+    return 'Envie um arquivo de áudio ou vídeo local autorizado.';
+  }
+  if (trimmed == 'upload_subtitle') {
+    return 'Ou importe a legenda em formato SRT ou VTT.';
+  }
+  var sanitized = trimmed
+      .replaceAll(
+        RegExp(r'\s*\((?:upload_file|upload_subtitle)\)', caseSensitive: false),
+        '',
+      )
+      .replaceAll(
+        RegExp(r'\bupload_file\s*/\s*upload_subtitle\b', caseSensitive: false),
+        'arquivo local ou legenda SRT/VTT',
+      )
+      .replaceAll(
+        RegExp(r'\bupload_file\b', caseSensitive: false),
+        'arquivo local',
+      )
+      .replaceAll(
+        RegExp(r'\bupload_subtitle\b', caseSensitive: false),
+        'legenda SRT/VTT',
+      );
+  sanitized = sanitized.replaceAll(RegExp(r'\s{2,}'), ' ').trim();
+  return sanitized;
+}
+
 /// Tela 02 — Importar (`design.md` e §6).
 ///
 /// Suporta entrada única ou em lote (até 50 arquivos/legendas, URLs ou feeds
@@ -285,20 +318,8 @@ class _ImportScreenState extends State<ImportScreen> {
     return _inferKindFor(entries.isEmpty ? '' : entries.first);
   }
 
-  String _translatePermissionText(String raw) {
-    final trimmed = raw.trim();
-    if (trimmed == 'confirm_permission' ||
-        trimmed.toLowerCase().contains('confirm_permission')) {
-      return 'Confirme que você tem direito de processar esta fonte.';
-    }
-    if (trimmed == 'upload_file') {
-      return 'Envie um arquivo de áudio ou vídeo local autorizado.';
-    }
-    if (trimmed == 'upload_subtitle') {
-      return 'Ou importe a legenda em formato SRT ou VTT.';
-    }
-    return trimmed;
-  }
+  String _translatePermissionText(String raw) =>
+      _sanitizePermissionAndFallbackText(raw);
 
   void _setPermissionConfirmed(bool confirmed) {
     setState(() {
@@ -524,16 +545,20 @@ class _ImportScreenState extends State<ImportScreen> {
         setState(() => _isSubmitting = false);
         widget.onImported(result.sourceId, title);
       } else {
+        final typedTitle = _titleController.text.trim();
         final source = await widget.apiClient.createUrlSource(
           kind: _inferKind(),
           url: entries.first,
-          title: title,
+          title: typedTitle.isEmpty ? null : typedTitle,
           language: _language,
           permissionConfirmed: _permissionConfirmed,
         );
         if (!mounted) return;
         setState(() => _isSubmitting = false);
-        widget.onImported(source.id, title);
+        widget.onImported(
+          source.id,
+          source.title.isNotEmpty ? source.title : title,
+        );
       }
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -747,7 +772,7 @@ class _ImportScreenState extends State<ImportScreen> {
                 ),
               ] else ...[
                 Text(
-                  'Link de artigo da web, áudio, vídeo ou feed RSS',
+                  'Link de artigo da web, YouTube, áudio, vídeo ou feed RSS',
                   style: textTheme.labelLarge,
                 ),
                 const SizedBox(height: DestiladorTokens.space2),
@@ -766,6 +791,30 @@ class _ImportScreenState extends State<ImportScreen> {
                   decoration: const InputDecoration(
                     hintText: 'https://exemplo.com/artigo, https://www.youtube.com/watch?v=... ou .../feed.xml',
                   ),
+                ),
+                const SizedBox(height: DestiladorTokens.space2),
+                Row(
+                  key: const Key('import_youtube_guidance'),
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Icon(
+                        Icons.info_outline,
+                        size: 16,
+                        color: palette.textSecondary,
+                      ),
+                    ),
+                    const SizedBox(width: DestiladorTokens.space2),
+                    Expanded(
+                      child: Text(
+                        'YouTube: importa apenas legendas públicas de vídeos individuais (sem playlists ou download de mídia).',
+                        style: textTheme.bodySmall?.copyWith(
+                          color: palette.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
                 if (_hasRssEntry) ...[
                   const SizedBox(height: DestiladorTokens.space3),
@@ -826,7 +875,8 @@ class _ImportScreenState extends State<ImportScreen> {
                     controller: _titleController,
                     decoration: const InputDecoration(
                       labelText: 'Título (opcional)',
-                      hintText: 'Se vazio, usa o nome do arquivo ou domínio',
+                      hintText:
+                          'Se vazio, usa o título do vídeo ou nome do arquivo',
                     ),
                   );
                   if (constraints.maxWidth >= 520) {
@@ -929,6 +979,7 @@ class _ImportScreenState extends State<ImportScreen> {
 
               if (_errorMessage != null) ...[
                 Container(
+                  key: const Key('import_error_banner'),
                   padding: const EdgeInsets.all(DestiladorTokens.space3),
                   decoration: BoxDecoration(
                     color: palette.dangerSurface,
@@ -937,11 +988,27 @@ class _ImportScreenState extends State<ImportScreen> {
                     ),
                     border: Border.all(color: palette.danger),
                   ),
-                  child: Text(
-                    _errorMessage!,
-                    style: textTheme.bodyMedium?.copyWith(
-                      color: palette.danger,
-                    ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Icon(
+                          Icons.error_outline,
+                          size: 18,
+                          color: palette.danger,
+                        ),
+                      ),
+                      const SizedBox(width: DestiladorTokens.space2),
+                      Expanded(
+                        child: Text(
+                          _errorMessage!,
+                          style: textTheme.bodyMedium?.copyWith(
+                            color: palette.danger,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
                 const SizedBox(height: DestiladorTokens.space3),
@@ -1069,7 +1136,7 @@ class _PreflightCard extends StatelessWidget {
           for (final warning in result.warnings) ...[
             const SizedBox(height: DestiladorTokens.space1),
             Text(
-              '• ${warning.toLowerCase().contains('confirm_permission') ? 'Confirme que você tem direito de processar esta fonte.' : warning}',
+              '• ${_sanitizePermissionAndFallbackText(warning)}',
               style: textTheme.bodySmall?.copyWith(color: palette.warning),
             ),
           ],
@@ -1189,7 +1256,7 @@ class _BatchPreflightCard extends StatelessWidget {
                           ),
                         for (final warning in item.warnings)
                           Text(
-                            '• $warning',
+                            '• ${_sanitizePermissionAndFallbackText(warning)}',
                             style: textTheme.bodySmall?.copyWith(
                               color: palette.warning,
                             ),
@@ -1279,7 +1346,9 @@ class _BatchResultCard extends StatelessWidget {
                         if (item.errorMessage != null &&
                             item.errorMessage!.isNotEmpty)
                           Text(
-                            item.errorMessage!,
+                            _sanitizePermissionAndFallbackText(
+                              item.errorMessage!,
+                            ),
                             style: textTheme.bodySmall?.copyWith(
                               color: item.isError
                                   ? palette.danger

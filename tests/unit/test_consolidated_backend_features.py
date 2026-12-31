@@ -334,8 +334,9 @@ def test_youtube_fetch_captions_and_captionless_error() -> None:
             fetcher=lambda u, t, m: (200, {"content-type": "text/html"}, no_cap_html),
         )
     assert exc_info.value.status_code == 422
-    assert "upload_file" in exc_info.value.message
-    assert "upload_subtitle" in exc_info.value.message
+    assert exc_info.value.alternatives == ["upload_file", "upload_subtitle"]
+    assert "upload_file" not in exc_info.value.message
+    assert "upload_subtitle" not in exc_info.value.message
 
 
 def test_youtube_api_preflight_dedup_settings_and_worker_skip_asr(

@@ -79,6 +79,8 @@ def test_youtube_invalid_urls_rejected_with_fallback_alternatives(invalid_url: s
     assert err.code == ErrorCode.SOURCE_UNSUPPORTED
     assert err.status_code == 422
     assert err.alternatives == ["upload_file", "upload_subtitle"]
+    assert "upload_file" not in err.message
+    assert "upload_subtitle" not in err.message
 
 
 def test_supported_url_adapter_still_rejects_youtube_under_kind_url() -> None:
@@ -349,6 +351,8 @@ def test_fetch_youtube_captions_rejects_restricted_or_captionless_videos(
     assert err.status_code == 422
     assert err.alternatives == ["upload_file", "upload_subtitle"]
     assert "Traceback" not in err.message
+    assert "upload_file" not in err.message
+    assert "upload_subtitle" not in err.message
 
 
 def test_fetch_youtube_captions_success_and_snapshot_bytes() -> None:

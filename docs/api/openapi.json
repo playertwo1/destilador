@@ -5839,9 +5839,15 @@
             "title": "Url"
           },
           "title": {
-            "type": "string",
-            "maxLength": 500,
-            "minLength": 1,
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Title"
           },
           "language": {
@@ -5880,8 +5886,7 @@
         "type": "object",
         "required": [
           "kind",
-          "url",
-          "title"
+          "url"
         ],
         "title": "SourceUrlCreateRequest",
         "description": "Payload de criação de fonte via URL direta, artigo web, YouTube ou feed RSS autorizado."

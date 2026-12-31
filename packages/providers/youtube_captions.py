@@ -25,8 +25,7 @@ MAX_YOUTUBE_CAPTION_BYTES = 5 * 1024 * 1024
 DEFAULT_YOUTUBE_PREFERRED_LANGUAGES: tuple[str, ...] = ("pt-BR", "pt", "en")
 YOUTUBE_FALLBACK_ALTERNATIVES: tuple[str, ...] = ("upload_file", "upload_subtitle")
 _FALLBACK_GUIDANCE = (
-    "Como alternativa, envie um arquivo local autorizado (upload_file) "
-    "ou importe uma legenda SRT/VTT (upload_subtitle)."
+    "Como alternativa, envie um arquivo local autorizado ou importe uma legenda SRT/VTT."
 )
 
 YOUTUBE_WATCH_HOSTS: frozenset[str] = frozenset(
@@ -138,7 +137,7 @@ def extract_youtube_video_id(url: str) -> str:
     if not is_youtube_host(hostname):
         raise _unsupported_youtube_error(
             "URL não pertence a um domínio suportado do YouTube. "
-            "Envie um arquivo local (upload_file) ou legenda SRT/VTT (upload_subtitle)."
+            "Envie um arquivo local autorizado ou importe uma legenda SRT/VTT."
         )
 
     path_parts = [part for part in parsed.path.split("/") if part]
@@ -157,15 +156,15 @@ def extract_youtube_video_id(url: str) -> str:
             candidate_id = path_parts[1].strip()
         elif path_parts and path_parts[0] == "playlist":
             raise _unsupported_youtube_error(
-                "Playlists do YouTube não são suportadas; informe links individuais de vídeos, "
-                "ou envie um arquivo local (upload_file) ou legenda SRT/VTT (upload_subtitle)."
+                "Playlists do YouTube não são suportadas. Informe links individuais de vídeos "
+                "ou envie um arquivo local autorizado ou legenda SRT/VTT."
             )
 
     if not candidate_id or not _VIDEO_ID_RE.match(candidate_id):
         raise _unsupported_youtube_error(
             "Link do YouTube inválido ou sem vídeo identificável. "
             "Use um link watch, youtu.be, shorts ou live, "
-            "ou importe via upload_file/upload_subtitle."
+            "ou envie um arquivo local autorizado ou legenda SRT/VTT."
         )
 
     return candidate_id
