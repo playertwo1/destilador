@@ -278,16 +278,31 @@ class LensRepository:
                 inserted += cur.rowcount
         return inserted
 
-    def list_lenses(self) -> list[dict[str, Any]]:
+    @staticmethod
+    def _serialize_lens_row(row: Any) -> dict[str, Any]:
+        data = dict(row)
+        data["enabled"] = bool(data["enabled"])
+        data["is_custom"] = str(data["key"]).strip().lower() not in _DEFAULT_LENS_KEYS
+        return data
+
+    def list_lenses(self, *, include_disabled: bool = False) -> list[dict[str, Any]]:
+        query = (
+            """
+            SELECT id, key, title, description, prompt, output_schema_version, version, enabled
+            FROM lenses
+            ORDER BY key ASC, version DESC
+            """
+            if include_disabled
+            else """
+            SELECT id, key, title, description, prompt, output_schema_version, version, enabled
+            FROM lenses
+            WHERE enabled = 1
+            ORDER BY key ASC, version DESC
+            """
+        )
         with self.db.connect() as conn:
-            rows = conn.execute(
-                """
-                SELECT id, key, title, description, prompt, output_schema_version, version, enabled
-                FROM lenses
-                ORDER BY key ASC, version DESC
-                """
-            ).fetchall()
-            return [{**dict(row), "enabled": bool(row["enabled"])} for row in rows]
+            rows = conn.execute(query).fetchall()
+            return [self._serialize_lens_row(row) for row in rows]
 
     def create_custom_lens(
         self,
@@ -306,6 +321,10 @@ class LensRepository:
 
         lens_id = new_uuid()
         with self.db.write_transaction() as conn:
+            conn.execute(
+                "UPDATE lenses SET enabled = 0 WHERE key = ? AND enabled = 1",
+                (key,),
+            )
             row = conn.execute(
                 "SELECT COALESCE(MAX(version), 0) AS max_ver FROM lenses WHERE key = ?",
                 (key,),
@@ -329,7 +348,129 @@ class LensRepository:
             "output_schema_version": output_schema_version,
             "version": next_version,
             "enabled": True,
+            "is_custom": True,
         }
+
+    def update_custom_lens(
+        self,
+        lens_id: str,
+        *,
+        title: str,
+        description: str,
+        prompt: str,
+    ) -> dict[str, Any]:
+        with self.db.write_transaction() as conn:
+            row = conn.execute(
+                """
+                SELECT id, key, title, description, prompt, output_schema_version, version, enabled
+                FROM lenses
+                WHERE id = ?
+                """,
+                (lens_id,),
+            ).fetchone()
+            if row is None or not int(row["enabled"]):
+                raise DestiladorError(
+                    ErrorCode.NOT_FOUND,
+                    "Lente não encontrada.",
+                    status_code=404,
+                )
+
+            key = str(row["key"])
+            if key.strip().lower() in _DEFAULT_LENS_KEYS:
+                raise DestiladorError(
+                    ErrorCode.CONFLICT,
+                    "Lentes nativas não podem ser editadas.",
+                    status_code=409,
+                )
+
+            referenced = conn.execute(
+                "SELECT 1 FROM runs WHERE lens_id = ? LIMIT 1",
+                (lens_id,),
+            ).fetchone()
+
+            if referenced is None:
+                conn.execute(
+                    """
+                    UPDATE lenses
+                    SET title = ?, description = ?, prompt = ?
+                    WHERE id = ?
+                    """,
+                    (title, description, prompt, lens_id),
+                )
+                return {
+                    "id": lens_id,
+                    "key": key,
+                    "title": title,
+                    "description": description,
+                    "prompt": prompt,
+                    "output_schema_version": str(row["output_schema_version"]),
+                    "version": int(row["version"]),
+                    "enabled": True,
+                    "is_custom": True,
+                }
+
+            conn.execute(
+                "UPDATE lenses SET enabled = 0 WHERE id = ?",
+                (lens_id,),
+            )
+            max_row = conn.execute(
+                "SELECT COALESCE(MAX(version), 0) AS max_ver FROM lenses WHERE key = ?",
+                (key,),
+            ).fetchone()
+            next_version = int(max_row["max_ver"]) + 1
+            new_id = new_uuid()
+            output_schema_version = str(row["output_schema_version"])
+            conn.execute(
+                """
+                INSERT INTO lenses
+                    (id, key, title, description, prompt, output_schema_version, version, enabled)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+                """,
+                (new_id, key, title, description, prompt, output_schema_version, next_version),
+            )
+            return {
+                "id": new_id,
+                "key": key,
+                "title": title,
+                "description": description,
+                "prompt": prompt,
+                "output_schema_version": output_schema_version,
+                "version": next_version,
+                "enabled": True,
+                "is_custom": True,
+            }
+
+    def delete_custom_lens(self, lens_id: str) -> dict[str, Any]:
+        with self.db.write_transaction() as conn:
+            row = conn.execute(
+                "SELECT id, key, enabled FROM lenses WHERE id = ?",
+                (lens_id,),
+            ).fetchone()
+            if row is None or not int(row["enabled"]):
+                raise DestiladorError(
+                    ErrorCode.NOT_FOUND,
+                    "Lente não encontrada.",
+                    status_code=404,
+                )
+
+            if str(row["key"]).strip().lower() in _DEFAULT_LENS_KEYS:
+                raise DestiladorError(
+                    ErrorCode.CONFLICT,
+                    "Lentes nativas não podem ser excluídas.",
+                    status_code=409,
+                )
+
+            referenced = conn.execute(
+                "SELECT 1 FROM runs WHERE lens_id = ? LIMIT 1",
+                (lens_id,),
+            ).fetchone()
+
+            if referenced is None:
+                conn.execute("DELETE FROM lenses WHERE id = ?", (lens_id,))
+            else:
+                conn.execute("UPDATE lenses SET enabled = 0 WHERE id = ?", (lens_id,))
+
+        return {"id": lens_id, "deleted": True}
 
 
 _ACTIVE_JOB_STATES: tuple[str, ...] = (

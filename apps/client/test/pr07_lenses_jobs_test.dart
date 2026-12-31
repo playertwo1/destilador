@@ -7,12 +7,16 @@ import 'package:destilador_client/features/processing/processing_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-class _FakeApiClient implements DestiladorApiClient {
-  _FakeApiClient({List<LensItem>? initialLenses, JobStatus? currentJob})
-    : lenses = List<LensItem>.from(initialLenses ?? _defaultLenses()),
-      _job = currentJob;
+class _FakeApiClient implements DestiladorApiClient, DestiladorCustomLensesApi {
+  _FakeApiClient({
+    List<LensItem>? initialLenses,
+    JobStatus? currentJob,
+    this.bumpVersionOnUpdate = false,
+  }) : lenses = List<LensItem>.from(initialLenses ?? _defaultLenses()),
+       _job = currentJob;
 
   final List<LensItem> lenses;
+  final bool bumpVersionOnUpdate;
   JobStatus? _job;
 
   int startDistillCalls = 0;
@@ -23,6 +27,10 @@ class _FakeApiClient implements DestiladorApiClient {
 
   int createCustomLensCalls = 0;
   String? lastCreatedLensKey;
+  int updateCustomLensCalls = 0;
+  String? lastUpdatedLensId;
+  int deleteCustomLensCalls = 0;
+  String? lastDeletedLensId;
 
   int getJobCalls = 0;
   int cancelJobCalls = 0;
@@ -90,9 +98,47 @@ class _FakeApiClient implements DestiladorApiClient {
       title: title,
       description: description,
       prompt: prompt,
+      isCustom: true,
     );
     lenses.add(created);
     return created;
+  }
+
+  @override
+  Future<LensItem> updateCustomLens(
+    String lensId, {
+    required String title,
+    required String description,
+    required String prompt,
+  }) async {
+    updateCustomLensCalls += 1;
+    lastUpdatedLensId = lensId;
+    final idx = lenses.indexWhere((item) => item.id == lensId);
+    if (idx < 0) {
+      throw const ApiException(404, 'NOT_FOUND', 'Lente não encontrada.');
+    }
+    final existing = lenses[idx];
+    final updated = LensItem(
+      id: bumpVersionOnUpdate
+          ? '${existing.id}-v${existing.version + 1}'
+          : existing.id,
+      key: existing.key,
+      title: title,
+      description: description,
+      prompt: prompt,
+      version: bumpVersionOnUpdate ? existing.version + 1 : existing.version,
+      enabled: true,
+      isCustom: true,
+    );
+    lenses[idx] = updated;
+    return updated;
+  }
+
+  @override
+  Future<void> deleteCustomLens(String lensId) async {
+    deleteCustomLensCalls += 1;
+    lastDeletedLensId = lensId;
+    lenses.removeWhere((item) => item.id == lensId);
   }
 
   @override
@@ -481,6 +527,170 @@ void main() {
         expect(api.createCustomLensCalls, 1);
         expect(api.lastCreatedLensKey, 'auditoria_api');
         expect(find.text('Auditoria'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'oculta ações de edição/exclusão em lentes nativas e edita lente personalizada atualizando seleção',
+      (tester) async {
+        tester.view.physicalSize = const Size(1000, 1200);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final customLens = const LensItem(
+          id: 'lens-custom-edit',
+          key: 'seguranca_api',
+          title: 'Segurança de API',
+          description: 'Identifica riscos de contrato.',
+          prompt: 'Liste riscos de autenticação com evidência.',
+          isCustom: true,
+        );
+        final api = _FakeApiClient(
+          initialLenses: <LensItem>[
+            ..._FakeApiClient._defaultLenses(),
+            customLens,
+          ],
+          bumpVersionOnUpdate: true,
+        );
+        final store = MemoryClientStateStore();
+
+        await tester.pumpWidget(
+          _wrap(
+            LensesScreen(
+              api: api,
+              stateStore: store,
+              sourceId: 'src-1',
+              onJobStarted: (_) {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Lentes nativas não exibem botões de edição/exclusão
+        expect(find.byKey(const Key('edit_lens_lens-tech')), findsNothing);
+        expect(find.byKey(const Key('delete_lens_lens-tech')), findsNothing);
+
+        // Lente personalizada exibe botões de edição e exclusão
+        expect(
+          find.byKey(const Key('edit_lens_lens-custom-edit')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('delete_lens_lens-custom-edit')),
+          findsOneWidget,
+        );
+
+        // Seleciona a lente personalizada antes de editar
+        await tester.tap(find.byKey(const Key('lens_item_lens-custom-edit')));
+        await tester.pumpAndSettle();
+
+        // Abre diálogo de edição
+        await tester.tap(find.byKey(const Key('edit_lens_lens-custom-edit')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Editar lente personalizada'), findsOneWidget);
+        final keyField = tester.widget<TextFormField>(
+          find.byKey(const Key('custom_lens_key_field')),
+        );
+        expect(keyField.enabled, isFalse);
+
+        await tester.enterText(
+          find.byKey(const Key('custom_lens_title_field')),
+          'Segurança de API v2',
+        );
+        await tester.enterText(
+          find.byKey(const Key('custom_lens_description_field')),
+          'Riscos de autenticação e autorização.',
+        );
+        await tester.enterText(
+          find.byKey(const Key('custom_lens_prompt_field')),
+          'Extraia riscos críticos com timestamp.',
+        );
+        await tester.tap(find.byKey(const Key('custom_lens_submit_button')));
+        await tester.pumpAndSettle();
+
+        expect(api.updateCustomLensCalls, 1);
+        expect(api.lastUpdatedLensId, 'lens-custom-edit');
+        expect(find.text('Segurança de API v2'), findsOneWidget);
+        expect(find.text('Segurança de API'), findsNothing);
+
+        // Inicia destilação e confirma que o novo ID versionado foi enviado
+        final startButton = find.byKey(const Key('start_distill_button'));
+        await tester.ensureVisible(startButton);
+        await tester.tap(startButton);
+        await tester.pumpAndSettle();
+
+        expect(api.startDistillCalls, 1);
+        expect(api.lastLensIds, <String>['lens-custom-edit-v2']);
+      },
+    );
+
+    testWidgets(
+      'exclui lente personalizada após confirmação e remove da seleção',
+      (tester) async {
+        tester.view.physicalSize = const Size(1000, 1200);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final customLens = const LensItem(
+          id: 'lens-custom-del',
+          key: 'conformidade_lgpd',
+          title: 'Conformidade LGPD',
+          description: 'Mapeia menções a dados pessoais.',
+          prompt: 'Extraia obrigações de privacidade.',
+          isCustom: true,
+        );
+        final api = _FakeApiClient(
+          initialLenses: <LensItem>[
+            ..._FakeApiClient._defaultLenses(),
+            customLens,
+          ],
+        );
+        final store = MemoryClientStateStore();
+
+        await tester.pumpWidget(
+          _wrap(
+            LensesScreen(
+              api: api,
+              stateStore: store,
+              sourceId: 'src-1',
+              onJobStarted: (_) {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Seleciona apenas a lente personalizada
+        await tester.tap(find.byKey(const Key('lens_item_lens-custom-del')));
+        await tester.pumpAndSettle();
+        final startButton = find.byKey(const Key('start_distill_button'));
+        expect(tester.widget<FilledButton>(startButton).onPressed, isNotNull);
+
+        // Cancela exclusão -> lente permanece
+        await tester.tap(find.byKey(const Key('delete_lens_lens-custom-del')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('destructive_confirm_dialog')),
+          findsOneWidget,
+        );
+        await tester.tap(find.byKey(const Key('destructive_confirm_cancel')));
+        await tester.pumpAndSettle();
+
+        expect(api.deleteCustomLensCalls, 0);
+        expect(find.text('Conformidade LGPD'), findsOneWidget);
+
+        // Confirma exclusão -> lente é removida e seleção é limpa
+        await tester.tap(find.byKey(const Key('delete_lens_lens-custom-del')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('destructive_confirm_accept')));
+        await tester.pumpAndSettle();
+
+        expect(api.deleteCustomLensCalls, 1);
+        expect(api.lastDeletedLensId, 'lens-custom-del');
+        expect(find.text('Conformidade LGPD'), findsNothing);
+        expect(tester.widget<FilledButton>(startButton).onPressed, isNull);
       },
     );
   });

@@ -153,6 +153,7 @@ def test_seed_default_lenses_and_custom_version(tmp_path: Path) -> None:
         prompt="Extraia ADRs e trade-offs.",
     )
     assert custom["version"] == 1
+    assert custom["is_custom"] is True
     custom_v2 = repo.create_custom_lens(
         key="architecture",
         title="Arquitetura v2",
@@ -160,6 +161,11 @@ def test_seed_default_lenses_and_custom_version(tmp_path: Path) -> None:
         prompt="Extraia ADRs, trade-offs e riscos.",
     )
     assert custom_v2["version"] == 2
+    assert custom_v2["is_custom"] is True
+
+    active_arch = [lens for lens in repo.list_lenses() if lens["key"] == "architecture"]
+    assert len(active_arch) == 1
+    assert active_arch[0]["id"] == custom_v2["id"]
 
 
 def test_evidence_rejects_segment_from_other_transcript(tmp_path: Path) -> None:
