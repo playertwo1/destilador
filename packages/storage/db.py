@@ -420,6 +420,21 @@ class Database:
         finally:
             conn.close()
 
+    def open_readonly_connection(self) -> sqlite3.Connection:
+        """Abre conexão SQLite somente leitura em autocommit para observadores compartilhados."""
+        uri = f"{self.db_path.as_uri()}?mode=ro"
+        conn = sqlite3.connect(
+            uri,
+            uri=True,
+            timeout=5.0,
+            isolation_level=None,
+            check_same_thread=False,
+        )
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA query_only=ON")
+        conn.execute("PRAGMA busy_timeout=5000")
+        return conn
+
     @contextmanager
     def write_transaction(self) -> Iterator[sqlite3.Connection]:
         """Abre transação de escrita serializada com `BEGIN IMMEDIATE`."""

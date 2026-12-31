@@ -362,6 +362,7 @@ class JobStatus {
     this.canRetry = false,
     this.startedAt,
     this.failedLensIds = const <String>[],
+    this.eventId,
   });
 
   static const Set<String> _terminalStates = <String>{
@@ -383,6 +384,7 @@ class JobStatus {
   final bool canRetry;
   final DateTime? startedAt;
   final List<String> failedLensIds;
+  final String? eventId;
 
   bool get isTerminal => _terminalStates.contains(state.toLowerCase());
 
@@ -408,13 +410,14 @@ class JobStatus {
         startedAt == other.startedAt;
   }
 
-  factory JobStatus.fromJson(Map<String, dynamic> json) {
+  factory JobStatus.fromJson(Map<String, dynamic> json, {String? eventId}) {
     final startedRaw =
         (json['started_at'] ?? json['startedAt'] ?? json['created_at'])
             ?.toString();
     final rawTitle = (json['source_title'] ?? json['sourceTitle'])
         ?.toString()
         .trim();
+    final rawEventId = eventId?.trim();
     return JobStatus(
       jobId: (json['job_id'] ?? json['id'] ?? '').toString(),
       sourceId: (json['source_id'] ?? json['sourceId'] ?? '').toString(),
@@ -430,6 +433,9 @@ class JobStatus {
       failedLensIds: _asStringList(
         json['failed_lens_ids'] ?? json['failedLensIds'],
       ),
+      eventId: (rawEventId != null && rawEventId.isNotEmpty)
+          ? rawEventId
+          : null,
     );
   }
 }

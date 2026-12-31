@@ -99,6 +99,8 @@ class _ProcessingScreenState extends State<ProcessingScreen>
   String? _errorMessage;
   String? _sseFallbackNotice;
   _JobStreamMode _streamMode = _JobStreamMode.polling;
+  String? _lastEventId;
+  int _trackingGeneration = 0;
   List<_RetryableLens> _retryableLenses = const <_RetryableLens>[];
   String? _loadedPartialJobId;
 
@@ -115,27 +117,36 @@ class _ProcessingScreenState extends State<ProcessingScreen>
   void dispose() {
     // Fechar o cliente interrompe apenas o stream/polling local; o worker segue ativo.
     WidgetsBinding.instance.removeObserver(this);
-    _sseSub?.cancel();
-    _pollTimer?.cancel();
+    _trackingGeneration += 1;
+    _stopTracking();
     super.dispose();
   }
 
-  void _startTracking() {
+  void _stopTracking() {
     _sseSub?.cancel();
     _sseSub = null;
     _pollTimer?.cancel();
     _pollTimer = null;
+  }
+
+  void _startTracking() {
+    _trackingGeneration += 1;
+    _stopTracking();
+
+    if (!mounted || _pausedForLifecycle) return;
+    final current = _job;
+    if (current != null && current.isTerminal) return;
 
     if (widget.enableSse && widget.api is DestiladorJobEventsApi) {
-      _startSseStream();
+      _startSseStream(_trackingGeneration);
     } else {
       _streamMode = _JobStreamMode.polling;
       _sseFallbackNotice = null;
-      _fetchJob(initial: true);
+      _fetchJob(initial: current == null);
     }
   }
 
-  void _startSseStream() {
+  void _startSseStream(int generation) {
     final eventsApi = widget.api as DestiladorJobEventsApi;
     setState(() {
       _streamMode = _JobStreamMode.sse;
@@ -143,13 +154,30 @@ class _ProcessingScreenState extends State<ProcessingScreen>
     });
 
     try {
-      final stream = eventsApi.watchJobEvents(_activeJobId, follow: true);
+      final stream = eventsApi.watchJobEvents(
+        _activeJobId,
+        lastEventId: _lastEventId,
+        follow: true,
+      );
       _sseSub = stream.listen(
         (status) {
+          if (!mounted ||
+              _pausedForLifecycle ||
+              generation != _trackingGeneration) {
+            return;
+          }
+          final incomingEventId = status.eventId?.trim();
+          if (incomingEventId != null && incomingEventId.isNotEmpty) {
+            _lastEventId = incomingEventId;
+          }
           _applyJobStatus(status);
         },
         onError: (Object error) {
-          if (!mounted) return;
+          if (!mounted ||
+              _pausedForLifecycle ||
+              generation != _trackingGeneration) {
+            return;
+          }
           if (_job != null && _job!.isTerminal) return;
           _activatePollingFallback(
             'Atualização em tempo real indisponível. Atualizando automaticamente '
@@ -157,7 +185,11 @@ class _ProcessingScreenState extends State<ProcessingScreen>
           );
         },
         onDone: () {
-          if (!mounted) return;
+          if (!mounted ||
+              _pausedForLifecycle ||
+              generation != _trackingGeneration) {
+            return;
+          }
           if (_job != null && _job!.isTerminal) return;
           _activatePollingFallback(
             'Conexão em tempo real encerrada antes da conclusão. Atualizando '
@@ -167,6 +199,11 @@ class _ProcessingScreenState extends State<ProcessingScreen>
         cancelOnError: true,
       );
     } catch (_) {
+      if (!mounted ||
+          _pausedForLifecycle ||
+          generation != _trackingGeneration) {
+        return;
+      }
       _activatePollingFallback(
         'Não foi possível iniciar a atualização em tempo real. Atualizando '
         'automaticamente a cada ${widget.pollInterval.inSeconds}s.',
@@ -175,9 +212,8 @@ class _ProcessingScreenState extends State<ProcessingScreen>
   }
 
   void _activatePollingFallback(String reason) {
-    _sseSub?.cancel();
-    _sseSub = null;
-    if (!mounted) return;
+    _stopTracking();
+    if (!mounted || _pausedForLifecycle) return;
     setState(() {
       _streamMode = _JobStreamMode.pollingFallback;
       _sseFallbackNotice = reason;
@@ -192,21 +228,23 @@ class _ProcessingScreenState extends State<ProcessingScreen>
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
       _pausedForLifecycle = true;
-      _pollTimer?.cancel();
-      _pollTimer = null;
+      _trackingGeneration += 1;
+      _stopTracking();
     } else if (state == AppLifecycleState.resumed) {
       final wasPaused = _pausedForLifecycle;
       _pausedForLifecycle = false;
       final current = _job;
       if (wasPaused && (current == null || !current.isTerminal)) {
-        _fetchJob();
+        _startTracking();
       }
     }
   }
 
   void _scheduleNextPoll() {
     _pollTimer?.cancel();
+    _pollTimer = null;
     if (!mounted || _pausedForLifecycle) return;
+    if (_streamMode == _JobStreamMode.sse) return;
     final current = _job;
     if (current != null && current.isTerminal) {
       return;
@@ -263,10 +301,8 @@ class _ProcessingScreenState extends State<ProcessingScreen>
     }
 
     if (status.isTerminal) {
-      _sseSub?.cancel();
-      _sseSub = null;
-      _pollTimer?.cancel();
-    } else if (schedulePollIfActive) {
+      _stopTracking();
+    } else if (schedulePollIfActive && _streamMode != _JobStreamMode.sse) {
       _scheduleNextPoll();
     }
   }
@@ -339,12 +375,17 @@ class _ProcessingScreenState extends State<ProcessingScreen>
   }
 
   Future<void> _fetchJob({bool initial = false}) async {
-    if (_pollInFlight) return;
+    if (_pollInFlight || _pausedForLifecycle) return;
+    if (_streamMode == _JobStreamMode.sse) return;
     _pollInFlight = true;
     _pollTimer?.cancel();
+    _pollTimer = null;
     try {
       final status = await widget.api.getJob(_activeJobId);
-      await _applyJobStatus(status, schedulePollIfActive: true);
+      await _applyJobStatus(
+        status,
+        schedulePollIfActive: _streamMode != _JobStreamMode.sse,
+      );
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() {
@@ -392,9 +433,7 @@ class _ProcessingScreenState extends State<ProcessingScreen>
       });
       widget.onJobUpdated?.call(updated);
       if (updated.isTerminal) {
-        _sseSub?.cancel();
-        _sseSub = null;
-        _pollTimer?.cancel();
+        _stopTracking();
       }
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -424,6 +463,7 @@ class _ProcessingScreenState extends State<ProcessingScreen>
       setState(() {
         _job = nextJob;
         _activeJobId = nextJob.jobId;
+        _lastEventId = null;
         _actionBusy = false;
         _loadedPartialJobId = null;
         _retryableLenses = const <_RetryableLens>[];
@@ -467,6 +507,7 @@ class _ProcessingScreenState extends State<ProcessingScreen>
       setState(() {
         _job = nextJob;
         _activeJobId = nextJob.jobId;
+        _lastEventId = null;
         _actionBusy = false;
         _retryingLensId = null;
         _loadedPartialJobId = null;

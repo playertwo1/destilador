@@ -5,12 +5,13 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from packages.domain.errors import DestiladorError, ErrorCode
 from packages.domain.models import new_uuid, utc_now_iso
-from packages.storage.db import Database
+from packages.storage.db import Database, chunked
 
 PIPELINE_STAGES: tuple[str, ...] = (
     "ingesting",
@@ -218,6 +219,51 @@ class JobRepository:
             if row is None:
                 return None
             return self._status_row_to_dict(row, max_attempts=max_attempts)
+
+    def get_job_statuses_by_ids(
+        self,
+        conn: sqlite3.Connection,
+        job_ids: Sequence[str],
+        max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+    ) -> dict[str, dict[str, Any]]:
+        """Consulta status de múltiplos jobs reutilizando uma conexão SQLite existente."""
+        unique_ids = list(dict.fromkeys(job_ids))
+        if not unique_ids:
+            return {}
+        results: dict[str, dict[str, Any]] = {}
+        for batch in chunked(unique_ids):
+            placeholders = ",".join("?" for _ in batch)
+            rows = conn.execute(
+                f"""
+                SELECT
+                    j.id,
+                    j.source_id,
+                    s.title AS source_title,
+                    j.kind,
+                    j.state,
+                    j.stage,
+                    j.work_done,
+                    j.work_total,
+                    j.attempts,
+                    j.lease_until,
+                    j.heartbeat_at,
+                    j.error_code,
+                    j.idempotency_key,
+                    j.created_at,
+                    j.updated_at,
+                    json_extract(j.params_json, '$._meta.parent_job_id') AS parent_job_id,
+                    json_extract(j.params_json, '$._meta.lease_owner') AS lease_owner,
+                    json_extract(j.params_json, '$._meta.worker_id') AS worker_id
+                FROM jobs j
+                LEFT JOIN sources s ON s.id = j.source_id
+                WHERE j.id IN ({placeholders})
+                """,
+                batch,
+            ).fetchall()
+            for row in rows:
+                item = self._status_row_to_dict(row, max_attempts=max_attempts)
+                results[str(item["id"])] = item
+        return results
 
     @staticmethod
     def _status_row_to_dict(

@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections.abc import AsyncIterator
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Body, Depends, Header, Query
+from fastapi import APIRouter, Body, Depends, Header, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -20,6 +21,7 @@ from packages.providers.provider_resolver import (
 )
 from packages.storage.db import Database
 from packages.storage.jobs import TERMINAL_STATES, JobRepository
+from services.api.job_events import JobEventHub, job_status_signature
 
 MAX_BATCH_DISTILL_ITEMS = 50
 
@@ -131,7 +133,12 @@ def _format_sse(event_id: str, event_name: str, payload: dict[str, Any]) -> str:
     return f"id: {event_id}\nevent: {event_name}\ndata: {data}\n\n"
 
 
-def create_jobs_router(db: Database, auth_dep: Any) -> APIRouter:
+def create_jobs_router(
+    db: Database,
+    auth_dep: Any,
+    *,
+    event_hub: JobEventHub | None = None,
+) -> APIRouter:
     """Cria router autenticado para submissão, acompanhamento, SSE, cancel e retry de jobs."""
     router = APIRouter(
         prefix=f"/{API_VERSION}",
@@ -139,6 +146,7 @@ def create_jobs_router(db: Database, auth_dep: Any) -> APIRouter:
         dependencies=[Depends(auth_dep)],
     )
     repo = JobRepository(db)
+    hub = event_hub or JobEventHub(db)
 
     @router.get("/jobs")
     def list_jobs_endpoint(
@@ -259,6 +267,7 @@ def create_jobs_router(db: Database, auth_dep: Any) -> APIRouter:
 
     @router.get("/jobs/{job_id}/events")
     async def job_events(
+        request: Request,
         job_id: str,
         last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
         follow: Annotated[bool, Query()] = False,
@@ -278,34 +287,49 @@ def create_jobs_router(db: Database, auth_dep: Any) -> APIRouter:
 
             current = initial
             yield _format_sse(str(seq), "job_status", _public_job(current))
-            last_signature = (
-                current["state"],
-                current["stage"],
-                current["work_done"],
-                current["updated_at"],
-            )
+            last_signature = job_status_signature(current)
 
             if not follow or current["state"] in TERMINAL_STATES:
                 return
 
-            for _ in range(60):
-                await asyncio.sleep(0.25)
-                next_job = await asyncio.to_thread(repo.get_job_status, job_id)
-                if next_job is None:
-                    return
-                current = next_job
-                sig = (
-                    current["state"],
-                    current["stage"],
-                    current["work_done"],
-                    current["updated_at"],
-                )
-                if sig != last_signature:
-                    seq += 1
-                    last_signature = sig
-                    yield _format_sse(str(seq), "job_status", _public_job(current))
-                if current["state"] in TERMINAL_STATES:
-                    return
+            queue = hub.subscribe(job_id, initial_signature=last_signature)
+            try:
+                last_activity = time.monotonic()
+                check_interval = min(hub.keepalive_interval, hub.disconnect_check_interval)
+                while True:
+                    if await request.is_disconnected():
+                        return
+
+                    elapsed = time.monotonic() - last_activity
+                    remaining_keepalive = hub.keepalive_interval - elapsed
+                    if remaining_keepalive <= 0:
+                        yield ": keepalive\n\n"
+                        last_activity = time.monotonic()
+                        remaining_keepalive = hub.keepalive_interval
+
+                    wait_timeout = max(0.01, min(remaining_keepalive, check_interval))
+                    try:
+                        next_job = await asyncio.wait_for(queue.get(), timeout=wait_timeout)
+                    except TimeoutError:
+                        if await request.is_disconnected():
+                            return
+                        if time.monotonic() - last_activity >= hub.keepalive_interval:
+                            yield ": keepalive\n\n"
+                            last_activity = time.monotonic()
+                        continue
+
+                    if next_job is None:
+                        return
+                    sig = job_status_signature(next_job)
+                    if sig != last_signature:
+                        seq += 1
+                        last_signature = sig
+                        yield _format_sse(str(seq), "job_status", _public_job(next_job))
+                        last_activity = time.monotonic()
+                    if next_job["state"] in TERMINAL_STATES:
+                        return
+            finally:
+                hub.unsubscribe(job_id, queue)
 
         return StreamingResponse(
             event_stream(),
