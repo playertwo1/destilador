@@ -46,6 +46,7 @@ from packages.providers.url_rss import (
 from packages.storage.blobs import BlobStore
 from packages.storage.db import Database
 from packages.storage.jobs import PIPELINE_STAGES, JobRepository
+from packages.storage.repositories import SettingsRepository
 from services.api.config import ApiConfig
 from services.worker.engine import StageContext, StageHandler, WorkerEngine
 from services.worker.extractor import extract_lenses_for_transcript
@@ -298,7 +299,6 @@ def _build_ingesting_handler(db: Database, data_dir: Path) -> StageHandler:
                 fetch_youtube_captions,
                 youtube_transcript_to_snapshot_bytes,
             )
-            from packages.storage.repositories import SettingsRepository
 
             settings = SettingsRepository(db).get_settings()
             raw_prefs = settings.get("youtube_preferred_languages")

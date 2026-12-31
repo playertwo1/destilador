@@ -487,7 +487,7 @@ class _SearchScreenState extends State<SearchScreen> {
                 const SizedBox(height: DestiladorTokens.space2),
                 Text(
                   'Use palavras-chave, frases curtas ou comandos técnicos para '
-                  'localizar o trecho exato com tempo.',
+                  'localizar o trecho exato.',
                   style: textTheme.bodySmall,
                   textAlign: TextAlign.center,
                 ),

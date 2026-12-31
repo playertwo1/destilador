@@ -364,7 +364,12 @@ def preflight_check_with_canonical(
         else:
             path_ext = Path(urlsplit(canonical_url).path).suffix.lower()
             ext = path_ext or None
-            if adapter_kind == "article":
+            if adapter_kind == "youtube":
+                requires_asr = False
+                warnings.append(
+                    "YouTube (somente legendas públicas): legendas serão importadas sem ASR local."
+                )
+            elif adapter_kind == "article":
                 requires_asr = False
                 warnings.append(
                     "Artigo web: texto extraído localmente, etapa de ASR será ignorada."

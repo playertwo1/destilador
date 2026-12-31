@@ -41,11 +41,20 @@ String formatTranscriptMethodLabel(String method) {
   }
 }
 
-bool isTimedSourceKind(String? kind) {
-  final normalized = (kind ?? '').trim().toLowerCase();
-  return normalized != 'document' && normalized != 'article';
+/// Retorna `false` para fontes puramente textuais (documentos e artigos web).
+bool isTimedSourceKind(String? kind, {String? transcriptMethod}) {
+  final normalizedKind = (kind ?? '').trim().toLowerCase();
+  if (normalizedKind == 'document' || normalizedKind == 'article') {
+    return false;
+  }
+  final normalizedMethod = (transcriptMethod ?? '').trim().toLowerCase();
+  if (normalizedMethod == 'document_extract') {
+    return false;
+  }
+  return true;
 }
 
+/// Rótulo em português claro para o tipo de fonte na biblioteca e no leitor.
 String formatSourceKindLabel(String kind) {
   switch (kind.trim().toLowerCase()) {
     case 'document':
@@ -54,14 +63,108 @@ String formatSourceKindLabel(String kind) {
       return 'Artigo web';
     case 'subtitle':
       return 'Legenda';
+    case 'youtube':
+      return 'YouTube';
+    case 'rss':
+      return 'Podcast / RSS';
     case 'media':
     case 'url':
-    case 'rss':
     default:
       return 'Áudio/Vídeo';
   }
 }
 
+/// Rótulo em português claro para o modo de busca (sem expor FTS5/vetorial).
+String formatSearchModeLabel(String mode, {bool fallback = false}) {
+  if (fallback) {
+    return 'Busca por palavras (modo básico)';
+  }
+  switch (mode.trim().toLowerCase()) {
+    case 'lexical_fallback':
+      return 'Busca por palavras (modo básico)';
+    case 'hybrid':
+    case 'vector':
+    case 'semantic':
+      return 'Busca inteligente';
+    case 'fts':
+    case 'lexical':
+    case 'keyword':
+    default:
+      return 'Busca por palavras';
+  }
+}
+
+/// Rótulo em português claro para o modo de atualização de progresso (sem SSE/Polling).
+String formatStreamModeLabel(String mode) {
+  switch (mode.trim().toLowerCase()) {
+    case 'sse':
+    case 'live':
+    case 'realtime':
+      return 'Tempo real';
+    case 'polling':
+    case 'polling_fallback':
+    case 'pollingfallback':
+    case 'periodic':
+    default:
+      return 'Atualização periódica';
+  }
+}
+
+/// Rótulo em português claro para precisão de marcação da transcrição.
+String formatTranscriptPrecisionLabel(String token) {
+  switch (token.trim().toLowerCase()) {
+    case 'subtitle_segment':
+      return 'Por legenda';
+    case 'word':
+      return 'Por palavra';
+    case 'segment':
+    default:
+      return 'Por trecho';
+  }
+}
+
+/// Rótulo em português claro para o status do provedor.
+String formatProviderStatusLabel(String status) {
+  switch (status.trim().toLowerCase()) {
+    case 'configured':
+    case 'available':
+    case 'ok':
+    case 'ready':
+    case 'reachable':
+      return 'Configurado';
+    case 'missing_key':
+    case 'unconfigured':
+      return 'Chave não configurada';
+    case 'disabled':
+    case 'blocked':
+      return 'Desativado';
+    case 'error':
+    case 'failed':
+      return 'Erro na verificação';
+    case 'unavailable':
+    case 'unreachable':
+    case 'offline':
+    case 'timeout':
+    default:
+      return 'Indisponível';
+  }
+}
+
+/// Rótulo em português claro para padrão de nome de arquivo na exportação.
+String formatExportFilenamePatternLabel(String pattern) {
+  switch (pattern.trim().toLowerCase()) {
+    case 'title_slug':
+      return 'Nome pelo título';
+    case 'date_title_slug':
+      return 'Data + Título';
+    case 'export_id':
+      return 'ID da exportação';
+    default:
+      return 'Nome pelo título';
+  }
+}
+
+/// Rótulo de localização por ordinal para fontes textuais sem linha do tempo.
 String formatSegmentOrdinalLabel(int ordinal) {
   final safeOrdinal = ordinal < 0 ? 0 : ordinal;
   return 'Trecho ${safeOrdinal + 1}';
@@ -187,75 +290,4 @@ String formatByteSize(int bytes) {
     return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
   }
   return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
-}
-
-String formatSearchModeLabel(String mode) {
-  switch (mode.trim().toLowerCase()) {
-    case 'hybrid':
-      return 'Busca inteligente';
-    case 'lexical_fallback':
-      return 'Busca por palavras (modo básico)';
-    case 'lexical':
-    default:
-      return 'Busca por palavras';
-  }
-}
-
-String formatStreamModeLabel(String mode) {
-  switch (mode.trim().toLowerCase()) {
-    case 'sse':
-    case 'live':
-    case 'realtime':
-      return 'Tempo real';
-    case 'polling':
-    case 'polling_fallback':
-    case 'pollingfallback':
-    case 'periodic':
-    default:
-      return 'Atualização periódica';
-  }
-}
-
-String formatTranscriptPrecisionLabel(String token) {
-  switch (token.trim().toLowerCase()) {
-    case 'subtitle_segment':
-      return 'Por legenda';
-    case 'word':
-      return 'Por palavra';
-    case 'segment':
-    default:
-      return 'Por trecho';
-  }
-}
-
-String formatProviderStatusLabel(String status) {
-  switch (status.trim().toLowerCase()) {
-    case 'configured':
-    case 'available':
-    case 'ok':
-    case 'ready':
-      return 'Configurado';
-    case 'unavailable':
-      return 'Indisponível';
-    case 'disabled':
-      return 'Desativado';
-    case 'error':
-    case 'failed':
-      return 'Erro na verificação';
-    default:
-      return 'Indisponível';
-  }
-}
-
-String formatExportFilenamePatternLabel(String pattern) {
-  switch (pattern.trim().toLowerCase()) {
-    case 'title_slug':
-      return 'Nome pelo título';
-    case 'date_title_slug':
-      return 'Data + Título';
-    case 'export_id':
-      return 'ID da exportação';
-    default:
-      return 'Nome pelo título';
-  }
 }

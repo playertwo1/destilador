@@ -625,7 +625,7 @@ class _ImportScreenState extends State<ImportScreen> {
               Text(
                 'Envie arquivos ou links (1 por linha, até 50) e confirme o direito de uso.',
                 style: textTheme.bodyMedium?.copyWith(
-                  color: DestiladorThemeColors.of(context).textSecondary,
+                  color: palette.textSecondary,
                 ),
               ),
               const SizedBox(height: DestiladorTokens.space3),
@@ -670,15 +670,15 @@ class _ImportScreenState extends State<ImportScreen> {
                       ),
                       decoration: BoxDecoration(
                         color: _exceedsBatchLimit
-                            ? DestiladorThemeColors.of(context).dangerSurface
-                            : DestiladorThemeColors.of(context).surface,
+                            ? palette.dangerSurface
+                            : palette.surface,
                         borderRadius: BorderRadius.circular(
                           DestiladorTokens.radiusSm,
                         ),
                         border: Border.all(
                           color: _exceedsBatchLimit
-                              ? DestiladorThemeColors.of(context).danger
-                              : DestiladorThemeColors.of(context).border,
+                              ? palette.danger
+                              : palette.border,
                         ),
                       ),
                       child: Text(
@@ -687,8 +687,8 @@ class _ImportScreenState extends State<ImportScreen> {
                             : '${_parsedEntries.length} ${_parsedEntries.length == 1 ? 'item' : 'itens'} (máx. $_maxBatchItems)',
                         style: textTheme.bodySmall?.copyWith(
                           color: _exceedsBatchLimit
-                              ? DestiladorThemeColors.of(context).danger
-                              : DestiladorThemeColors.of(context).textSecondary,
+                              ? palette.danger
+                              : palette.textSecondary,
                         ),
                       ),
                     ),
@@ -764,7 +764,7 @@ class _ImportScreenState extends State<ImportScreen> {
                     _rejectedAlternatives = const <String>[];
                   }),
                   decoration: const InputDecoration(
-                    hintText: 'https://exemplo.com/artigo ou https://exemplo.com/podcast/feed.xml',
+                    hintText: 'https://exemplo.com/artigo, https://www.youtube.com/watch?v=... ou .../feed.xml',
                   ),
                 ),
                 if (_hasRssEntry) ...[
@@ -857,14 +857,14 @@ class _ImportScreenState extends State<ImportScreen> {
                 child: Container(
                   padding: const EdgeInsets.all(DestiladorTokens.space3),
                   decoration: BoxDecoration(
-                    color: DestiladorThemeColors.of(context).surface,
+                    color: palette.surface,
                     borderRadius: BorderRadius.circular(
                       DestiladorTokens.radiusSm,
                     ),
                     border: Border.all(
                       color: _permissionConfirmed
-                          ? DestiladorThemeColors.of(context).action
-                          : DestiladorThemeColors.of(context).border,
+                          ? palette.action
+                          : palette.border,
                     ),
                   ),
                   child: Row(
@@ -931,18 +931,16 @@ class _ImportScreenState extends State<ImportScreen> {
                 Container(
                   padding: const EdgeInsets.all(DestiladorTokens.space3),
                   decoration: BoxDecoration(
-                    color: DestiladorThemeColors.of(context).dangerSurface,
+                    color: palette.dangerSurface,
                     borderRadius: BorderRadius.circular(
                       DestiladorTokens.radiusSm,
                     ),
-                    border: Border.all(
-                      color: DestiladorThemeColors.of(context).danger,
-                    ),
+                    border: Border.all(color: palette.danger),
                   ),
                   child: Text(
                     _errorMessage!,
                     style: textTheme.bodyMedium?.copyWith(
-                      color: DestiladorThemeColors.of(context).danger,
+                      color: palette.danger,
                     ),
                   ),
                 ),
@@ -979,7 +977,7 @@ class _ImportScreenState extends State<ImportScreen> {
                             height: 16,
                             child: CircularProgressIndicator(
                               strokeWidth: 2,
-                              color: DestiladorThemeColors.of(context).onAction,
+                              color: palette.onAction,
                             ),
                           )
                         : const Icon(Icons.file_upload_outlined),

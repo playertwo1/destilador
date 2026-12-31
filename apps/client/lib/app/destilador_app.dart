@@ -278,6 +278,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
   String? _pendingSharedUrl;
   String? _selectedSourceId;
   String? _selectedSourceTitle;
+  String? _selectedSourceKind;
   SourceItem? _selectedSource;
   String? _selectedResultLensKey;
   String? _highlightSegmentId;
@@ -524,6 +525,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
         _selectedSource = source;
         _selectedSourceId = source.id;
         _selectedSourceTitle = source.title;
+        _selectedSourceKind = source.kind;
         _activeJobId = activeJobId;
         _viewedJobId = activeJobId;
         _panel = _ActivePanel.processing;
@@ -537,6 +539,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
       _selectedSource = source;
       _selectedSourceId = source.id;
       _selectedSourceTitle = source.title;
+      _selectedSourceKind = source.kind;
       _panel = _ActivePanel.sourceDetail;
     });
   }
@@ -551,17 +554,18 @@ class _DestiladorShellState extends State<DestiladorShell> {
       if (sourceId != _selectedSourceId) {
         _selectedResultLensKey = null;
         _selectedSource = null;
+        _selectedSourceKind = null;
       }
       _selectedSourceId = sourceId;
       _selectedSourceTitle = alreadyLoadedTitle ?? 'Carregando fonte...';
       _panel = _ActivePanel.sourceDetail;
     });
     if (alreadyLoadedTitle == null) {
-      unawaited(_resolveExistingSourceTitle(sourceId));
+      unawaited(_resolveExistingSourceMetadata(sourceId));
     }
   }
 
-  Future<void> _resolveExistingSourceTitle(String sourceId) async {
+  Future<void> _resolveExistingSourceMetadata(String sourceId) async {
     try {
       final sources = await widget.apiClient.listSources();
       if (!mounted || _selectedSourceId != sourceId) return;
@@ -578,6 +582,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
           _selectedSourceTitle = match.title.trim().isNotEmpty
               ? match.title
               : 'Fonte';
+          _selectedSourceKind = match.kind;
         } else if (_selectedSourceTitle == 'Carregando fonte...') {
           _selectedSourceTitle = 'Fonte';
         }
@@ -590,6 +595,17 @@ class _DestiladorShellState extends State<DestiladorShell> {
         });
       }
     }
+  }
+
+  void _onExportScope(LibraryExportScope scope) {
+    if (_tabletScaffoldKey.currentState?.isDrawerOpen ?? false) {
+      _tabletScaffoldKey.currentState?.closeDrawer();
+    }
+    setState(() {
+      _exportScope = scope;
+      _exportReturnPanel = _ActivePanel.none;
+      _panel = _ActivePanel.exportSource;
+    });
   }
 
   Future<void> _onJobStarted(String jobId) async {
@@ -805,13 +821,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
           readingApi: _readingApi,
           onNewContent: _openImport,
           onOpenSource: _onOpenSource,
-          onExportScope: (scope) {
-            setState(() {
-              _exportScope = scope;
-              _exportReturnPanel = _ActivePanel.none;
-              _panel = _ActivePanel.exportSource;
-            });
-          },
+          onExportScope: _onExportScope,
           onOpenHighlight: (highlight) {
             _openTranscriptAt(
               sourceId: highlight.sourceId,
@@ -1001,7 +1011,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
           readingApi: _readingApi,
           sourceId: sourceId,
           sourceTitle: title,
-          sourceKind: _selectedSource?.kind,
+          sourceKind: _selectedSourceKind ?? _selectedSource?.kind,
           initialLensKey: _selectedResultLensKey,
           onLensChanged: (lensKey) {
             _selectedResultLensKey = lensKey;
@@ -1045,7 +1055,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
           readingApi: _readingApi,
           sourceId: sourceId,
           sourceTitle: title,
-          sourceKind: _selectedSource?.kind,
+          sourceKind: _selectedSourceKind ?? _selectedSource?.kind,
           highlightSegmentId: _highlightSegmentId,
           highlightStartMs: _highlightStartMs,
           highlightEndMs: _highlightEndMs,
@@ -1685,6 +1695,7 @@ class _DestiladorShellState extends State<DestiladorShell> {
                               _openImport();
                             },
                             onOpenSource: _onOpenSource,
+                            onExportScope: _onExportScope,
                             onConnectOrPair: _showConnectPairDialog,
                             activeJobId: _activeJobId,
                             onOpenActiveJob: (jobId) {
@@ -1900,6 +1911,7 @@ class _FirstRunPairingScreenState extends State<_FirstRunPairingScreen> {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    final palette = DestiladorThemeColors.of(context);
     return Scaffold(
       key: const Key('first_run_pairing_overlay'),
       body: SafeArea(
@@ -1918,7 +1930,7 @@ class _FirstRunPairingScreenState extends State<_FirstRunPairingScreen> {
                       Icon(
                         Icons.devices_outlined,
                         size: 44,
-                        color: DestiladorThemeColors.of(context).action,
+                        color: palette.action,
                       ),
                       const SizedBox(height: DestiladorTokens.space3),
                       Text(
@@ -1930,8 +1942,7 @@ class _FirstRunPairingScreenState extends State<_FirstRunPairingScreen> {
                       Text(
                         'No Destilador do computador, abra Ajustes > Gerar código de pareamento e informe os dados abaixo.',
                         style: textTheme.bodyMedium?.copyWith(
-                          color: DestiladorThemeColors.of(context)
-                              .textSecondary,
+                          color: palette.textSecondary,
                         ),
                         textAlign: TextAlign.center,
                       ),
@@ -1970,7 +1981,7 @@ class _FirstRunPairingScreenState extends State<_FirstRunPairingScreen> {
                         Text(
                           _error!,
                           style: textTheme.bodySmall?.copyWith(
-                            color: DestiladorThemeColors.of(context).danger,
+                            color: palette.danger,
                           ),
                         ),
                       ],
@@ -1984,8 +1995,7 @@ class _FirstRunPairingScreenState extends State<_FirstRunPairingScreen> {
                                 height: 16,
                                 child: CircularProgressIndicator(
                                   strokeWidth: 2,
-                                  color: DestiladorThemeColors.of(context)
-                                      .onAction,
+                                  color: palette.onAction,
                                 ),
                               )
                             : const Icon(Icons.vpn_key_outlined),

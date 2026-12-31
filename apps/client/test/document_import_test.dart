@@ -142,6 +142,9 @@ void main() {
       await tester.tap(find.byKey(const Key('import_permission_checkbox')));
       await tester.pumpAndSettle();
 
+      await tester.ensureVisible(
+        find.byKey(const Key('import_preflight_button')),
+      );
       await tester.tap(find.byKey(const Key('import_preflight_button')));
       await tester.pumpAndSettle();
 

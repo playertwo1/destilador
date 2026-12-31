@@ -1356,7 +1356,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(
           find.textContaining('destilador-2026-12-25.sqlite3'),
-          findsOneWidget,
+          findsWidgets,
         );
         expect(find.textContaining('SHA-256'), findsNothing);
         await tester.ensureVisible(

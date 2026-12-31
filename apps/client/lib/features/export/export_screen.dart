@@ -870,6 +870,14 @@ class _ExportScreenState extends State<ExportScreen> {
                           'Arquivo sugerido: ${_result!.suggestedFilename}',
                           style: textTheme.bodySmall,
                         ),
+                      if (_result!.subtitleOrigin != null &&
+                          _result!.subtitleOrigin!.isNotEmpty)
+                        Text(
+                          'Origem da legenda: ${_result!.subtitleOrigin}',
+                          style: textTheme.bodySmall?.copyWith(
+                            color: palette.warning,
+                          ),
+                        ),
                       ExpansionTile(
                         key: const Key('export_technical_details'),
                         tilePadding: EdgeInsets.zero,
@@ -881,7 +889,9 @@ class _ExportScreenState extends State<ExportScreen> {
                         initiallyExpanded: false,
                         title: Text(
                           'Detalhes técnicos',
-                          style: textTheme.bodySmall,
+                          style: textTheme.labelMedium?.copyWith(
+                            color: palette.textSecondary,
+                          ),
                         ),
                         children: <Widget>[
                           Align(
@@ -895,14 +905,6 @@ class _ExportScreenState extends State<ExportScreen> {
                           ),
                         ],
                       ),
-                      if (_result!.subtitleOrigin != null &&
-                          _result!.subtitleOrigin!.isNotEmpty)
-                        Text(
-                          'Origem da legenda: ${_result!.subtitleOrigin}',
-                          style: textTheme.bodySmall?.copyWith(
-                            color: palette.warning,
-                          ),
-                        ),
                       const SizedBox(height: DestiladorTokens.space3),
                       if (_result!.format.toLowerCase() == 'zip')
                         Container(

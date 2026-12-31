@@ -238,8 +238,19 @@ def create_insights_router(db: Database, auth_dep: Any) -> APIRouter:
                     "Fonte não encontrada.",
                     status_code=404,
                 )
+            latest_tr = conn.execute(
+                """
+                SELECT method
+                FROM transcripts
+                WHERE source_id = ?
+                ORDER BY created_at DESC
+                LIMIT 1
+                """,
+                (source_id,),
+            ).fetchone()
             source_kind = str(source_row["kind"] or "").strip().lower()
-            is_timed = _is_timed_source_kind(source_kind)
+            latest_method = str(latest_tr["method"] or "").strip().lower() if latest_tr else ""
+            is_timed = _is_timed_source_kind(source_kind) and latest_method != "document_extract"
 
             clauses = ["r.source_id = ?"]
             params: list[Any] = [source_id]

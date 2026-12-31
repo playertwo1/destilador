@@ -279,10 +279,12 @@ class _ResultScreenState extends State<ResultScreen> {
     final confirmed = await showDestructiveConfirmDialog(
       context,
       title: 'Excluir destaque salvo?',
-      itemLabel: highlight.formattedRange,
-      message:
-          'Esta ação remove permanentemente o destaque e qualquer nota '
-          'vinculada a ele. A transcrição original não será alterada.',
+      itemLabel: _isTimed ? highlight.formattedRange : 'Trecho destacado',
+      message: _isTimed
+          ? 'Esta ação remove permanentemente o destaque e qualquer nota '
+                'vinculada a ele. A transcrição original não será alterada.'
+          : 'Esta ação remove permanentemente o destaque e qualquer nota '
+                'vinculada a ele. O texto original não será alterado.',
       confirmLabel: 'Excluir',
     );
     if (!confirmed ||
@@ -728,13 +730,11 @@ class _ResultScreenState extends State<ResultScreen> {
                         width: double.infinity,
                         padding: const EdgeInsets.all(DestiladorTokens.space3),
                         decoration: BoxDecoration(
-                          color: DestiladorThemeColors.of(context).surfaceLow,
+                          color: palette.surfaceLow,
                           borderRadius: BorderRadius.circular(
                             DestiladorTokens.radiusSm,
                           ),
-                          border: Border.all(
-                            color: DestiladorThemeColors.of(context).border,
-                          ),
+                          border: Border.all(color: palette.border),
                         ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -747,15 +747,16 @@ class _ResultScreenState extends State<ResultScreen> {
                                 Text(
                                   _evidenceLocationLabel(ev),
                                   style: textTheme.labelLarge?.copyWith(
-                                    color: DestiladorThemeColors.of(context)
-                                        .action,
+                                    color: palette.action,
                                     fontFeatures:
                                         DestiladorTokens.tabularFigures,
                                   ),
                                 ),
                                 if (_isTimed)
                                   Text(
-                                    ev.timestampPrecision,
+                                    formatTranscriptPrecisionLabel(
+                                      ev.timestampPrecision,
+                                    ),
                                     style: textTheme.bodySmall,
                                   ),
                               ],
@@ -765,7 +766,7 @@ class _ResultScreenState extends State<ResultScreen> {
                               Text(
                                 ev.quote,
                                 style: textTheme.bodySmall?.copyWith(
-                                  color: DestiladorThemeColors.of(context).text,
+                                  color: palette.text,
                                 ),
                               ),
                             ],
@@ -785,6 +786,7 @@ class _ResultScreenState extends State<ResultScreen> {
   }
 
   Widget _buildNotesSection(TextTheme textTheme) {
+    final palette = DestiladorThemeColors.of(context);
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(DestiladorTokens.space4),
@@ -811,9 +813,7 @@ class _ResultScreenState extends State<ResultScreen> {
               const SizedBox(height: DestiladorTokens.space2),
               Text(
                 _noteError!,
-                style: textTheme.bodySmall?.copyWith(
-                  color: DestiladorThemeColors.of(context).danger,
-                ),
+                style: textTheme.bodySmall?.copyWith(color: palette.danger),
               ),
             ],
             const SizedBox(height: DestiladorTokens.space3),
@@ -835,13 +835,11 @@ class _ResultScreenState extends State<ResultScreen> {
                   width: double.infinity,
                   padding: const EdgeInsets.all(DestiladorTokens.space3),
                   decoration: BoxDecoration(
-                    color: DestiladorThemeColors.of(context).bg,
+                    color: palette.bg,
                     borderRadius: BorderRadius.circular(
                       DestiladorTokens.radiusSm,
                     ),
-                    border: Border.all(
-                      color: DestiladorThemeColors.of(context).border,
-                    ),
+                    border: Border.all(color: palette.border),
                   ),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -865,8 +863,7 @@ class _ResultScreenState extends State<ResultScreen> {
                               )
                             : Icon(
                                 Icons.delete_outline,
-                                color: DestiladorThemeColors.of(context)
-                                    .textSecondary,
+                                color: palette.textSecondary,
                               ),
                       ),
                     ],
@@ -879,9 +876,7 @@ class _ResultScreenState extends State<ResultScreen> {
               const SizedBox(height: DestiladorTokens.space4),
               Text(
                 'Destaques salvos (${_highlights.length})',
-                style: textTheme.titleSmall?.copyWith(
-                  color: DestiladorThemeColors.of(context).warning,
-                ),
+                style: textTheme.titleSmall?.copyWith(color: palette.warning),
               ),
               const SizedBox(height: DestiladorTokens.space2),
               for (final hl in _highlights) ...<Widget>[
@@ -889,13 +884,11 @@ class _ResultScreenState extends State<ResultScreen> {
                   key: Key('result-highlight-${hl.id}'),
                   width: double.infinity,
                   decoration: BoxDecoration(
-                    color: DestiladorThemeColors.of(context).bg,
+                    color: palette.bg,
                     borderRadius: BorderRadius.circular(
                       DestiladorTokens.radiusSm,
                     ),
-                    border: Border.all(
-                      color: DestiladorThemeColors.of(context).border,
-                    ),
+                    border: Border.all(color: palette.border),
                   ),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -936,9 +929,7 @@ class _ResultScreenState extends State<ResultScreen> {
                                         Text(
                                           _highlightLocationLabel(hl),
                                           style: textTheme.labelLarge?.copyWith(
-                                            color: DestiladorThemeColors.of(
-                                              context,
-                                            ).warning,
+                                            color: palette.warning,
                                             fontFeatures:
                                                 DestiladorTokens.tabularFigures,
                                           ),
@@ -953,8 +944,7 @@ class _ResultScreenState extends State<ResultScreen> {
                                     Text(
                                       hl.quote,
                                       style: textTheme.bodySmall?.copyWith(
-                                        color: DestiladorThemeColors.of(context)
-                                            .text,
+                                        color: palette.text,
                                       ),
                                     ),
                                     if (hl.note != null &&
@@ -963,9 +953,7 @@ class _ResultScreenState extends State<ResultScreen> {
                                       Text(
                                         hl.note!,
                                         style: textTheme.bodySmall?.copyWith(
-                                          color: DestiladorThemeColors.of(
-                                            context,
-                                          ).warning,
+                                          color: palette.warning,
                                         ),
                                       ),
                                     ],
@@ -992,8 +980,7 @@ class _ResultScreenState extends State<ResultScreen> {
                               )
                             : Icon(
                                 Icons.delete_outline,
-                                color: DestiladorThemeColors.of(context)
-                                    .textSecondary,
+                                color: palette.textSecondary,
                               ),
                       ),
                     ],

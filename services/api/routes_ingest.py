@@ -139,7 +139,9 @@ def _finalize_staged_upload_sync(
     created_at = utc_now_iso()
     kind = "subtitle" if is_subtitle else ("document" if is_document else "media")
     duration_ms = (
-        max(s.end_ms for s in parsed_segments) if (parsed_segments and not is_document) else None
+        None
+        if is_document
+        else (max(s.end_ms for s in parsed_segments) if parsed_segments else None)
     )
 
     with db.write_transaction() as conn:
@@ -576,7 +578,6 @@ def create_ingest_router(
                     status_code=404,
                 )
             source_kind = str(source_row["kind"] or "").strip().lower()
-            is_timed = source_kind not in ("document", "article")
             rows = conn.execute(
                 """
                 SELECT
@@ -590,12 +591,22 @@ def create_ingest_router(
                 """,
                 (source_id,),
             ).fetchall()
+        non_timed_kind = source_kind in ("document", "article")
+        items: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            method = str(item.get("method") or "").strip().lower()
+            item_is_timed = (not non_timed_kind) and method != "document_extract"
+            item["source_kind"] = source_kind
+            item["is_timed"] = item_is_timed
+            items.append(item)
+        is_timed = (not non_timed_kind) and (
+            not items or any(bool(item["is_timed"]) for item in items)
+        )
         return {
             "source_kind": source_kind,
             "is_timed": is_timed,
-            "items": [
-                {**dict(row), "source_kind": source_kind, "is_timed": is_timed} for row in rows
-            ],
+            "items": items,
         }
 
     @router.get("/v1/transcripts/{transcript_id}/segments")

@@ -6,6 +6,7 @@ import '../../core/models.dart';
 import '../../core/models_pr08.dart';
 import '../../core/taxonomy_loader.dart';
 import '../../core/theme.dart';
+import '../../core/ui_labels.dart';
 import '../../shared/destructive_confirm_dialog.dart';
 import '../../shared/filter_chip_dropdown.dart';
 import '../../shared/inline_error_banner.dart';
@@ -1839,8 +1840,9 @@ class _SourceTile extends StatelessWidget {
     final textTheme = Theme.of(context).textTheme;
     final palette = DestiladorThemeColors.of(context);
     final isBusy = isDeleting || isOrganizing;
+    final isTimed = isTimedSourceKind(item.kind);
     return Material(
-      color: palette.surface,
+      color: selected ? palette.accentSurface : palette.surface,
       borderRadius: BorderRadius.circular(DestiladorTokens.radiusLg),
       child: InkWell(
         onTap: isBusy ? null : (selectionMode ? onToggleSelected : onTap),
@@ -1946,7 +1948,7 @@ class _SourceTile extends StatelessWidget {
                       ),
                     ),
                   ),
-                  if (item.isTimed)
+                  if (isTimed)
                     Text(
                       item.formattedDuration,
                       style: textTheme.bodySmall?.copyWith(

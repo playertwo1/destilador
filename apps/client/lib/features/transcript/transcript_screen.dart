@@ -136,30 +136,6 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
   int? _anchorIndex;
   int _scrollEpoch = 0;
 
-  @override
-  void initState() {
-    super.initState();
-    _ownsMediaPlayer = widget.mediaPlayer == null;
-    _mediaPlayer = widget.mediaPlayer ?? AudioPlayersTranscriptPlayer();
-    _posSub = _mediaPlayer.onPositionChanged.listen(_onMediaPositionChanged);
-    _playingSub = _mediaPlayer.onPlayingChanged.listen((playing) {
-      if (!mounted) return;
-      setState(() => _isPlaying = playing);
-    });
-
-    _activeHighlightSegmentId = widget.highlightSegmentId;
-    _activeStartMs = widget.highlightStartMs;
-    _activeEndMs = widget.highlightEndMs;
-    if (_activeStartMs != null) {
-      _seekController.text = formatDurationMs(_activeStartMs);
-    }
-    _loadTranscript();
-    _loadHighlights();
-    if (_isTimed) {
-      _probeLocalMedia();
-    }
-  }
-
   bool get _isTimed {
     final active = _activeTranscript;
     if (active?.isTimed != null) return active!.isTimed!;
@@ -196,6 +172,30 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
       return hl.formattedRange;
     }
     return 'Trecho';
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _ownsMediaPlayer = widget.mediaPlayer == null;
+    _mediaPlayer = widget.mediaPlayer ?? AudioPlayersTranscriptPlayer();
+    _posSub = _mediaPlayer.onPositionChanged.listen(_onMediaPositionChanged);
+    _playingSub = _mediaPlayer.onPlayingChanged.listen((playing) {
+      if (!mounted) return;
+      setState(() => _isPlaying = playing);
+    });
+
+    _activeHighlightSegmentId = widget.highlightSegmentId;
+    _activeStartMs = widget.highlightStartMs;
+    _activeEndMs = widget.highlightEndMs;
+    if (_activeStartMs != null) {
+      _seekController.text = formatDurationMs(_activeStartMs);
+    }
+    _loadTranscript();
+    _loadHighlights();
+    if (_isTimed) {
+      _probeLocalMedia();
+    }
   }
 
   @override
@@ -562,6 +562,20 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
   }
 
   void _jumpToHighlight(HighlightItem highlight) {
+    if (!_isTimed) {
+      final idx = _segments.indexWhere((s) => s.id == highlight.segmentId);
+      setState(() {
+        _activeHighlightSegmentId = highlight.segmentId;
+        if (idx >= 0) {
+          _anchorIndex = idx;
+          _scrollEpoch += 1;
+        }
+      });
+      _showSnackBar(
+        'Destaque localizado em ${_highlightLocationLabel(highlight)}.',
+      );
+      return;
+    }
     _seekToMs(
       highlight.startMs,
       explicitSegmentId: highlight.segmentId,
@@ -755,12 +769,18 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
     final confirmed = await showDestructiveConfirmDialog(
       context,
       title: 'Remover destaque?',
-      itemLabel: highlight.formattedRange,
+      itemLabel: _highlightLocationLabel(highlight),
       message: hasNote
-          ? 'Este destaque possui uma nota pessoal vinculada que também será '
-                'removida. A transcrição original não será alterada.'
-          : 'Esta ação remove o destaque salvo deste trecho. A transcrição '
-                'original não será alterada.',
+          ? (_isTimed
+                ? 'Este destaque possui uma nota pessoal vinculada que também será '
+                      'removida. A transcrição original não será alterada.'
+                : 'Este destaque possui uma nota pessoal vinculada que também será '
+                      'removida. O texto original não será alterado.')
+          : (_isTimed
+                ? 'Esta ação remove o destaque salvo deste trecho. A transcrição '
+                      'original não será alterada.'
+                : 'Esta ação remove o destaque salvo deste trecho. O texto '
+                      'original não será alterado.'),
       confirmLabel: 'Remover',
     );
     if (!confirmed ||
@@ -802,6 +822,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
   Future<void> _openHighlightNoteDialog(
     SegmentItem segment, {
     HighlightItem? existingHighlight,
+    int? segmentIndex,
   }) async {
     final result = await showDialog<String?>(
       context: context,
@@ -825,7 +846,9 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
     final palette = DestiladorThemeColors.of(context);
-    final precision = _deriveDeclaredPrecision(_activeTranscript);
+    final precision = formatTranscriptPrecisionLabel(
+      _deriveDeclaredPrecision(_activeTranscript),
+    );
     final highlightedIndex = _findHighlightedIndex();
     final effectiveAnchor =
         (_anchorIndex != null &&
@@ -942,6 +965,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
                     ),
                     child: _buildSegmentRow(
                       segment,
+                      segIndex,
                       textTheme,
                       palette,
                       anchorKey: segIndex == highlightedIndex
@@ -970,6 +994,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
                     ),
                     child: _buildSegmentRow(
                       segment,
+                      segIndex,
                       textTheme,
                       palette,
                       anchorKey: segIndex == highlightedIndex
@@ -1008,6 +1033,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
               padding: const EdgeInsets.only(bottom: DestiladorTokens.space2),
               child: _buildSegmentRow(
                 segment,
+                segIndex,
                 textTheme,
                 palette,
                 anchorKey: segIndex == highlightedIndex
@@ -1082,6 +1108,8 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
         : (isTimed
               ? 'Fonte local (use o tempo abaixo para localizar na mídia original)'
               : 'Documento local importado');
+    final effectiveKind =
+        widget.sourceKind ?? _activeTranscript?.sourceKind ?? 'document';
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1102,6 +1130,26 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
                   runSpacing: DestiladorTokens.space2,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: <Widget>[
+                    if (!isTimed)
+                      Container(
+                        key: const Key('transcript-source-kind-badge'),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: palette.accentSurface,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: palette.action),
+                        ),
+                        child: Text(
+                          formatSourceKindLabel(effectiveKind),
+                          style: textTheme.labelMedium?.copyWith(
+                            color: palette.action,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
                     if (isTimed && _mediaAvailable)
                       FilledButton.icon(
                         key: const Key('transcript-media-play-toggle'),
@@ -1212,7 +1260,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
                                 border: Border.all(color: palette.action),
                               ),
                               child: Text(
-                                formatTranscriptPrecisionLabel(precision),
+                                precision,
                                 style: textTheme.labelMedium?.copyWith(
                                   color: palette.action,
                                 ),
@@ -1420,6 +1468,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
 
   Widget _buildSegmentRow(
     SegmentItem segment,
+    int segmentIndex,
     TextTheme textTheme,
     DestiladorThemeColors palette, {
     Key? anchorKey,
@@ -1428,6 +1477,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
     final savedHighlight = _highlightForSegment(segment.id);
     final isSaved = savedHighlight != null;
     final isBusy = _busySegmentIds.contains(segment.id);
+    final locationLabel = _segmentLocationLabel(segment);
 
     final Color bgColor;
     final Color borderColor;
@@ -1446,7 +1496,6 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
       borderWidth = 1;
     }
 
-    final locationLabel = _segmentLocationLabel(segment);
     return Semantics(
       key: anchorKey,
       selected: highlighted || isSaved,
@@ -1517,7 +1566,10 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
                     tooltip: 'Destacar com nota',
                     onPressed: isBusy
                         ? null
-                        : () => _openHighlightNoteDialog(segment),
+                        : () => _openHighlightNoteDialog(
+                            segment,
+                            segmentIndex: segmentIndex,
+                          ),
                     icon: Icon(
                       Icons.note_add_outlined,
                       color: palette.textSecondary,
@@ -1532,6 +1584,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
                         : () => _openHighlightNoteDialog(
                             segment,
                             existingHighlight: savedHighlight,
+                            segmentIndex: segmentIndex,
                           ),
                     icon: Icon(
                       Icons.edit_note_outlined,
