@@ -778,15 +778,51 @@ void main() {
       );
       expect(transcriptCheckbox.value, isFalse);
 
-      // Seleciona formato SRT e informa destino local temporário
+      // Seleciona formato SRT; seção de caminho manual começa recolhida no desktop
       await tester.tap(find.widgetWithText(ChoiceChip, 'SRT'));
       await tester.pump();
+      expect(
+        find.widgetWithText(TextField, 'Caminho local do arquivo'),
+        findsNothing,
+      );
+      expect(find.text('Salvar exportação'), findsNothing);
+      expect(
+        find.byKey(const Key('export_native_save_share_button')),
+        findsOneWidget,
+      );
+
+      // Expande seção avançada de caminho manual no desktop
+      await tester.ensureVisible(
+        find.byKey(const Key('export_advanced_local_path')),
+      );
+      await tester.tap(find.byKey(const Key('export_advanced_local_path')));
+      await tester.pumpAndSettle();
+
+      // Rejeita caminhos relativos POSIX e Windows sem gravar em disco
+      for (final relativePath in const <String>[
+        'saida.srt',
+        r'sub\saida.srt',
+      ]) {
+        await tester.enterText(
+          find.widgetWithText(TextField, 'Caminho local do arquivo'),
+          relativePath,
+        );
+        await tester.ensureVisible(find.text('Salvar exportação'));
+        await tester.tap(find.text('Salvar exportação'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('caminho absoluto'), findsOneWidget);
+        expect(find.textContaining('Salvar como…'), findsWidgets);
+        expect(File(relativePath).existsSync(), isFalse);
+      }
+
+      // Informa destino local absoluto temporário
       await tester.enterText(
         find.widgetWithText(TextField, 'Caminho local do arquivo'),
         targetPath,
       );
 
       // Gera prévia
+      await tester.ensureVisible(find.text('Gerar prévia'));
       await tester.tap(find.text('Gerar prévia'));
       await tester.pumpAndSettle();
 
@@ -802,7 +838,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('SHA-256: abc123def456'), findsOneWidget);
 
-      // Salva localmente
+      // Salva localmente e exibe caminho absoluto salvo + contagem de bytes
       await tester.ensureVisible(find.text('Salvar exportação'));
       await tester.tap(find.text('Salvar exportação'));
       await tester.pumpAndSettle();
@@ -812,6 +848,12 @@ void main() {
       expect(
         savedFile.readAsStringSync(encoding: utf8),
         contains('Trecho UTF-8 café.'),
+      );
+      expect(
+        find.text(
+          'Exportação salva em: ${savedFile.absolute.path} (${savedFile.lengthSync()} bytes).',
+        ),
+        findsOneWidget,
       );
       expect(
         find.textContaining('Integrações externas (Lúmen / Segundamente)'),
@@ -904,8 +946,28 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       await tester.scrollUntilVisible(
+        find.byKey(const Key('export_native_save_share_button')),
+        300,
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      final nativeSaveSize = tester.getSize(
+        find.byKey(const Key('export_native_save_share_button')),
+      );
+      expect(nativeSaveSize.height, greaterThanOrEqualTo(48));
+
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('export_advanced_local_path')),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(find.byKey(const Key('export_advanced_local_path')));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      await tester.scrollUntilVisible(
         find.widgetWithText(FilledButton, 'Salvar exportação'),
         300,
+        scrollable: find.byType(Scrollable).first,
       );
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
@@ -1191,26 +1253,46 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      await tester.ensureVisible(
+        find.byKey(const Key('export_advanced_local_path')),
+      );
+      await tester.tap(find.byKey(const Key('export_advanced_local_path')));
+      await tester.pumpAndSettle();
+
       await tester.enterText(
         find.widgetWithText(TextField, 'Caminho local do arquivo'),
         targetPath,
       );
 
       // Marca includeTranscript = true e gera prévia
+      await tester.ensureVisible(
+        find.widgetWithText(CheckboxListTile, 'Incluir transcrição integral'),
+      );
       await tester.tap(
         find.widgetWithText(CheckboxListTile, 'Incluir transcrição integral'),
       );
       await tester.pump();
+      await tester.ensureVisible(find.text('Gerar prévia'));
       await tester.tap(find.text('Gerar prévia'));
       await tester.pumpAndSettle();
 
       expect(api.lastIncludeTranscript, isTrue);
+      await tester.scrollUntilVisible(
+        find.textContaining('TRANSCRICAO_INTEGRAL_COMPLETA'),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
       expect(
         find.textContaining('TRANSCRICAO_INTEGRAL_COMPLETA'),
         findsOneWidget,
       );
 
       // Desmarca includeTranscript = false e clica diretamente em Salvar exportação
+      await tester.scrollUntilVisible(
+        find.widgetWithText(CheckboxListTile, 'Incluir transcrição integral'),
+        -300,
+        scrollable: find.byType(Scrollable).first,
+      );
       await tester.tap(
         find.widgetWithText(CheckboxListTile, 'Incluir transcrição integral'),
       );
@@ -1222,7 +1304,11 @@ void main() {
         findsNothing,
       );
 
-      await tester.ensureVisible(find.text('Salvar exportação'));
+      await tester.scrollUntilVisible(
+        find.text('Salvar exportação'),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
       await tester.tap(find.text('Salvar exportação'));
       await tester.pumpAndSettle();
 
@@ -1289,10 +1375,14 @@ void main() {
       expect(api.lastMarkdownPreset, 'default');
       expect(api.lastIncludeFrontmatter, isFalse);
       expect(api.lastFilenamePattern, 'title_slug');
-      final pathField = tester.widget<TextField>(
-        find.widgetWithText(TextField, 'Caminho local do arquivo'),
+      expect(
+        find.byKey(const Key('export_suggested_filename')),
+        findsOneWidget,
       );
-      expect(pathField.controller?.text, 'episodio-de-teste.md');
+      expect(
+        find.text('Arquivo sugerido: episodio-de-teste.md'),
+        findsOneWidget,
+      );
 
       // Troca para Obsidian -> ativa frontmatter, persiste e atualiza prévia automaticamente
       await tester.tap(find.widgetWithText(ChoiceChip, 'Obsidian'));
@@ -1304,11 +1394,23 @@ void main() {
       expect(api.patchedSettings.last['export_markdown_preset'], 'obsidian');
       expect(api.patchedSettings.last['export_include_frontmatter'], isTrue);
 
-      // Troca padrão de nome para Data + Título -> atualiza prévia e campo de destino sugerido
+      // Troca padrão de nome para Data + Título -> atualiza prévia e nome sugerido sem preencher caminho manual
       await tester.tap(find.widgetWithText(ChoiceChip, 'Data + Título'));
       await tester.pumpAndSettle();
       expect(api.lastFilenamePattern, 'date_title_slug');
-      expect(pathField.controller?.text, '2026-12-25-episodio-de-teste.md');
+      expect(
+        find.text('Arquivo sugerido: 2026-12-25-episodio-de-teste.md'),
+        findsOneWidget,
+      );
+      await tester.ensureVisible(
+        find.byKey(const Key('export_advanced_local_path')),
+      );
+      await tester.tap(find.byKey(const Key('export_advanced_local_path')));
+      await tester.pumpAndSettle();
+      final pathField = tester.widget<TextField>(
+        find.widgetWithText(TextField, 'Caminho local do arquivo'),
+      );
+      expect(pathField.controller?.text, isEmpty);
 
       // Copia Markdown para área de transferência
       await tester.ensureVisible(find.text('Copiar Markdown'));
@@ -1322,6 +1424,8 @@ void main() {
       );
 
       // Ao trocar para TXT, controles exclusivos de MD desaparecem
+      await tester.ensureVisible(find.widgetWithText(ChoiceChip, 'TXT'));
+      await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(ChoiceChip, 'TXT'));
       await tester.pumpAndSettle();
       expect(find.text('Preset Markdown'), findsNothing);
@@ -1402,6 +1506,38 @@ void main() {
         find.byKey(const Key('export_include_notes_checkbox')),
         findsNothing,
       );
+    },
+  );
+
+  testWidgets(
+    'Tela 09 no modo mobile exibe Compartilhar arquivo como ação única e oculta caminho manual avançado',
+    (WidgetTester tester) async {
+      final api = _FakeReadingApi();
+      await tester.pumpWidget(
+        _wrapScreen(
+          ExportScreen(
+            readingApi: api,
+            sourceId: 'src-1',
+            sourceTitle: 'Episódio Mobile',
+            isMobile: true,
+          ),
+          size: const Size(390, 844),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('export_native_save_share_button')),
+        300,
+      );
+      expect(find.text('Compartilhar arquivo'), findsOneWidget);
+      expect(find.text('Salvar como…'), findsNothing);
+      expect(find.byKey(const Key('export_advanced_local_path')), findsNothing);
+      expect(
+        find.widgetWithText(TextField, 'Caminho local do arquivo'),
+        findsNothing,
+      );
+      expect(find.text('Salvar exportação'), findsNothing);
     },
   );
 }

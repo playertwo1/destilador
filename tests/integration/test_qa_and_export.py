@@ -1697,3 +1697,45 @@ def test_export_blank_group_filter_never_widens_to_whole_library(
         create_export(db, exports_dir, fmt=fmt, **blank_filter)
     assert exc.value.status_code == 422
     assert not exports_dir.exists() or not list(exports_dir.iterdir())
+
+
+def test_multi_source_srt_export_returns_422_validation_error(tmp_path: Path) -> None:
+    """Exportação SRT com múltiplas fontes retorna HTTP 422 sem gravar arquivo."""
+    db = Database(tmp_path / "destilador.sqlite")
+    db.migrate()
+    exports_dir = tmp_path / "exports"
+
+    s1, _, _ = _seed_source(
+        db,
+        title="Episódio 1",
+        segments=[(0, 4_000, "Primeiro segmento da fonte um.")],
+    )
+    s2, _, _ = _seed_source(
+        db,
+        title="Episódio 2",
+        segments=[(0, 4_000, "Primeiro segmento da fonte dois.")],
+    )
+
+    col = CollectionRepository(db).create_collection("Colecao SRT")
+    CollectionRepository(db).attach_sources(col["id"], [s1, s2])
+
+    client = _make_client(db, exports_dir)
+    headers = _auth_headers()
+
+    resp_batch = client.post(
+        "/v1/exports",
+        headers=headers,
+        json={"scope_source_ids": [s1, s2], "format": "srt"},
+    )
+    assert resp_batch.status_code == 422
+    assert resp_batch.json()["error"]["code"] == "VALIDATION_ERROR"
+
+    resp_col = client.post(
+        "/v1/exports",
+        headers=headers,
+        json={"collection_id": col["id"], "format": "srt"},
+    )
+    assert resp_col.status_code == 422
+    assert resp_col.json()["error"]["code"] == "VALIDATION_ERROR"
+
+    assert not exports_dir.exists() or not list(exports_dir.iterdir())

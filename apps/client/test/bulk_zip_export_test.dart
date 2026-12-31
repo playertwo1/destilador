@@ -519,4 +519,99 @@ void main() {
       expect(find.byType(LibraryScreen), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'ExportScreen disables SRT chip for multi-source scope, shows single-source note, and falls back to ZIP when switching scope',
+    (tester) async {
+      final readingApi = _BulkExportReadingApi();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildDestiladorTheme(),
+          home: ExportScreen(
+            readingApi: readingApi,
+            collectionId: 'col-eng',
+            collectionName: 'Engenharia',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final srtChip = tester.widget<ChoiceChip>(
+        find.widgetWithText(ChoiceChip, 'SRT'),
+      );
+      expect(srtChip.onSelected, isNull);
+      expect(srtChip.selected, isFalse);
+      expect(
+        find.byKey(const Key('export_srt_single_source_note')),
+        findsOneWidget,
+      );
+      expect(
+        find.text(
+          'SRT está disponível apenas para exportação de uma única fonte.',
+        ),
+        findsOneWidget,
+      );
+
+      // Tapping disabled SRT keeps ZIP selected
+      await tester.tap(find.widgetWithText(ChoiceChip, 'SRT'));
+      await tester.pumpAndSettle();
+      final zipChip = tester.widget<ChoiceChip>(
+        find.widgetWithText(ChoiceChip, 'ZIP'),
+      );
+      expect(zipChip.selected, isTrue);
+
+      // Switching a mounted screen from single-source SRT to multi-source falls back to ZIP
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildDestiladorTheme(),
+          home: ExportScreen(
+            key: const Key('switching_export_screen'),
+            readingApi: readingApi,
+            sourceId: 'src-1',
+            sourceTitle: 'Fonte Única',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.widgetWithText(ChoiceChip, 'SRT'));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'SRT'))
+            .selected,
+        isTrue,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildDestiladorTheme(),
+          home: ExportScreen(
+            key: const Key('switching_export_screen'),
+            readingApi: readingApi,
+            scopeSourceIds: const <String>['src-1', 'src-2'],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        tester
+            .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'ZIP'))
+            .selected,
+        isTrue,
+      );
+      expect(
+        tester
+            .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'SRT'))
+            .onSelected,
+        isNull,
+      );
+      expect(
+        find.byKey(const Key('export_srt_single_source_note')),
+        findsOneWidget,
+      );
+    },
+  );
 }

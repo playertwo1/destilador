@@ -1358,6 +1358,13 @@ def _render_json(
 
 
 def _render_srt(bundle: list[dict[str, Any]]) -> str:
+    if len(bundle) > 1:
+        raise DestiladorError(
+            ErrorCode.VALIDATION_ERROR,
+            "Exportação em formato SRT suporta apenas uma única fonte por vez.",
+            status_code=422,
+        )
+
     all_segments: list[dict[str, Any]] = []
     for entry in bundle:
         all_segments.extend(entry["segments"])
