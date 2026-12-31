@@ -27,6 +27,7 @@ class ExportScreen extends StatefulWidget {
     this.tagLabels,
     this.onBack,
     this.fileService,
+    this.isMobile,
   });
 
   final DestiladorReadingApi readingApi;
@@ -39,6 +40,7 @@ class ExportScreen extends StatefulWidget {
   final List<String>? tagLabels;
   final VoidCallback? onBack;
   final PlatformFileService? fileService;
+  final bool? isMobile;
 
   @override
   State<ExportScreen> createState() => _ExportScreenState();
@@ -78,10 +80,12 @@ class _ExportScreenState extends State<ExportScreen> {
   bool _busy = false;
   String? _error;
   String? _saveStatus;
-  String? _lastAutoSuggestedFilename;
   ExportResult? _result;
   List<int>? _downloadedBytes;
   String? _previewText;
+
+  bool get _isMobile =>
+      widget.isMobile ?? (Platform.isAndroid || Platform.isIOS);
 
   bool get _hasCollectionScope =>
       widget.collectionId != null && widget.collectionId!.trim().isNotEmpty;
@@ -162,6 +166,15 @@ class _ExportScreenState extends State<ExportScreen> {
   }
 
   @override
+  void didUpdateWidget(covariant ExportScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_isMultiSourceScope && _format == 'srt') {
+      _format = 'zip';
+      _invalidatePreview();
+    }
+  }
+
+  @override
   void dispose() {
     _destinationController.dispose();
     super.dispose();
@@ -215,14 +228,12 @@ class _ExportScreenState extends State<ExportScreen> {
     _error = null;
   }
 
-  void _applySuggestedFilename(ExportResult result) {
-    final suggested = result.suggestedFilename?.trim();
-    if (suggested == null || suggested.isEmpty) return;
-    final current = _destinationController.text.trim();
-    if (current.isEmpty || current == _lastAutoSuggestedFilename) {
-      _destinationController.text = suggested;
-      _lastAutoSuggestedFilename = suggested;
+  String get _resolvedSuggestedFilename {
+    final suggested = _result?.suggestedFilename?.trim();
+    if (suggested != null && suggested.isNotEmpty) {
+      return suggested;
     }
+    return _fallbackSuggestedFilename();
   }
 
   Future<ExportResult> _requestExport() {
@@ -262,7 +273,6 @@ class _ExportScreenState extends State<ExportScreen> {
         _result = result;
         _downloadedBytes = bytes;
         _previewText = preview;
-        _applySuggestedFilename(result);
         _busy = false;
       });
     } on ApiException catch (e) {
@@ -365,11 +375,8 @@ class _ExportScreenState extends State<ExportScreen> {
         _result = result;
         _downloadedBytes = bytes;
         _previewText = _decodePreviewIfText(result, bytes);
-        _applySuggestedFilename(result);
       }
-      final suggested = _result?.suggestedFilename?.trim().isNotEmpty == true
-          ? _result!.suggestedFilename!.trim()
-          : _fallbackSuggestedFilename();
+      final suggested = _resolvedSuggestedFilename;
       final savedPath = await _fileService.saveOrShareExport(
         suggestedFilename: suggested,
         bytes: _downloadedBytes!,
@@ -379,7 +386,7 @@ class _ExportScreenState extends State<ExportScreen> {
       setState(() {
         _busy = false;
         if (savedPath != null && savedPath.isNotEmpty) {
-          _saveStatus = (Platform.isAndroid || Platform.isIOS)
+          _saveStatus = _isMobile
               ? 'Exportação pronta para compartilhar ($suggested).'
               : 'Exportação salva em: $savedPath';
         }
@@ -403,12 +410,21 @@ class _ExportScreenState extends State<ExportScreen> {
     final targetRaw = _destinationController.text.trim();
     if (targetRaw.isEmpty) {
       setState(() {
+        _saveStatus = null;
         _error = 'Informe um caminho local de destino antes de salvar.';
       });
       return;
     }
 
     final targetFile = File(targetRaw);
+    if (!targetFile.isAbsolute) {
+      setState(() {
+        _saveStatus = null;
+        _error = 'Informe um caminho absoluto (ex.: /pasta/arquivo ou C:\\pasta\\arquivo) ou use "Salvar como…".';
+      });
+      return;
+    }
+
     if (targetFile.existsSync()) {
       final confirmed = await showDialog<bool>(
         context: context,
@@ -460,7 +476,7 @@ class _ExportScreenState extends State<ExportScreen> {
       if (!mounted) return;
       setState(() {
         _saveStatus =
-            'Exportação salva em destino local (${_downloadedBytes!.length} bytes).';
+            'Exportação salva em: ${targetFile.absolute.path} (${_downloadedBytes!.length} bytes).';
         _busy = false;
       });
     } on ApiException catch (e) {
@@ -562,7 +578,9 @@ class _ExportScreenState extends State<ExportScreen> {
                               child: ChoiceChip(
                                 label: Text(fmt.toUpperCase()),
                                 selected: _format == fmt,
-                                onSelected: _busy
+                                onSelected:
+                                    _busy ||
+                                        (_isMultiSourceScope && fmt == 'srt')
                                     ? null
                                     : (_) => setState(() {
                                         _format = fmt;
@@ -577,6 +595,16 @@ class _ExportScreenState extends State<ExportScreen> {
                       const SizedBox(height: DestiladorTokens.space2),
                       Text(
                         'Empacota cada fonte em uma nota Markdown individual (.md) dentro de um único arquivo .zip.',
+                        style: textTheme.bodySmall?.copyWith(
+                          color: palette.textSecondary,
+                        ),
+                      ),
+                    ],
+                    if (_isMultiSourceScope) ...<Widget>[
+                      const SizedBox(height: DestiladorTokens.space1),
+                      Text(
+                        'SRT está disponível apenas para exportação de uma única fonte.',
+                        key: const Key('export_srt_single_source_note'),
                         style: textTheme.bodySmall?.copyWith(
                           color: palette.textSecondary,
                         ),
@@ -766,17 +794,13 @@ class _ExportScreenState extends State<ExportScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
-                    Text(
-                      'Destino local escolhido',
-                      style: textTheme.titleMedium,
-                    ),
+                    Text('Destino da exportação', style: textTheme.titleMedium),
                     const SizedBox(height: DestiladorTokens.space2),
-                    TextField(
-                      controller: _destinationController,
-                      decoration: InputDecoration(
-                        labelText: 'Caminho local do arquivo',
-                        hintText:
-                            'Ex.: ${_result?.suggestedFilename ?? 'C:\\MeusDocumentos\\saida.$_format'}',
+                    Text(
+                      'Arquivo sugerido: $_resolvedSuggestedFilename',
+                      key: const Key('export_suggested_filename'),
+                      style: textTheme.bodyMedium?.copyWith(
+                        color: palette.textSecondary,
                       ),
                     ),
                     const SizedBox(height: DestiladorTokens.space3),
@@ -801,24 +825,56 @@ class _ExportScreenState extends State<ExportScreen> {
                               ? null
                               : _saveOrShareWithNativePicker,
                           icon: Icon(
-                            (Platform.isAndroid || Platform.isIOS)
+                            _isMobile
                                 ? Icons.share_outlined
                                 : Icons.save_alt_outlined,
                             size: 18,
                           ),
                           label: Text(
-                            (Platform.isAndroid || Platform.isIOS)
-                                ? 'Compartilhar arquivo'
-                                : 'Salvar como…',
+                            _isMobile ? 'Compartilhar arquivo' : 'Salvar como…',
                           ),
-                        ),
-                        FilledButton.tonalIcon(
-                          onPressed: _busy ? null : _saveToLocalPath,
-                          icon: const Icon(Icons.save_outlined, size: 18),
-                          label: const Text('Salvar exportação'),
                         ),
                       ],
                     ),
+                    if (!_isMobile) ...<Widget>[
+                      const SizedBox(height: DestiladorTokens.space2),
+                      ExpansionTile(
+                        key: const Key('export_advanced_local_path'),
+                        tilePadding: EdgeInsets.zero,
+                        childrenPadding: const EdgeInsets.only(
+                          top: DestiladorTokens.space2,
+                        ),
+                        shape: const Border(),
+                        collapsedShape: const Border(),
+                        initiallyExpanded: false,
+                        title: Text(
+                          'Salvar em caminho específico (avançado)',
+                          style: textTheme.bodySmall?.copyWith(
+                            color: palette.textSecondary,
+                          ),
+                        ),
+                        children: <Widget>[
+                          TextField(
+                            controller: _destinationController,
+                            decoration: InputDecoration(
+                              labelText: 'Caminho local do arquivo',
+                              hintText: Platform.isWindows
+                                  ? 'Ex.: C:\\Users\\nome\\Documentos\\saida.$_format'
+                                  : 'Ex.: /tmp/saida.$_format',
+                            ),
+                          ),
+                          const SizedBox(height: DestiladorTokens.space3),
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: FilledButton.tonalIcon(
+                              onPressed: _busy ? null : _saveToLocalPath,
+                              icon: const Icon(Icons.save_outlined, size: 18),
+                              label: const Text('Salvar exportação'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -864,12 +920,6 @@ class _ExportScreenState extends State<ExportScreen> {
                           fontFeatures: DestiladorTokens.tabularFigures,
                         ),
                       ),
-                      if (_result!.suggestedFilename != null &&
-                          _result!.suggestedFilename!.isNotEmpty)
-                        Text(
-                          'Arquivo sugerido: ${_result!.suggestedFilename}',
-                          style: textTheme.bodySmall,
-                        ),
                       if (_result!.subtitleOrigin != null &&
                           _result!.subtitleOrigin!.isNotEmpty)
                         Text(
