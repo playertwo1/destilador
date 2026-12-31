@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
+import sqlite3
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -13,6 +15,7 @@ from fastapi import FastAPI, Header
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
+import packages.providers.exporter as exporter_mod
 from packages.domain.errors import DestiladorError, ErrorCode
 from packages.domain.models import new_uuid, utc_now_iso
 from packages.providers.exporter import create_export, resolve_export_file
@@ -1697,3 +1700,207 @@ def test_export_blank_group_filter_never_widens_to_whole_library(
         create_export(db, exports_dir, fmt=fmt, **blank_filter)
     assert exc.value.status_code == 422
     assert not exports_dir.exists() or not list(exports_dir.iterdir())
+
+
+def test_bulk_zip_export_streams_in_batches_with_sha256_integrity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exportação ZIP em lotes preserva integridade SHA-256 e equivalência byte-a-byte."""
+    db = Database(tmp_path / "destilador.sqlite")
+    db.migrate()
+    exports_dir_batched = tmp_path / "exports_batched"
+    exports_dir_single = tmp_path / "exports_single"
+
+    specs = [
+        ("Nota Alfa", "human_caption", "Segmento alfa com legenda humana."),
+        ("Nota Beta", "asr", "Segmento beta gerado por ASR."),
+        ("Nota Alfa", "auto_caption", "Segunda nota com título duplicado."),
+        ("Nota Gama", "human_caption", "Segmento gama com destaque e nota."),
+        ("Nota Delta", "asr", "Segmento delta final do último lote."),
+    ]
+    seeded_ids: list[str] = []
+    for idx, (title, method, text) in enumerate(specs, start=1):
+        sid, _, seg_ids = _seed_source(
+            db,
+            title=title,
+            language="pt-BR",
+            method=method,
+            segments=[(idx * 1_000, idx * 1_000 + 4_000, text)],
+            insight=(f"Insight {idx}", f"Afirmação {idx} sustentada.", 0),
+        )
+        seeded_ids.append(sid)
+        if idx in (1, 4):
+            HighlightRepository(db).create_highlight(
+                source_id=sid,
+                segment_id=seg_ids[0],
+                quote=text,
+                note=f"Destaque da fonte {idx}",
+            )
+        if idx in (2, 5):
+            NoteRepository(db).create_note(source_id=sid, note=f"Nota pessoal {idx}")
+
+    fixed_exported_at = "2026-06-15T12:30:44+00:00"
+    monkeypatch.setattr(exporter_mod, "utc_now_iso", lambda: fixed_exported_at)
+
+    # Garante que o módulo não utiliza io.BytesIO para montar ZIP em memória
+    assert not hasattr(exporter_mod, "io")
+
+    batch_sizes_seen: list[int] = []
+    original_loader = exporter_mod._load_export_entries_for_sources
+
+    def _recording_loader(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        source_rows = args[1]
+        batch_sizes_seen.append(len(source_rows))
+        return original_loader(*args, **kwargs)
+
+    monkeypatch.setattr(exporter_mod, "_ZIP_EXPORT_BATCH_SIZE", 2)
+    monkeypatch.setattr(exporter_mod, "_load_export_entries_for_sources", _recording_loader)
+
+    meta_batched = create_export(
+        db,
+        exports_dir_batched,
+        fmt="zip",
+        include_transcript=True,
+        include_insights=True,
+        include_highlights=True,
+        include_notes=True,
+        markdown_preset="obsidian",
+        filename_pattern="title_slug",
+    )
+
+    assert batch_sizes_seen == [2, 2, 1]
+    assert meta_batched["source_count"] == 5
+    assert meta_batched["subtitle_origin"] == "mixed"
+    assert meta_batched["archive_entries"] == [
+        "nota-alfa.md",
+        "nota-beta.md",
+        "nota-alfa-2.md",
+        "nota-gama.md",
+        "nota-delta.md",
+    ]
+
+    batched_zip_path, _, _ = resolve_export_file(db, exports_dir_batched, meta_batched["export_id"])
+    batched_bytes = batched_zip_path.read_bytes()
+    assert meta_batched["bytes"] == len(batched_bytes)
+    assert meta_batched["content_hash"] == hashlib.sha256(batched_bytes).hexdigest()
+    assert not list(exports_dir_batched.glob("*.tmp"))
+
+    # Compara contra execução em lote único para provar equivalência determinística
+    monkeypatch.setattr(exporter_mod, "_ZIP_EXPORT_BATCH_SIZE", 50)
+    monkeypatch.setattr(exporter_mod, "_load_export_entries_for_sources", original_loader)
+    meta_single = create_export(
+        db,
+        exports_dir_single,
+        fmt="zip",
+        include_transcript=True,
+        include_insights=True,
+        include_highlights=True,
+        include_notes=True,
+        markdown_preset="obsidian",
+        filename_pattern="title_slug",
+    )
+    single_zip_path, _, _ = resolve_export_file(db, exports_dir_single, meta_single["export_id"])
+
+    assert meta_batched["archive_entries"] == meta_single["archive_entries"]
+    assert meta_batched["subtitle_origin"] == meta_single["subtitle_origin"]
+    assert meta_batched["bytes"] == meta_single["bytes"]
+    assert meta_batched["content_hash"] == meta_single["content_hash"]
+    assert batched_bytes == single_zip_path.read_bytes()
+
+    with zipfile.ZipFile(batched_zip_path, "r") as zf:
+        assert zf.namelist() == meta_batched["archive_entries"]
+        for info in zf.infolist():
+            assert info.date_time == (2026, 6, 15, 12, 30, 44)
+            assert info.external_attr == (0o644 << 16)
+        assert "Destaque da fonte 4" in zf.read("nota-gama.md").decode("utf-8")
+        assert "Nota pessoal 5" in zf.read("nota-delta.md").decode("utf-8")
+        assert f'source_id: "{seeded_ids[2]}"' in zf.read("nota-alfa-2.md").decode("utf-8")
+
+
+@pytest.mark.parametrize("failing_table", ["exports", "export_sources"])
+def test_bulk_zip_export_rollback_cleans_files_on_sqlite_insert_failure(
+    tmp_path: Path, failing_table: str
+) -> None:
+    """Falha na transação SQLite remove o arquivo .zip e o sidecar .meta.json sem deixar órfãos."""
+    db = Database(tmp_path / "destilador.sqlite")
+    db.migrate()
+    exports_dir = tmp_path / "exports"
+
+    s1, _, _ = _seed_source(
+        db,
+        title="Fonte Rollback 1",
+        segments=[(0, 2_000, "Conteúdo 1.")],
+    )
+    s2, _, _ = _seed_source(
+        db,
+        title="Fonte Rollback 2",
+        segments=[(0, 2_000, "Conteúdo 2.")],
+    )
+
+    with db.connect() as conn:
+        conn.execute(
+            f"""
+            CREATE TRIGGER fail_insert_{failing_table}
+            BEFORE INSERT ON {failing_table}
+            BEGIN
+                SELECT RAISE(ABORT, 'simulated sqlite failure');
+            END;
+            """
+        )
+
+    with pytest.raises(sqlite3.IntegrityError, match="simulated sqlite failure"):
+        create_export(
+            db,
+            exports_dir,
+            scope_source_ids=[s1, s2],
+            fmt="zip",
+            filename_pattern="title_slug",
+            include_transcript=True,
+        )
+
+    assert exports_dir.exists()
+    assert list(exports_dir.iterdir()) == []
+
+    with db.connect() as conn:
+        exports_cnt = conn.execute("SELECT COUNT(*) AS cnt FROM exports").fetchone()["cnt"]
+        es_cnt = conn.execute("SELECT COUNT(*) AS cnt FROM export_sources").fetchone()["cnt"]
+    assert exports_cnt == 0
+    assert es_cnt == 0
+
+
+def test_bulk_zip_export_cleans_tmp_file_on_mid_stream_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Falha no streaming de um lote intermediário remove o .tmp sem deixar órfãos."""
+    db = Database(tmp_path / "destilador.sqlite")
+    db.migrate()
+    exports_dir = tmp_path / "exports"
+
+    for idx in range(1, 4):
+        _seed_source(db, title=f"Fonte Lote {idx}", segments=[(0, 2_000, f"Texto {idx}.")])
+
+    original_loader = exporter_mod._load_export_entries_for_sources
+    calls = 0
+
+    def _failing_on_second_batch(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("simulated mid-stream batch failure")
+        return original_loader(*args, **kwargs)
+
+    monkeypatch.setattr(exporter_mod, "_ZIP_EXPORT_BATCH_SIZE", 2)
+    monkeypatch.setattr(exporter_mod, "_load_export_entries_for_sources", _failing_on_second_batch)
+
+    with pytest.raises(RuntimeError, match="simulated mid-stream batch failure"):
+        create_export(
+            db,
+            exports_dir,
+            fmt="zip",
+            filename_pattern="title_slug",
+            include_transcript=True,
+        )
+
+    assert calls == 2
+    assert exports_dir.exists()
+    assert list(exports_dir.iterdir()) == []

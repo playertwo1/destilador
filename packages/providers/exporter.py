@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import hashlib
-import io
 import json
 import os
 import re
 import tempfile
 import unicodedata
 import zipfile
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -24,6 +24,8 @@ SUPPORTED_EXPORT_FORMATS: tuple[str, ...] = ("md", "txt", "json", "srt", "zip")
 SUPPORTED_MARKDOWN_PRESETS: tuple[str, ...] = ("default", "obsidian", "logseq", "minimal")
 SUPPORTED_FILENAME_PATTERNS: tuple[str, ...] = ("export_id", "title_slug", "date_title_slug")
 _MAX_FILENAME_STEM_LENGTH = 120
+_ZIP_EXPORT_BATCH_SIZE = 50
+_HASH_CHUNK_SIZE = 65536
 _WINDOWS_RESERVED_NAMES: frozenset[str] = frozenset(
     {
         "con",
@@ -127,8 +129,16 @@ def _clamp_filename_stem(stem: str, fallback_stem: str) -> str:
     return cleaned
 
 
+def _extract_source_meta(item: dict[str, Any]) -> dict[str, Any]:
+    """Extrai metadados de fonte tanto de registros leves quanto de itens completos do bundle."""
+    source = item.get("source")
+    if isinstance(source, dict):
+        return source
+    return item
+
+
 def _build_suggested_filename(
-    bundle: list[dict[str, Any]],
+    bundle: Sequence[dict[str, Any]],
     *,
     export_id: str,
     fmt: str,
@@ -156,7 +166,8 @@ def _build_suggested_filename(
         else:
             base_stem = f"destilador-{len(bundle)}-fontes-{short_id}"
     elif len(bundle) == 1:
-        title_slug = _slugify_title(str(bundle[0]["source"]["title"]))
+        first_source = _extract_source_meta(bundle[0])
+        title_slug = _slugify_title(str(first_source["title"]))
         if title_slug and title_slug.lower() not in _WINDOWS_RESERVED_NAMES:
             base_stem = title_slug
         else:
@@ -177,7 +188,7 @@ def _build_suggested_filename(
 
 
 def _build_zip_entry_filenames(
-    bundle: list[dict[str, Any]],
+    bundle: Sequence[dict[str, Any]],
     *,
     filename_pattern: str,
     exported_at: str,
@@ -188,7 +199,7 @@ def _build_zip_entry_filenames(
     filenames: list[str] = []
 
     for index, entry in enumerate(bundle, start=1):
-        src = entry["source"]
+        src = _extract_source_meta(entry)
         src_id = str(src["id"])
         safe_id_stem = _clamp_filename_stem(src_id, f"fonte-{index}")
         short_id = safe_id_stem[:8].rstrip("-.") or f"f{index}"
@@ -355,19 +366,15 @@ def _derive_subtitle_origin(transcript_method: str | None) -> str | None:
     return None
 
 
-def _load_export_bundle(
+def _resolve_export_sources(
     db: Database,
     *,
     source_id: str | None,
     scope_source_ids: list[str] | None,
     collection_id: str | None = None,
     tag_ids: list[str] | None = None,
-    include_transcript: bool,
-    include_insights: bool,
-    include_highlights: bool = True,
-    include_notes: bool = True,
-    require_transcript: bool,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Resolve metadados leves das fontes do escopo ordenadas por `created_at ASC, id ASC`."""
     scope_metadata: dict[str, Any] = {}
     has_collection = bool(collection_id and collection_id.strip())
     has_tags = bool(tag_ids and any(isinstance(t, str) and t.strip() for t in tag_ids))
@@ -475,8 +482,40 @@ def _load_export_bundle(
                     status_code=404,
                 )
 
-        source_ids = [str(src["id"]) for src in src_rows]
+    source_metadata: list[dict[str, Any]] = [
+        {
+            "id": str(src["id"]),
+            "kind": str(src["kind"]),
+            "canonical_url": src["canonical_url"],
+            "external_id": src["external_id"],
+            "title": str(src["title"]),
+            "duration_ms": src["duration_ms"],
+            "language": str(src["language"]),
+            "permission_basis": str(src["permission_basis"]),
+            "created_at": str(src["created_at"]),
+        }
+        for src in src_rows
+    ]
+    return source_metadata, scope_metadata
 
+
+def _load_export_entries_for_sources(
+    db: Database,
+    source_rows: Sequence[dict[str, Any]],
+    *,
+    include_transcript: bool,
+    include_insights: bool,
+    include_highlights: bool = True,
+    include_notes: bool = True,
+    require_transcript: bool,
+) -> list[dict[str, Any]]:
+    """Carrega transcrições, segmentos, insights, evidências, highlights e notas de um lote."""
+    if not source_rows:
+        return []
+
+    source_ids = [str(src["id"]) for src in source_rows]
+
+    with db.connect() as conn:
         # 1) Batch latest transcript per source
         transcript_by_source: dict[str, Any] = {}
         for sid_chunk in chunked(source_ids):
@@ -715,50 +754,82 @@ def _load_export_bundle(
                         }
                     )
 
-        bundle: list[dict[str, Any]] = []
-        for src in src_rows:
-            sid = str(src["id"])
-            t_row = transcript_by_source.get(sid)
+    bundle: list[dict[str, Any]] = []
+    for src in source_rows:
+        sid = str(src["id"])
+        t_row = transcript_by_source.get(sid)
 
-            transcript_info: dict[str, Any] | None = None
-            segments: list[dict[str, Any]] = []
-            subtitle_origin: str | None = None
+        transcript_info: dict[str, Any] | None = None
+        segments: list[dict[str, Any]] = []
+        subtitle_origin: str | None = None
 
-            if t_row is not None:
-                subtitle_origin = _derive_subtitle_origin(str(t_row["method"]))
-                transcript_info = {
-                    "id": str(t_row["id"]),
-                    "method": str(t_row["method"]),
-                    "subtitle_origin": subtitle_origin,
-                    "language": str(t_row["language"]),
-                    "model_name": t_row["model_name"],
-                    "model_version": t_row["model_version"],
-                    "duration_ms": t_row["duration_ms"],
-                }
-                if include_transcript or require_transcript:
-                    segments = segments_by_transcript.get(str(t_row["id"]), [])
+        if t_row is not None:
+            subtitle_origin = _derive_subtitle_origin(str(t_row["method"]))
+            transcript_info = {
+                "id": str(t_row["id"]),
+                "method": str(t_row["method"]),
+                "subtitle_origin": subtitle_origin,
+                "language": str(t_row["language"]),
+                "model_name": t_row["model_name"],
+                "model_version": t_row["model_version"],
+                "duration_ms": t_row["duration_ms"],
+            }
+            if include_transcript or require_transcript:
+                segments = segments_by_transcript.get(str(t_row["id"]), [])
 
-            bundle.append(
-                {
-                    "source": {
-                        "id": sid,
-                        "kind": str(src["kind"]),
-                        "canonical_url": src["canonical_url"],
-                        "title": str(src["title"]),
-                        "duration_ms": src["duration_ms"],
-                        "language": str(src["language"]),
-                        "permission_basis": str(src["permission_basis"]),
-                        "created_at": str(src["created_at"]),
-                    },
-                    "transcript": transcript_info,
-                    "subtitle_origin": subtitle_origin,
-                    "segments": segments if (include_transcript or require_transcript) else [],
-                    "insights": insights_by_source.get(sid, []),
-                    "highlights": highlights_by_source.get(sid, []),
-                    "notes": notes_by_source.get(sid, []),
-                }
-            )
+        bundle.append(
+            {
+                "source": {
+                    "id": sid,
+                    "kind": str(src["kind"]),
+                    "canonical_url": src["canonical_url"],
+                    "title": str(src["title"]),
+                    "duration_ms": src["duration_ms"],
+                    "language": str(src["language"]),
+                    "permission_basis": str(src["permission_basis"]),
+                    "created_at": str(src["created_at"]),
+                },
+                "transcript": transcript_info,
+                "subtitle_origin": subtitle_origin,
+                "segments": segments if (include_transcript or require_transcript) else [],
+                "insights": insights_by_source.get(sid, []),
+                "highlights": highlights_by_source.get(sid, []),
+                "notes": notes_by_source.get(sid, []),
+            }
+        )
 
+    return bundle
+
+
+def _load_export_bundle(
+    db: Database,
+    *,
+    source_id: str | None,
+    scope_source_ids: list[str] | None,
+    collection_id: str | None = None,
+    tag_ids: list[str] | None = None,
+    include_transcript: bool,
+    include_insights: bool,
+    include_highlights: bool = True,
+    include_notes: bool = True,
+    require_transcript: bool,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    source_rows, scope_metadata = _resolve_export_sources(
+        db,
+        source_id=source_id,
+        scope_source_ids=scope_source_ids,
+        collection_id=collection_id,
+        tag_ids=tag_ids,
+    )
+    bundle = _load_export_entries_for_sources(
+        db,
+        source_rows,
+        include_transcript=include_transcript,
+        include_insights=include_insights,
+        include_highlights=include_highlights,
+        include_notes=include_notes,
+        require_transcript=require_transcript,
+    )
     return bundle, scope_metadata
 
 
@@ -1377,8 +1448,20 @@ def _render_srt(bundle: list[dict[str, Any]]) -> str:
     return "\n".join(blocks)
 
 
-def _render_zip_archive(
-    bundle: list[dict[str, Any]],
+def _unlink_quietly(path: Path | None) -> None:
+    """Remove arquivo temporário ou promovido sem mascarar exceções de rollback."""
+    if path is None:
+        return
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _stream_zip_archive_to_file(
+    db: Database,
+    source_rows: Sequence[dict[str, Any]],
+    target_path: Path,
     *,
     include_transcript: bool,
     include_timestamps: bool,
@@ -1389,33 +1472,77 @@ def _render_zip_archive(
     include_frontmatter: bool = False,
     filename_pattern: str = "export_id",
     exported_at: str = "",
-) -> tuple[bytes, list[str]]:
-    """Empacota cada fonte em uma nota `.md` individual dentro de um ZIP determinístico."""
+    batch_size: int | None = None,
+) -> tuple[str, int, list[str], str | None]:
+    """Grava notas `.md` em lotes em um ZIP temporário no disco e promove atomicamente."""
     entry_filenames = _build_zip_entry_filenames(
-        bundle,
+        source_rows,
         filename_pattern=filename_pattern,
         exported_at=exported_at,
     )
     zip_dt = _zip_datetime_from_iso(exported_at)
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for entry, filename in zip(bundle, entry_filenames, strict=True):
-            md_content = _render_markdown(
-                [entry],
-                include_transcript=include_transcript,
-                include_timestamps=include_timestamps,
-                include_insights=include_insights,
-                include_highlights=include_highlights,
-                include_notes=include_notes,
-                markdown_preset=markdown_preset,
-                include_frontmatter=include_frontmatter,
-                exported_at=exported_at,
-            )
-            info = zipfile.ZipInfo(filename=filename, date_time=zip_dt)
-            info.compress_type = zipfile.ZIP_DEFLATED
-            info.external_attr = 0o644 << 16
-            zf.writestr(info, md_content.encode("utf-8"))
-    return buf.getvalue(), entry_filenames
+    effective_batch_size = max(1, _ZIP_EXPORT_BATCH_SIZE if batch_size is None else batch_size)
+    subtitle_origins: set[str] = set()
+
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(target_path.parent), suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w+b") as fh:
+            with zipfile.ZipFile(fh, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+                for start in range(0, len(source_rows), effective_batch_size):
+                    source_batch = source_rows[start : start + effective_batch_size]
+                    filename_batch = entry_filenames[start : start + effective_batch_size]
+                    batch_entries = _load_export_entries_for_sources(
+                        db,
+                        source_batch,
+                        include_transcript=include_transcript,
+                        include_insights=include_insights,
+                        include_highlights=include_highlights,
+                        include_notes=include_notes,
+                        require_transcript=False,
+                    )
+                    for entry, filename in zip(batch_entries, filename_batch, strict=True):
+                        if entry["subtitle_origin"]:
+                            subtitle_origins.add(str(entry["subtitle_origin"]))
+                        md_content = _render_markdown(
+                            [entry],
+                            include_transcript=include_transcript,
+                            include_timestamps=include_timestamps,
+                            include_insights=include_insights,
+                            include_highlights=include_highlights,
+                            include_notes=include_notes,
+                            markdown_preset=markdown_preset,
+                            include_frontmatter=include_frontmatter,
+                            exported_at=exported_at,
+                        )
+                        info = zipfile.ZipInfo(filename=filename, date_time=zip_dt)
+                        info.compress_type = zipfile.ZIP_DEFLATED
+                        info.external_attr = 0o644 << 16
+                        zf.writestr(info, md_content.encode("utf-8"))
+                    del batch_entries
+
+            fh.flush()
+            fh.seek(0)
+            hasher = hashlib.sha256()
+            byte_count = 0
+            while True:
+                chunk = fh.read(_HASH_CHUNK_SIZE)
+                if not chunk:
+                    break
+                hasher.update(chunk)
+                byte_count += len(chunk)
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, target_path)
+    except Exception:
+        _unlink_quietly(Path(tmp_name))
+        raise
+
+    return (
+        hasher.hexdigest(),
+        byte_count,
+        entry_filenames,
+        _resolve_subtitle_origin_from_set(subtitle_origins),
+    )
 
 
 def _atomic_write_bytes(target_path: Path, content_bytes: bytes) -> tuple[str, int]:
@@ -1431,11 +1558,7 @@ def _atomic_write_bytes(target_path: Path, content_bytes: bytes) -> tuple[str, i
             os.fsync(fh.fileno())
         os.replace(tmp_name, target_path)
     except Exception:
-        if os.path.exists(tmp_name):
-            try:
-                os.unlink(tmp_name)
-            except OSError:
-                pass
+        _unlink_quietly(Path(tmp_name))
         raise
 
     return digest, len(content_bytes)
@@ -1446,13 +1569,17 @@ def _atomic_write_utf8(target_path: Path, content: str) -> tuple[str, int]:
     return _atomic_write_bytes(target_path, content.encode("utf-8"))
 
 
-def _resolve_overall_subtitle_origin(bundle: list[dict[str, Any]]) -> str | None:
-    origins = {entry["subtitle_origin"] for entry in bundle if entry["subtitle_origin"]}
+def _resolve_subtitle_origin_from_set(origins: set[str]) -> str | None:
     if not origins:
         return None
     if len(origins) == 1:
         return next(iter(origins))
     return "mixed"
+
+
+def _resolve_overall_subtitle_origin(bundle: list[dict[str, Any]]) -> str | None:
+    origins = {str(entry["subtitle_origin"]) for entry in bundle if entry["subtitle_origin"]}
+    return _resolve_subtitle_origin_from_set(origins)
 
 
 def create_export(
@@ -1511,24 +1638,34 @@ def create_export(
     )
 
     require_transcript = normalized_fmt == "srt"
-    bundle, scope_metadata = _load_export_bundle(
+    source_rows, scope_metadata = _resolve_export_sources(
         db,
         source_id=source_id,
         scope_source_ids=scope_source_ids,
         collection_id=collection_id,
         tag_ids=tag_ids,
-        include_transcript=include_transcript,
-        include_insights=include_insights,
-        include_highlights=include_highlights and not require_transcript,
-        include_notes=include_notes and not require_transcript,
-        require_transcript=require_transcript,
     )
 
     exported_at = utc_now_iso()
+    export_id = new_uuid()
+    safe_rel_name = f"{export_id}.{normalized_fmt}"
+    suggested_filename = _build_suggested_filename(
+        source_rows,
+        export_id=export_id,
+        fmt=normalized_fmt,
+        filename_pattern=normalized_pattern,
+        exported_at=exported_at,
+        scope_metadata=scope_metadata,
+    )
+    resolved_exports_dir = Path(exports_dir).resolve()
+    target_path = resolved_exports_dir / safe_rel_name
+
     archive_entries: list[str] = []
     if normalized_fmt == "zip":
-        content_bytes, archive_entries = _render_zip_archive(
-            bundle,
+        content_hash, byte_count, archive_entries, subtitle_origin = _stream_zip_archive_to_file(
+            db,
+            source_rows,
+            target_path,
             include_transcript=include_transcript,
             include_timestamps=include_timestamps,
             include_insights=include_insights,
@@ -1539,93 +1676,92 @@ def create_export(
             filename_pattern=normalized_pattern,
             exported_at=exported_at,
         )
-    elif normalized_fmt == "md":
-        content_bytes = _render_markdown(
-            bundle,
-            include_transcript=include_transcript,
-            include_timestamps=include_timestamps,
-            include_insights=include_insights,
-            include_highlights=include_highlights,
-            include_notes=include_notes,
-            markdown_preset=normalized_preset,
-            include_frontmatter=resolved_include_frontmatter,
-            exported_at=exported_at,
-        ).encode("utf-8")
-    elif normalized_fmt == "txt":
-        content_bytes = _render_txt(
-            bundle,
-            include_transcript=include_transcript,
-            include_timestamps=include_timestamps,
-            include_insights=include_insights,
-            include_highlights=include_highlights,
-            include_notes=include_notes,
-        ).encode("utf-8")
-    elif normalized_fmt == "json":
-        content_bytes = _render_json(
-            bundle,
-            include_transcript=include_transcript,
-            include_timestamps=include_timestamps,
-            include_insights=include_insights,
-            include_highlights=include_highlights,
-            include_notes=include_notes,
-            exported_at=exported_at,
-        ).encode("utf-8")
     else:
-        content_bytes = _render_srt(bundle).encode("utf-8")
-
-    export_id = new_uuid()
-    safe_rel_name = f"{export_id}.{normalized_fmt}"
-    suggested_filename = _build_suggested_filename(
-        bundle,
-        export_id=export_id,
-        fmt=normalized_fmt,
-        filename_pattern=normalized_pattern,
-        exported_at=exported_at,
-        scope_metadata=scope_metadata,
-    )
-    resolved_exports_dir = Path(exports_dir).resolve()
-    target_path = resolved_exports_dir / safe_rel_name
-
-    content_hash, byte_count = _atomic_write_bytes(target_path, content_bytes)
-    if suggested_filename != f"destilador-{export_id}.{normalized_fmt}":
-        meta_path = resolved_exports_dir / f"{safe_rel_name}.meta.json"
-        _atomic_write_utf8(
-            meta_path,
-            json.dumps({"suggested_filename": suggested_filename}, ensure_ascii=False),
+        bundle = _load_export_entries_for_sources(
+            db,
+            source_rows,
+            include_transcript=include_transcript,
+            include_insights=include_insights,
+            include_highlights=include_highlights and not require_transcript,
+            include_notes=include_notes and not require_transcript,
+            require_transcript=require_transcript,
         )
-    subtitle_origin = _resolve_overall_subtitle_origin(bundle)
+        if normalized_fmt == "md":
+            content_bytes = _render_markdown(
+                bundle,
+                include_transcript=include_transcript,
+                include_timestamps=include_timestamps,
+                include_insights=include_insights,
+                include_highlights=include_highlights,
+                include_notes=include_notes,
+                markdown_preset=normalized_preset,
+                include_frontmatter=resolved_include_frontmatter,
+                exported_at=exported_at,
+            ).encode("utf-8")
+        elif normalized_fmt == "txt":
+            content_bytes = _render_txt(
+                bundle,
+                include_transcript=include_transcript,
+                include_timestamps=include_timestamps,
+                include_insights=include_insights,
+                include_highlights=include_highlights,
+                include_notes=include_notes,
+            ).encode("utf-8")
+        elif normalized_fmt == "json":
+            content_bytes = _render_json(
+                bundle,
+                include_transcript=include_transcript,
+                include_timestamps=include_timestamps,
+                include_insights=include_insights,
+                include_highlights=include_highlights,
+                include_notes=include_notes,
+                exported_at=exported_at,
+            ).encode("utf-8")
+        else:
+            content_bytes = _render_srt(bundle).encode("utf-8")
+
+        content_hash, byte_count = _atomic_write_bytes(target_path, content_bytes)
+        subtitle_origin = _resolve_overall_subtitle_origin(bundle)
+
     db_source_id = (
         source_id
         if source_id is not None
-        else (bundle[0]["source"]["id"] if len(bundle) == 1 else None)
+        else (str(source_rows[0]["id"]) if len(source_rows) == 1 else None)
     )
 
-    bundle_source_ids = list(
-        dict.fromkeys(
-            str(entry["source"]["id"])
-            for entry in bundle
-            if isinstance(entry.get("source"), dict) and entry["source"].get("id")
-        )
-    )
+    bundle_source_ids = list(dict.fromkeys(str(src["id"]) for src in source_rows if src.get("id")))
     if db_source_id is not None and db_source_id not in bundle_source_ids:
         bundle_source_ids.insert(0, db_source_id)
 
-    with db.connect() as conn:
-        conn.execute(
-            """
-            INSERT INTO exports (id, source_id, format, content_hash, safe_path, exported_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (export_id, db_source_id, normalized_fmt, content_hash, safe_rel_name, exported_at),
-        )
-        for sid in bundle_source_ids:
+    meta_path: Path | None = None
+    try:
+        if suggested_filename != f"destilador-{export_id}.{normalized_fmt}":
+            meta_path = resolved_exports_dir / f"{safe_rel_name}.meta.json"
+            _atomic_write_utf8(
+                meta_path,
+                json.dumps({"suggested_filename": suggested_filename}, ensure_ascii=False),
+            )
+
+        with db.connect() as conn:
             conn.execute(
                 """
-                INSERT OR IGNORE INTO export_sources (export_id, source_id)
-                VALUES (?, ?)
+                INSERT INTO exports (id, source_id, format, content_hash, safe_path, exported_at)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (export_id, sid),
+                (export_id, db_source_id, normalized_fmt, content_hash, safe_rel_name, exported_at),
             )
+            for sid in bundle_source_ids:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO export_sources (export_id, source_id)
+                    VALUES (?, ?)
+                    """,
+                    (export_id, sid),
+                )
+    except Exception:
+        _unlink_quietly(meta_path)
+        _unlink_quietly(target_path)
+        raise
 
     return {
         "export_id": export_id,
