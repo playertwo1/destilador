@@ -227,7 +227,7 @@ class _Rank1FakeApiClient
   ) async {}
 }
 
-class _Rank1FakeReadingApi implements DestiladorReadingApi {
+class _Rank1FakeReadingApi extends DestiladorReadingApi {
   _Rank1FakeReadingApi({this.qaResponse, this.failListBackups = false});
 
   final QaResponse? qaResponse;

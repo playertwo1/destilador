@@ -80,7 +80,7 @@ class _FakeMediaPlayer implements TranscriptMediaPlayer {
   }
 }
 
-class _HighlightFakeApi implements DestiladorReadingApi {
+class _HighlightFakeApi extends DestiladorReadingApi {
   _HighlightFakeApi({List<HighlightItem>? initialHighlights, this.mediaBytes})
     : highlights = List<HighlightItem>.from(
         initialHighlights ?? const <HighlightItem>[],

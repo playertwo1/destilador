@@ -15,7 +15,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-class _FakeReadingApi implements DestiladorReadingApi {
+class _FakeReadingApi extends DestiladorReadingApi {
   _FakeReadingApi({
     SourceInsightsResponse? insightsResponse,
     this._insightsBySource,
@@ -805,6 +805,17 @@ void main() {
       // Salva localmente
       await tester.ensureVisible(find.text('Salvar exportação'));
       await tester.tap(find.text('Salvar exportação'));
+      await tester.pump();
+      for (var i = 0; i < 30; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+        if (File(targetPath).existsSync() &&
+            find.byType(LinearProgressIndicator).evaluate().isEmpty) {
+          break;
+        }
+      }
       await tester.pumpAndSettle();
 
       final savedFile = File(targetPath);
@@ -1224,6 +1235,17 @@ void main() {
 
       await tester.ensureVisible(find.text('Salvar exportação'));
       await tester.tap(find.text('Salvar exportação'));
+      await tester.pump();
+      for (var i = 0; i < 30; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+        if (File(targetPath).existsSync() &&
+            find.byType(LinearProgressIndicator).evaluate().isEmpty) {
+          break;
+        }
+      }
       await tester.pumpAndSettle();
 
       expect(api.lastIncludeTranscript, isFalse);

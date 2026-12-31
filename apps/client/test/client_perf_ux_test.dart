@@ -15,7 +15,7 @@ import 'package:destilador_client/features/import/import_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-class _FakePlatformFileService implements PlatformFileService {
+class _FakePlatformFileService extends PlatformFileService {
   _FakePlatformFileService({
     this.pickedFiles = const <PickedLocalFile>[],
     this.savedPath = '/tmp/saved_export.md',
@@ -186,7 +186,7 @@ class _MinimalFakeApi implements DestiladorApiClient {
   }
 }
 
-class _MinimalExportReadingApi implements DestiladorReadingApi {
+class _MinimalExportReadingApi extends DestiladorReadingApi {
   @override
   Future<ExportResult> createExport({
     String? sourceId,

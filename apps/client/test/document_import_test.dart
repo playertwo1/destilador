@@ -64,7 +64,7 @@ class _RecordingPreflightApiClient extends FakeDestiladorApiClient {
   }
 }
 
-class _CapturingFileService implements PlatformFileService {
+class _CapturingFileService extends PlatformFileService {
   _CapturingFileService(this.filesToReturn);
 
   final List<PickedLocalFile> filesToReturn;

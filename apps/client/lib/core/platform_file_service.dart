@@ -23,6 +23,8 @@ class PickedLocalFile {
 /// Abstração para seleção nativa de arquivos e salvamento/compartilhamento de
 /// exportações (injetável para testes determinísticos).
 abstract class PlatformFileService {
+  const PlatformFileService();
+
   Future<List<PickedLocalFile>> pickMediaFiles({
     required List<String> allowedExtensions,
   });
@@ -32,10 +34,43 @@ abstract class PlatformFileService {
     required List<int> bytes,
     required String mimeType,
   });
+
+  Future<String?> saveOrShareExportStream({
+    required String suggestedFilename,
+    required String mimeType,
+    required Future<void> Function(File destination) writeToFile,
+    Future<List<int>> Function()? loadBytesFallback,
+  }) async {
+    if (loadBytesFallback != null) {
+      final bytes = await loadBytesFallback();
+      return saveOrShareExport(
+        suggestedFilename: suggestedFilename,
+        bytes: bytes,
+        mimeType: mimeType,
+      );
+    }
+    final tmpDir = await Directory.systemTemp.createTemp('destilador_export_');
+    final tmpFile = File('${tmpDir.path}${Platform.pathSeparator}payload.bin');
+    try {
+      await writeToFile(tmpFile);
+      final bytes = await tmpFile.readAsBytes();
+      return await saveOrShareExport(
+        suggestedFilename: suggestedFilename,
+        bytes: bytes,
+        mimeType: mimeType,
+      );
+    } finally {
+      try {
+        if (await tmpDir.exists()) {
+          await tmpDir.delete(recursive: true);
+        }
+      } catch (_) {}
+    }
+  }
 }
 
 /// Implementação padrão usando `file_selector` e `share_plus`.
-class DefaultPlatformFileService implements PlatformFileService {
+class DefaultPlatformFileService extends PlatformFileService {
   const DefaultPlatformFileService();
 
   @override
@@ -95,6 +130,22 @@ class DefaultPlatformFileService implements PlatformFileService {
     required List<int> bytes,
     required String mimeType,
   }) async {
+    return saveOrShareExportStream(
+      suggestedFilename: suggestedFilename,
+      mimeType: mimeType,
+      writeToFile: (destination) async {
+        await destination.writeAsBytes(bytes, flush: true);
+      },
+    );
+  }
+
+  @override
+  Future<String?> saveOrShareExportStream({
+    required String suggestedFilename,
+    required String mimeType,
+    required Future<void> Function(File destination) writeToFile,
+    Future<List<int>> Function()? loadBytesFallback,
+  }) async {
     if (Platform.isAndroid || Platform.isIOS) {
       final safeName = suggestedFilename.replaceAll(
         RegExp(r'[^A-Za-z0-9._-]'),
@@ -107,7 +158,7 @@ class DefaultPlatformFileService implements PlatformFileService {
         await tmpDir.create(recursive: true);
       }
       final tmpFile = File('${tmpDir.path}${Platform.pathSeparator}$safeName');
-      await tmpFile.writeAsBytes(bytes, flush: true);
+      await _writeAtomically(tmpFile, writeToFile);
       await Share.shareXFiles(<XFile>[
         XFile(tmpFile.path, mimeType: mimeType, name: suggestedFilename),
       ], text: 'Exportação do Destilador: $suggestedFilename');
@@ -119,7 +170,29 @@ class DefaultPlatformFileService implements PlatformFileService {
       return null;
     }
     final outFile = File(location.path);
-    await outFile.writeAsBytes(bytes, flush: true);
+    await _writeAtomically(outFile, writeToFile);
     return outFile.path;
+  }
+
+  Future<void> _writeAtomically(
+    File targetFile,
+    Future<void> Function(File destination) writeToFile,
+  ) async {
+    final parent = targetFile.parent;
+    if (!await parent.exists()) {
+      await parent.create(recursive: true);
+    }
+    final tmpFile = File('${targetFile.path}.tmp');
+    try {
+      await writeToFile(tmpFile);
+      await tmpFile.rename(targetFile.path);
+    } catch (_) {
+      try {
+        if (await tmpFile.exists()) {
+          await tmpFile.delete();
+        }
+      } catch (_) {}
+      rethrow;
+    }
   }
 }

@@ -138,6 +138,16 @@ abstract class DestiladorReadingApi {
 
   Future<List<int>> downloadExportBytes(String exportId);
 
+  Future<File?> downloadExportToFile(String exportId, File destination) async {
+    final bytes = await downloadExportBytes(exportId);
+    final parent = destination.parent;
+    if (!await parent.exists()) {
+      await parent.create(recursive: true);
+    }
+    await destination.writeAsBytes(bytes, flush: true);
+    return destination;
+  }
+
   Future<Map<String, dynamic>> getSettings();
 
   Future<Map<String, dynamic>> patchSettings(Map<String, dynamic> updates);
@@ -683,6 +693,14 @@ class HttpDestiladorReadingApi implements DestiladorReadingApi {
   @override
   Future<List<int>> downloadExportBytes(String exportId) {
     return _sendBytes('GET', '/v1/exports/$exportId/download');
+  }
+
+  @override
+  Future<File?> downloadExportToFile(String exportId, File destination) {
+    return _transport.downloadToFile(
+      '/v1/exports/$exportId/download',
+      destination,
+    );
   }
 
   @override

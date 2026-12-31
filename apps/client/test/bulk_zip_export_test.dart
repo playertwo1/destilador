@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -14,7 +15,7 @@ import 'package:destilador_client/features/library/library_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-class _RecordingFileService implements PlatformFileService {
+class _RecordingFileService extends PlatformFileService {
   String? lastSuggestedFilename;
   List<int>? lastBytes;
   String? lastMimeType;
@@ -37,7 +38,7 @@ class _RecordingFileService implements PlatformFileService {
   }
 }
 
-class _BulkExportReadingApi implements DestiladorReadingApi {
+class _BulkExportReadingApi extends DestiladorReadingApi {
   String? lastSourceId;
   List<String>? lastScopeSourceIds;
   String? lastCollectionId;
@@ -519,4 +520,525 @@ void main() {
       expect(find.byType(LibraryScreen), findsOneWidget);
     },
   );
+
+  test('HttpDestiladorReadingApi.downloadExportToFile streams bytes to disk and returns null on 404', () async {
+    await HttpOverrides.runWithHttpOverrides(() async {
+      final requestedPaths = <String>[];
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(server.close);
+
+      server.listen((req) async {
+        requestedPaths.add(req.uri.path);
+        if (req.uri.path == '/v1/exports/exp-missing/download') {
+          req.response.statusCode = 404;
+          await req.response.close();
+          return;
+        }
+        req.response
+          ..statusCode = 200
+          ..headers.contentType = ContentType('application', 'zip')
+          ..add(_BulkExportReadingApi.fakeZipBytes);
+        await req.response.close();
+      });
+
+      final baseClient = HttpDestiladorApiClient(
+        baseUrl: 'http://127.0.0.1:${server.port}',
+        token: 'tok-test',
+      );
+      final readingApi = HttpDestiladorReadingApi(baseClient);
+      addTearDown(baseClient.close);
+
+      final tempDir = Directory.systemTemp.createTempSync('destilador_zip_dl_');
+      addTearDown(() {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      final destFile = File(
+        '${tempDir.path}${Platform.pathSeparator}nested${Platform.pathSeparator}archive.zip',
+      );
+      final downloaded = await readingApi.downloadExportToFile(
+        'exp-zip-42',
+        destFile,
+      );
+
+      expect(downloaded?.path, destFile.path);
+      expect(destFile.existsSync(), isTrue);
+      expect(destFile.readAsBytesSync(), _BulkExportReadingApi.fakeZipBytes);
+
+      final missingFile = File(
+        '${tempDir.path}${Platform.pathSeparator}missing.zip',
+      );
+      final missing = await readingApi.downloadExportToFile(
+        'exp-missing',
+        missingFile,
+      );
+      expect(missing, isNull);
+      expect(missingFile.existsSync(), isFalse);
+      expect(requestedPaths, <String>[
+        '/v1/exports/exp-zip-42/download',
+        '/v1/exports/exp-missing/download',
+      ]);
+    }, _AllowLocalHttpOverrides());
+  });
+
+  testWidgets(
+    'ExportScreen lazy ZIP preview calls createExport once, never calls downloadExportBytes, and native Save/Share streams via downloadExportToFile',
+    (tester) async {
+      final readingApi = _StreamingExportReadingApi();
+      final tempDir = Directory.systemTemp.createTempSync(
+        'destilador_native_zip_',
+      );
+      addTearDown(() {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+      final targetPath =
+          '${tempDir.path}${Platform.pathSeparator}colecao-engenharia.zip';
+      final fileService = _StreamingPlatformFileService(targetPath: targetPath);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildDestiladorTheme(),
+          home: ExportScreen(
+            readingApi: readingApi,
+            fileService: fileService,
+            collectionId: 'col-eng',
+            collectionName: 'Engenharia',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Generate ZIP preview: must call createExport once and downloadExportBytes zero times
+      await tester.scrollUntilVisible(
+        find.text('Gerar prévia'),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(find.text('Gerar prévia'));
+      await tester.pumpAndSettle();
+
+      expect(readingApi.createExportCalls, 1);
+      expect(readingApi.downloadBytesCalls, 0);
+      expect(readingApi.downloadToFileCalls, 0);
+      expect(find.text('arquitetura-sqlite.md'), findsOneWidget);
+      expect(find.text('pipelines-locais.md'), findsOneWidget);
+      final pathField = tester.widget<TextField>(
+        find.widgetWithText(TextField, 'Caminho local do arquivo'),
+      );
+      expect(pathField.controller?.text, 'colecao-engenharia.zip');
+
+      // Native Save As / Share must reuse _result and stream via downloadExportToFile
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('export_native_save_share_button')),
+        -300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(
+        find.byKey(const Key('export_native_save_share_button')),
+      );
+      await tester.pump();
+      for (var i = 0; i < 30; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+        if (File(targetPath).existsSync() &&
+            find.byType(LinearProgressIndicator).evaluate().isEmpty) {
+          break;
+        }
+      }
+      await tester.pumpAndSettle();
+
+      expect(readingApi.createExportCalls, 1);
+      expect(readingApi.downloadBytesCalls, 0);
+      expect(readingApi.downloadToFileCalls, 1);
+      expect(fileService.streamCalls, 1);
+      expect(fileService.lastMimeType, 'application/zip');
+      expect(fileService.lastSuggestedFilename, 'colecao-engenharia.zip');
+      expect(
+        File(targetPath).readAsBytesSync(),
+        _BulkExportReadingApi.fakeZipBytes,
+      );
+    },
+  );
+
+  testWidgets(
+    'ExportScreen local path save streams ZIP to .tmp, renames atomically, and cleans up .tmp on failure',
+    (tester) async {
+      final readingApi = _StreamingExportReadingApi();
+      final tempDir = Directory.systemTemp.createTempSync(
+        'destilador_local_zip_',
+      );
+      addTearDown(() {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+      final targetPath =
+          '${tempDir.path}${Platform.pathSeparator}nested${Platform.pathSeparator}exportado.zip';
+      final tmpPath = '$targetPath.tmp';
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildDestiladorTheme(),
+          home: ExportScreen(
+            readingApi: readingApi,
+            collectionId: 'col-eng',
+            collectionName: 'Engenharia',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Enter target path and simulate failure during streamed download
+      readingApi.failNextDownloadToFileAfterWritingPartial = true;
+      final pathFinder = find.widgetWithText(
+        TextField,
+        'Caminho local do arquivo',
+      );
+      await tester.scrollUntilVisible(
+        pathFinder,
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.enterText(pathFinder, targetPath);
+      await tester.scrollUntilVisible(
+        find.text('Salvar exportação'),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(find.text('Salvar exportação'));
+      await tester.pump();
+      for (var i = 0; i < 30; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+        if (find
+                .textContaining('Falha simulada no stream')
+                .evaluate()
+                .isNotEmpty &&
+            find.byType(LinearProgressIndicator).evaluate().isEmpty) {
+          break;
+        }
+      }
+      await tester.pumpAndSettle();
+
+      // Partial .tmp must be deleted and target file must not exist
+      expect(readingApi.downloadBytesCalls, 0);
+      expect(readingApi.downloadToFileCalls, 1);
+      expect(File(tmpPath).existsSync(), isFalse);
+      expect(File(targetPath).existsSync(), isFalse);
+      expect(find.textContaining('Falha simulada no stream'), findsOneWidget);
+
+      // Now retry and succeed: streams to .tmp then renames atomically
+      readingApi.failNextDownloadToFileAfterWritingPartial = false;
+      await tester.tap(find.text('Salvar exportação'));
+      await tester.pump();
+      for (var i = 0; i < 30; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+        if (File(targetPath).existsSync() &&
+            find.byType(LinearProgressIndicator).evaluate().isEmpty) {
+          break;
+        }
+      }
+      await tester.pumpAndSettle();
+
+      expect(readingApi.downloadBytesCalls, 0);
+      expect(readingApi.downloadToFileCalls, 2);
+      expect(readingApi.lastDownloadDestinationPath, tmpPath);
+      expect(File(tmpPath).existsSync(), isFalse);
+      expect(File(targetPath).existsSync(), isTrue);
+      expect(
+        File(targetPath).readAsBytesSync(),
+        _BulkExportReadingApi.fakeZipBytes,
+      );
+    },
+  );
+
+  testWidgets(
+    'ExportScreen coalesces rapid option toggles via debounce and discards out-of-order responses and errors',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(960, 1200));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final readingApi = _ControlledOrderExportApi();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildDestiladorTheme(),
+          home: ExportScreen(
+            readingApi: readingApi,
+            sourceId: 'src-1',
+            sourceTitle: 'Episódio Concorrente',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1) Initial preview
+      await tester.tap(find.text('Gerar prévia'));
+      await tester.pump();
+      readingApi.completers.last.complete(
+        const ExportResult(
+          exportId: 'exp-initial',
+          format: 'md',
+          contentHash: 'hash-0',
+          bytes: 16,
+          includeTranscript: false,
+          suggestedFilename: 'inicial.md',
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(readingApi.createExportCalls, 1);
+      expect(find.textContaining('PREVIEW_exp-initial'), findsOneWidget);
+
+      // 2) Rapidly toggle two options within 100ms (< 250ms debounce): must coalesce to 1 request
+      await tester.tap(
+        find.byKey(const Key('export_include_highlights_checkbox')),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tap(find.byKey(const Key('export_include_notes_checkbox')));
+      await tester.pump(const Duration(milliseconds: 100));
+      // Debounce has not fired yet
+      expect(readingApi.createExportCalls, 1);
+
+      // Advance past debounce window -> single coalesced request (Request A) starts
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(readingApi.createExportCalls, 2);
+      final slowCompleterA = readingApi.completers.last;
+      expect(readingApi.lastIncludeHighlights, isFalse);
+      expect(readingApi.lastIncludeNotes, isFalse);
+
+      // 3) While Request A is still in flight, toggle highlights back on -> Request B starts after debounce
+      await tester.tap(
+        find.byKey(const Key('export_include_highlights_checkbox')),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(readingApi.createExportCalls, 3);
+      final fastCompleterB = readingApi.completers.last;
+      expect(readingApi.lastIncludeHighlights, isTrue);
+
+      // Request B resolves first with the latest preview
+      fastCompleterB.complete(
+        const ExportResult(
+          exportId: 'exp-newest',
+          format: 'md',
+          contentHash: 'hash-newest',
+          bytes: 20,
+          includeTranscript: false,
+          suggestedFilename: 'mais-recente.md',
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('PREVIEW_exp-newest'), findsOneWidget);
+
+      // Now slower earlier Request A resolves late -> MUST be discarded
+      slowCompleterA.complete(
+        const ExportResult(
+          exportId: 'exp-stale',
+          format: 'md',
+          contentHash: 'hash-stale',
+          bytes: 20,
+          includeTranscript: false,
+          suggestedFilename: 'obsoleto.md',
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('PREVIEW_exp-newest'), findsOneWidget);
+      expect(find.textContaining('PREVIEW_exp-stale'), findsNothing);
+
+      // 4) Verify stale error is also discarded
+      await tester.tap(find.byKey(const Key('export_include_notes_checkbox')));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(readingApi.createExportCalls, 4);
+      final staleErrorCompleter = readingApi.completers.last;
+
+      // Toggle again before staleErrorCompleter fails
+      await tester.tap(find.byKey(const Key('export_include_notes_checkbox')));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(readingApi.createExportCalls, 5);
+      final latestCompleter = readingApi.completers.last;
+
+      latestCompleter.complete(
+        const ExportResult(
+          exportId: 'exp-final',
+          format: 'md',
+          contentHash: 'hash-final',
+          bytes: 18,
+          includeTranscript: false,
+          suggestedFilename: 'final.md',
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('PREVIEW_exp-final'), findsOneWidget);
+
+      staleErrorCompleter.completeError(
+        const ApiException(500, 'STALE_ERR', 'Erro obsoleto'),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Erro obsoleto'), findsNothing);
+      expect(find.textContaining('PREVIEW_exp-final'), findsOneWidget);
+    },
+  );
+}
+
+class _StreamingPlatformFileService extends PlatformFileService {
+  _StreamingPlatformFileService({required this.targetPath});
+
+  final String targetPath;
+  int streamCalls = 0;
+  String? lastSuggestedFilename;
+  String? lastMimeType;
+
+  @override
+  Future<List<PickedLocalFile>> pickMediaFiles({
+    required List<String> allowedExtensions,
+  }) async => const <PickedLocalFile>[];
+
+  @override
+  Future<String?> saveOrShareExport({
+    required String suggestedFilename,
+    required List<int> bytes,
+    required String mimeType,
+  }) async {
+    throw StateError(
+      'saveOrShareExport should not be called when streaming ZIP',
+    );
+  }
+
+  @override
+  Future<String?> saveOrShareExportStream({
+    required String suggestedFilename,
+    required String mimeType,
+    required Future<void> Function(File destination) writeToFile,
+    Future<List<int>> Function()? loadBytesFallback,
+  }) async {
+    streamCalls += 1;
+    lastSuggestedFilename = suggestedFilename;
+    lastMimeType = mimeType;
+    final outFile = File(targetPath);
+    await writeToFile(outFile);
+    return outFile.path;
+  }
+}
+
+class _StreamingExportReadingApi extends _BulkExportReadingApi {
+  int createExportCalls = 0;
+  int downloadBytesCalls = 0;
+  int downloadToFileCalls = 0;
+  String? lastDownloadDestinationPath;
+  bool failNextDownloadToFileAfterWritingPartial = false;
+
+  @override
+  Future<ExportResult> createExport({
+    String? sourceId,
+    List<String>? scopeSourceIds,
+    String? collectionId,
+    List<String>? tagIds,
+    String format = 'md',
+    bool includeTranscript = false,
+    bool includeTimestamps = true,
+    bool includeInsights = true,
+    bool includeHighlights = true,
+    bool includeNotes = true,
+    String? markdownPreset,
+    bool? includeFrontmatter,
+    String? filenamePattern,
+  }) {
+    createExportCalls += 1;
+    return super.createExport(
+      sourceId: sourceId,
+      scopeSourceIds: scopeSourceIds,
+      collectionId: collectionId,
+      tagIds: tagIds,
+      format: format,
+      includeTranscript: includeTranscript,
+      includeTimestamps: includeTimestamps,
+      includeInsights: includeInsights,
+      includeHighlights: includeHighlights,
+      includeNotes: includeNotes,
+      markdownPreset: markdownPreset,
+      includeFrontmatter: includeFrontmatter,
+      filenamePattern: filenamePattern,
+    );
+  }
+
+  @override
+  Future<List<int>> downloadExportBytes(String exportId) async {
+    downloadBytesCalls += 1;
+    return super.downloadExportBytes(exportId);
+  }
+
+  @override
+  Future<File?> downloadExportToFile(String exportId, File destination) async {
+    downloadToFileCalls += 1;
+    lastDownloadDestinationPath = destination.path;
+    final parent = destination.parent;
+    if (!await parent.exists()) {
+      await parent.create(recursive: true);
+    }
+    if (failNextDownloadToFileAfterWritingPartial) {
+      await destination.writeAsBytes(const <int>[0x50, 0x4B], flush: true);
+      throw const ApiException(500, 'STREAM_ERROR', 'Falha simulada no stream');
+    }
+    await destination.writeAsBytes(
+      _BulkExportReadingApi.fakeZipBytes,
+      flush: true,
+    );
+    return destination;
+  }
+}
+
+class _ControlledOrderExportApi extends DestiladorReadingApi {
+  int createExportCalls = 0;
+  bool? lastIncludeHighlights;
+  bool? lastIncludeNotes;
+  final List<Completer<ExportResult>> completers = <Completer<ExportResult>>[];
+
+  @override
+  Future<ExportResult> createExport({
+    String? sourceId,
+    List<String>? scopeSourceIds,
+    String? collectionId,
+    List<String>? tagIds,
+    String format = 'md',
+    bool includeTranscript = false,
+    bool includeTimestamps = true,
+    bool includeInsights = true,
+    bool includeHighlights = true,
+    bool includeNotes = true,
+    String? markdownPreset,
+    bool? includeFrontmatter,
+    String? filenamePattern,
+  }) {
+    createExportCalls += 1;
+    lastIncludeHighlights = includeHighlights;
+    lastIncludeNotes = includeNotes;
+    final completer = Completer<ExportResult>();
+    completers.add(completer);
+    return completer.future;
+  }
+
+  @override
+  Future<List<int>> downloadExportBytes(String exportId) async =>
+      utf8.encode('PREVIEW_$exportId');
+
+  @override
+  Future<Map<String, dynamic>> getSettings() async => const <String, dynamic>{};
+
+  @override
+  Future<Map<String, dynamic>> patchSettings(
+    Map<String, dynamic> updates,
+  ) async => updates;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
