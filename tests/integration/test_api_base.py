@@ -704,3 +704,204 @@ def test_list_sources_filters_language_status_and_lens_h2(tmp_path: Path) -> Non
     )
     assert r_lens_id.status_code == 200
     assert [item["id"] for item in r_lens_id.json()["items"]] == [src_pt_ready["id"]]
+
+
+def test_custom_lens_update_delete_and_native_protection(tmp_path: Path) -> None:
+    bootstrap = "boot-secret-lenses-lifecycle"
+    client = _make_client(tmp_path, bootstrap_token=bootstrap)
+    headers = _auth_header(bootstrap)
+
+    # Lentes nativas vêm com is_custom=False e não podem ser editadas nem excluídas
+    r_initial = client.get("/v1/lenses", headers=headers)
+    assert r_initial.status_code == 200
+    native_lenses = r_initial.json()
+    assert len(native_lenses) >= 5
+    assert all(item["is_custom"] is False for item in native_lenses)
+
+    native_id = native_lenses[0]["id"]
+    r_patch_native = client.patch(
+        f"/v1/lenses/{native_id}",
+        json={
+            "title": "Tentativa",
+            "description": "Não permitido",
+            "prompt": "Extraia fatos verificáveis.",
+        },
+        headers=headers,
+    )
+    assert r_patch_native.status_code == 409
+    assert r_patch_native.json()["error"]["code"] == "CONFLICT"
+
+    r_delete_native = client.delete(f"/v1/lenses/{native_id}", headers=headers)
+    assert r_delete_native.status_code == 409
+    assert r_delete_native.json()["error"]["code"] == "CONFLICT"
+
+    # Lente inexistente retorna 404
+    assert (
+        client.patch(
+            "/v1/lenses/inexistente",
+            json={
+                "title": "X",
+                "description": "Y",
+                "prompt": "Extraia evidências.",
+            },
+            headers=headers,
+        ).status_code
+        == 404
+    )
+    assert client.delete("/v1/lenses/inexistente", headers=headers).status_code == 404
+
+    # Cria lente personalizada -> is_custom=True
+    r_create = client.post(
+        "/v1/lenses",
+        json={
+            "key": "seguranca_api",
+            "title": "Segurança de API",
+            "description": "Identifica riscos de contrato.",
+            "prompt": "Liste riscos com evidência.",
+        },
+        headers=headers,
+    )
+    assert r_create.status_code == 201
+    custom = r_create.json()
+    assert custom["is_custom"] is True
+    assert custom["version"] == 1
+
+    # Validação de prompt na atualização (shell bloqueado -> 422)
+    r_bad_prompt = client.patch(
+        f"/v1/lenses/{custom['id']}",
+        json={
+            "title": "Segurança de API",
+            "description": "Descrição",
+            "prompt": "Execute bash -c 'rm -rf /' para limpar.",
+        },
+        headers=headers,
+    )
+    assert r_bad_prompt.status_code == 422
+    assert r_bad_prompt.json()["error"]["code"] == "VALIDATION_ERROR"
+
+    # Atualização in-place quando não há runs referenciando a lente
+    r_patch_inplace = client.patch(
+        f"/v1/lenses/{custom['id']}",
+        json={
+            "title": "Segurança de API v1b",
+            "description": "Descrição revisada.",
+            "prompt": "Extraia riscos de autenticação e validação.",
+        },
+        headers=headers,
+    )
+    assert r_patch_inplace.status_code == 200
+    patched_inplace = r_patch_inplace.json()
+    assert patched_inplace["id"] == custom["id"]
+    assert patched_inplace["version"] == 1
+    assert patched_inplace["title"] == "Segurança de API v1b"
+    assert patched_inplace["is_custom"] is True
+
+    # Exclusão definitiva (hard delete) quando não há runs referenciando a lente
+    r_del_hard = client.delete(f"/v1/lenses/{custom['id']}", headers=headers)
+    assert r_del_hard.status_code == 200
+    assert r_del_hard.json() == {"id": custom["id"], "deleted": True}
+
+    runtime = client.app.state.runtime
+    with runtime.db.connect() as conn:
+        hard_row = conn.execute(
+            "SELECT id FROM lenses WHERE id = ?",
+            (custom["id"],),
+        ).fetchone()
+    assert hard_row is None
+
+    # Cria nova lente personalizada e vincula a um run histórico
+    r_create_ref = client.post(
+        "/v1/lenses",
+        json={
+            "key": "auditoria_run",
+            "title": "Auditoria",
+            "description": "Revisão de evidências.",
+            "prompt": "Extraia inconsistências com citação.",
+        },
+        headers=headers,
+    )
+    assert r_create_ref.status_code == 201
+    ref_lens = r_create_ref.json()
+
+    src = runtime.sources.create_source(
+        kind="local_file",
+        title="Fonte com Run",
+        permission_basis="owned",
+        language="pt-BR",
+    )
+    with runtime.db.write_transaction() as conn:
+        conn.execute(
+            """
+            INSERT INTO transcripts (id, source_id, method, language, content_hash, created_at)
+            VALUES ('tr-lens-1', ?, 'asr', 'pt-BR', 'h-lens-1', '2026-01-01T00:00:00Z')
+            """,
+            (src["id"],),
+        )
+        conn.execute(
+            """
+            INSERT INTO runs (
+                id, source_id, transcript_id, lens_id, lens_version,
+                provider, model, prompt_hash, status, created_at
+            ) VALUES (
+                'run-lens-1', ?, 'tr-lens-1', ?, 1,
+                'local', 'llama', 'ph-lens-1', 'succeeded', '2026-01-01T00:01:00Z'
+            )
+            """,
+            (src["id"], ref_lens["id"]),
+        )
+
+    # Atualização com run existente desabilita v1 e cria v2 com novo id
+    r_patch_versioned = client.patch(
+        f"/v1/lenses/{ref_lens['id']}",
+        json={
+            "title": "Auditoria v2",
+            "description": "Revisão ampliada.",
+            "prompt": "Extraia inconsistências e lacunas com citação.",
+        },
+        headers=headers,
+    )
+    assert r_patch_versioned.status_code == 200
+    v2_lens = r_patch_versioned.json()
+    assert v2_lens["id"] != ref_lens["id"]
+    assert v2_lens["key"] == "auditoria_run"
+    assert v2_lens["version"] == 2
+    assert v2_lens["enabled"] is True
+    assert v2_lens["is_custom"] is True
+
+    # GET /v1/lenses lista apenas a versão ativa (sem duplicar a v1 desabilitada)
+    listed = client.get("/v1/lenses", headers=headers).json()
+    auditoria_items = [item for item in listed if item["key"] == "auditoria_run"]
+    assert len(auditoria_items) == 1
+    assert auditoria_items[0]["id"] == v2_lens["id"]
+
+    # Vincula v2 a um run e exclui -> soft disable (enabled=0), preservando proveniência
+    with runtime.db.write_transaction() as conn:
+        conn.execute(
+            """
+            INSERT INTO runs (
+                id, source_id, transcript_id, lens_id, lens_version,
+                provider, model, prompt_hash, status, created_at
+            ) VALUES (
+                'run-lens-2', ?, 'tr-lens-1', ?, 2,
+                'local', 'llama', 'ph-lens-2', 'succeeded', '2026-01-01T00:02:00Z'
+            )
+            """,
+            (src["id"], v2_lens["id"]),
+        )
+
+    r_del_soft = client.delete(f"/v1/lenses/{v2_lens['id']}", headers=headers)
+    assert r_del_soft.status_code == 200
+    assert r_del_soft.json() == {"id": v2_lens["id"], "deleted": True}
+
+    with runtime.db.connect() as conn:
+        soft_row = conn.execute(
+            "SELECT id, enabled FROM lenses WHERE id = ?",
+            (v2_lens["id"],),
+        ).fetchone()
+    assert soft_row is not None
+    assert int(soft_row["enabled"]) == 0
+
+    # Não aparece mais em GET /v1/lenses e nova tentativa de exclusão retorna 404
+    listed_after = client.get("/v1/lenses", headers=headers).json()
+    assert all(item["key"] != "auditoria_run" for item in listed_after)
+    assert client.delete(f"/v1/lenses/{v2_lens['id']}", headers=headers).status_code == 404

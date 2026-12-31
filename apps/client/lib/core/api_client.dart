@@ -161,6 +161,18 @@ abstract class DestiladorCollectionsApi {
   Future<void> detachSourcesFromTag(String tagId, List<String> sourceIds);
 }
 
+/// Contrato opcional de edição e exclusão de lentes personalizadas.
+abstract class DestiladorCustomLensesApi {
+  Future<LensItem> updateCustomLens(
+    String lensId, {
+    required String title,
+    required String description,
+    required String prompt,
+  });
+
+  Future<void> deleteCustomLens(String lensId);
+}
+
 /// Implementação usando `dart:io` `HttpClient` sem dependências extras.
 ///
 /// Autenticação sempre no header `Authorization: Bearer <token>` (nunca em
@@ -168,6 +180,7 @@ abstract class DestiladorCollectionsApi {
 class HttpDestiladorApiClient
     implements
         DestiladorApiClient,
+        DestiladorCustomLensesApi,
         DestiladorCollectionsApi,
         DestiladorJobEventsApi {
   HttpDestiladorApiClient({
@@ -558,6 +571,33 @@ class HttpDestiladorApiClient
       return LensItem.fromJson(res);
     }
     throw const ApiException(500, 'INVALID_RESPONSE', 'Resposta inválida.');
+  }
+
+  @override
+  Future<LensItem> updateCustomLens(
+    String lensId, {
+    required String title,
+    required String description,
+    required String prompt,
+  }) async {
+    final res = await _sendJson(
+      'PATCH',
+      '/v1/lenses/$lensId',
+      body: <String, dynamic>{
+        'title': title,
+        'description': description,
+        'prompt': prompt,
+      },
+    );
+    if (res is Map<String, dynamic>) {
+      return LensItem.fromJson(res);
+    }
+    throw const ApiException(500, 'INVALID_RESPONSE', 'Resposta inválida.');
+  }
+
+  @override
+  Future<void> deleteCustomLens(String lensId) async {
+    await _sendJson('DELETE', '/v1/lenses/$lensId');
   }
 
   @override

@@ -320,6 +320,7 @@ class LensItem {
     required this.prompt,
     this.version = 1,
     this.enabled = true,
+    this.isCustom = false,
     this.exampleShort = '',
   });
 
@@ -330,6 +331,7 @@ class LensItem {
   final String prompt;
   final int version;
   final bool enabled;
+  final bool isCustom;
   final String exampleShort;
 
   factory LensItem.fromJson(Map<String, dynamic> json) {
@@ -341,6 +343,7 @@ class LensItem {
       prompt: (json['prompt'] ?? '').toString(),
       version: _asInt(json['version']) ?? 1,
       enabled: _asBool(json['enabled'], fallback: true),
+      isCustom: _asBool(json['is_custom'] ?? json['isCustom'], fallback: false),
       exampleShort: (json['example_short'] ?? json['exampleShort'] ?? '')
           .toString(),
     );

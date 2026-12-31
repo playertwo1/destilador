@@ -8,6 +8,7 @@ import '../../core/session_store.dart';
 import '../../core/theme.dart';
 import '../../core/ui_labels.dart';
 import '../../shared/actionable_empty_state.dart';
+import '../../shared/destructive_confirm_dialog.dart';
 import 'custom_lens_dialog.dart';
 
 /// Perfis de modelo disponíveis para seleção na Tela 03.
@@ -109,6 +110,7 @@ class _LensesScreenState extends State<LensesScreen> {
   String _modelProfile = 'local_default';
   bool _loading = true;
   bool _starting = false;
+  bool _mutatingLens = false;
   bool _remoteEnabled = false;
   bool _remoteConsentLoaded = false;
   bool _enablingRemote = false;
@@ -249,6 +251,13 @@ class _LensesScreenState extends State<LensesScreen> {
     });
   }
 
+  DestiladorCustomLensesApi? get _customLensesApi {
+    final api = widget.api;
+    return api is DestiladorCustomLensesApi
+        ? api as DestiladorCustomLensesApi
+        : null;
+  }
+
   Future<void> _openCreateCustomLensDialog() async {
     final created = await showDialog<LensItem>(
       context: context,
@@ -257,12 +266,88 @@ class _LensesScreenState extends State<LensesScreen> {
     if (created == null || !mounted) return;
     setState(() {
       _actionError = null;
-      final alreadyExists = _lenses.any((l) => l.id == created.id);
-      if (!alreadyExists) {
-        _lenses = <LensItem>[..._lenses, created];
+      final replacedIds = _lenses
+          .where((l) => l.key == created.key && l.id != created.id)
+          .map((l) => l.id)
+          .toSet();
+      _selectedLensIds.removeAll(replacedIds);
+      final filtered = _lenses
+          .where((l) => !replacedIds.contains(l.id))
+          .toList(growable: true);
+      final existingIdx = filtered.indexWhere((l) => l.id == created.id);
+      if (existingIdx >= 0) {
+        filtered[existingIdx] = created;
+      } else {
+        filtered.add(created);
       }
+      _lenses = List<LensItem>.unmodifiable(filtered);
       _selectedLensIds.add(created.id);
     });
+  }
+
+  Future<void> _openEditCustomLensDialog(LensItem lens) async {
+    if (_starting || _mutatingLens) return;
+    final updated = await showDialog<LensItem>(
+      context: context,
+      builder: (_) => CustomLensDialog(api: widget.api, existingLens: lens),
+    );
+    if (updated == null || !mounted) return;
+    setState(() {
+      _actionError = null;
+      final wasSelected = _selectedLensIds.contains(lens.id);
+      if (wasSelected && updated.id != lens.id) {
+        _selectedLensIds
+          ..remove(lens.id)
+          ..add(updated.id);
+      }
+      _lenses = _lenses
+          .map((item) => item.id == lens.id ? updated : item)
+          .toList(growable: false);
+    });
+  }
+
+  Future<void> _deleteCustomLens(LensItem lens) async {
+    final customApi = _customLensesApi;
+    if (customApi == null || _starting || _mutatingLens) return;
+
+    final confirmed = await showDestructiveConfirmDialog(
+      context,
+      title: 'Excluir lente personalizada?',
+      itemLabel: lens.title,
+      message:
+          'A lente deixará de aparecer para novas destilações. '
+          'Insights já gerados com ela permanecem preservados.',
+      confirmLabel: 'Excluir',
+    );
+    if (!confirmed || !mounted) return;
+
+    setState(() {
+      _mutatingLens = true;
+      _actionError = null;
+    });
+    try {
+      await customApi.deleteCustomLens(lens.id);
+      if (!mounted) return;
+      setState(() {
+        _lenses = _lenses
+            .where((item) => item.id != lens.id)
+            .toList(growable: false);
+        _selectedLensIds.remove(lens.id);
+        _mutatingLens = false;
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _actionError = e.message;
+        _mutatingLens = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _actionError = 'Não foi possível excluir a lente: $e';
+        _mutatingLens = false;
+      });
+    }
   }
 
   Future<void> _startDistill() async {
@@ -682,6 +767,42 @@ class _LensesScreenState extends State<LensesScreen> {
                       ],
                     ),
                   ),
+                  if (lens.isCustom && _customLensesApi != null) ...<Widget>[
+                    const SizedBox(width: DestiladorTokens.space2),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        IconButton(
+                          key: Key('edit_lens_${lens.id}'),
+                          tooltip: 'Editar lente',
+                          constraints: const BoxConstraints(
+                            minWidth: DestiladorTokens.minTouchTarget,
+                            minHeight: DestiladorTokens.minTouchTarget,
+                          ),
+                          onPressed: (_starting || _mutatingLens)
+                              ? null
+                              : () => _openEditCustomLensDialog(lens),
+                          icon: const Icon(Icons.edit_outlined, size: 20),
+                        ),
+                        IconButton(
+                          key: Key('delete_lens_${lens.id}'),
+                          tooltip: 'Excluir lente',
+                          constraints: const BoxConstraints(
+                            minWidth: DestiladorTokens.minTouchTarget,
+                            minHeight: DestiladorTokens.minTouchTarget,
+                          ),
+                          onPressed: (_starting || _mutatingLens)
+                              ? null
+                              : () => _deleteCustomLens(lens),
+                          icon: Icon(
+                            Icons.delete_outline,
+                            size: 20,
+                            color: palette.danger,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
                 ],
               ),
             ),
